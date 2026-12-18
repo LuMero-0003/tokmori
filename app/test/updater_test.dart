@@ -135,6 +135,12 @@ void main() {
     }
   });
 
+  test('the written script has CRLF line ends only', () {
+    final text = updateScriptText();
+    expect(text, isNot(contains('\r\r')));
+    expect(RegExp(r'(?<!\r)\n').hasMatch(text), isFalse);
+  });
+
   test('layout keeps every swap folder next to the install folder', () {
     final l = InstallLayout(r'C:\Apps\토큰 모리\tokmori.exe');
     expect(l.stagingDir, r'C:\Apps\토큰 모리.update-new');

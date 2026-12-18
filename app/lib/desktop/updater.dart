@@ -168,6 +168,11 @@ if exist "%TM_NEW%" rmdir /s /q "%TM_NEW%"
 (goto) 2>NUL & cd /d "%TEMP%" & rmdir /s /q "%TM_WORK%"
 ''';
 
+/// [updateScript] with CRLF line ends whatever the source file uses (a
+/// checkout may already have turned the literal's line ends into CRLF).
+String updateScriptText() =>
+    updateScript.replaceAll('\r\n', '\n').replaceAll('\n', '\r\n');
+
 /// Inputs of [updateScript].
 Map<String, String> updateScriptEnvironment({
   required int pid,
@@ -397,7 +402,7 @@ class Updater {
         return false;
       }
       final script = File(p.join(u.workDir, scriptName));
-      script.writeAsStringSync(updateScript.replaceAll('\n', '\r\n'));
+      script.writeAsStringSync(updateScriptText());
       await _launch(
         script.path,
         updateScriptEnvironment(
