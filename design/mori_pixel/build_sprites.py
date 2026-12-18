@@ -250,12 +250,12 @@ oooocccccccccckc
 """),
 }
 L['stripe']={'rest':art(14,8,'wwww -wwww ---www -----ww ------ww'),
-             'up':art(13,8,'wwww --wwww ----ooww -------w')}
+             'up':art(13,8,'wwww --wwww ----ooww')}
 L['eye']={k:art(17,12,v) for k,v in {
     'open':'eee eee eee eee','half':'--- eee eee',
-    'closed':'--- ee --ee','up':'eeee eeee -ee','happy':'-ee e--e'}.items()}
-L['glint']={'open':art(18,13,'w'),'up':art(19,13,'w'),
-            'shine':art(18,13,'ww'),'none':{}}
+    'closed':'--- ee --ee','up':'eee eee eee eee','happy':'-ee e--e'}.items()}
+L['glint']={'open':art(18,13,'w'),'up':art(18,12,'w'),
+            'shine':art(18,13,'ww'),'upshine':art(18,13,'w'),'none':{}}
 L['cheek']={
     'calm':art(9,16,'cccpppccc cccpppccc cccccccccc -ccccccccss'),
     'puffed':art(7,15,"""
@@ -339,16 +339,16 @@ ZS=[art(0,0,s) for s in ('kkk -k kkk','kkkk --k -k kkkk','kkkkk ---k --k -k kkkk
 
 def pose(ms, body='rest', head=(0,0), ear='rest', ey=0, eye='open',
          paw=(0,0), cheek=(0,0), feet=(6,16), lifts=(False,False),
-         up=False, pair=False, near=None, tip=0, shine=False, edits=None,
+         up=False, pair=False, near=None, tip=0, ex=0, shine=False, edits=None,
          drop=0, sleep=None, kick=0):
     x,y=head
     skull='up' if up else 'rest'
     if up:
         eye='up'
-    light=('shine' if shine else eye) if eye in ('open','up') else 'none'
-    parts=dict(ear_far=(ear,0,tip), hind_far=('lift' if lifts[1] else 'rest',feet[1],0),
+    light=(('upshine' if up else 'shine') if shine else eye) if eye in ('open','up') else 'none'
+    parts=dict(ear_far=(ear,ex,tip), hind_far=('lift' if lifts[1] else 'rest',feet[1],0),
                body=(body,0,0),forepaw=('pair' if pair else 'rest',*paw),
-               head=(skull,x,y),cheek=('rest',*cheek),ear_near=(near or ear,0,tip),
+               head=(skull,x,y),cheek=('rest',*cheek),ear_near=(near or ear,ex,tip),
                hind_near=('lift' if lifts[0] else 'rest',feet[0],0),
                stripe=(skull,x,y),eye=(eye,-int(up),ey),glint=(light,-int(up),ey))
     if near is not None:
@@ -376,8 +376,8 @@ def clips(stage):
     for i,ms in enumerate(times):
         p=i%3
         walk.append(pose(ms,['rest','down','tall'][p],
-            [(0,0),(1,0),(1,1)][p],['back','front','rest'][p],
-            ey=[0,0,1][p],tip=[1,0,0][p],
+            [(0,0),(1,0),(1,1)][p],['back','rest','rest'][p],
+            ey=[0,0,1][p],tip=[0,0,1][p],ex=[0,1,1][p],
             cheek=[(0,1),(0,0),(0,0)][p],
             paw=[(1,-1),(0,0),(-1,0),(-1,0),(0,0),(1,-1)][i],
             feet=[(10,16),(7,14),(9,12),(16,10),(14,7),(12,10)][i],
@@ -385,12 +385,12 @@ def clips(stage):
     for i,foot in [(0,'hind_near'),(3,'hind_far')]:
         walk[i]['parts'][foot]=('heel',10,0)
     idle=[pose(300),pose(180,'mid'),pose(200,'full'),
-          pose(280,'full',(0,-1),ey=-1),pose(180,'mid',(0,-1),ey=-1,tip=-1),
-          pose(180,near='rest',tip=-1,edits={(24,14):'p'})]
+          pose(280,'full',(0,-1),ey=-1,tip=-1),pose(180,'mid',(0,-1),ey=-1,tip=-1),
+          pose(180,near='back',edits={(24,14):'p'})]
     blink=[pose(ms,eye=e) for ms,e in zip([60,90,60],['half','closed','half'])]
     sniff={(23,13):'b',(24,13):'b',(23,14):'b',(24,14):'c',(23,15):'c'}
-    fidget=[pose(70,near='back',tip=1),pose(100,near='front',tip=-1),
-            pose(60,near='back',tip=1),pose(120,near='front',tip=-1,edits={(23,15):'p'}),
+    fidget=[pose(70,near='back'),pose(100,near='front'),
+            pose(60,near='back'),pose(120,near='front',edits={(23,15):'p'}),
             pose(80,edits=sniff),pose(70),pose(100,edits=sniff),pose(180)]
     rise=pose(100,'mid',(0,-1),'back',ey=-1,paw=(0,-1),cheek=(0,-1))
     look=dict(head=(0,0),ear='back',ey=-2,pair=True,up=True,cheek=(0,-2))
