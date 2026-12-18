@@ -1,10 +1,13 @@
 # Builds the Windows release and writes the GitHub Release assets:
 #   dist\tokenmori-<version>-windows-x64.zip
-#   dist\tokenmori-<version>-setup.exe   (when Inno Setup 6 is installed)
+#   dist\tokenmori-<version>-setup.exe   (needs Inno Setup 6; -NoInstaller skips it)
 #   dist\SHA256SUMS.txt                  (one line per file)
 # The zip holds the Release folder at its root plus version.txt (x.y.z), which
 # the updater compares with the release tag before installing.
-# Usage (repo root): powershell -ExecutionPolicy Bypass -File tool\release_windows.ps1
+# Usage (repo root): powershell -ExecutionPolicy Bypass -File tool\release_windows.ps1 [-NoInstaller]
+# A release for GitHub needs the installer (README points users to it), so a
+# missing Inno Setup fails the script unless -NoInstaller is given.
+param([switch]$NoInstaller)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -31,6 +34,26 @@ if (-not (Test-Path (Join-Path $release 'tokmori.exe'))) { throw "tokmori.exe no
 $exeVersion = (Get-Item (Join-Path $release 'tokmori.exe')).VersionInfo.ProductVersion
 if (-not $exeVersion -or -not $exeVersion.StartsWith($version)) { throw "tokmori.exe reports version '$exeVersion', expected $version" }
 [System.IO.File]::WriteAllText((Join-Path $release 'version.txt'), $version, (New-Object System.Text.UTF8Encoding $false))
+
+# The updater refuses to replace a folder holding anything but the app's own
+# files (payloadFileNames / payloadDataNames in app\lib\desktop\updater.dart),
+# and the installer removes exactly those names: a new file in the build
+# must be added to both lists first.
+$updaterSource = Get-Content -Raw -Encoding UTF8 (Join-Path $app 'lib\desktop\updater.dart')
+function Get-NameSet([string]$constName) {
+    $m = [regex]::Match($updaterSource, "const $constName = \{([^}]*)\}")
+    if (-not $m.Success) { throw "$constName not found in updater.dart" }
+    return @([regex]::Matches($m.Groups[1].Value, "'([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+}
+$knownFiles = Get-NameSet 'payloadFileNames'
+$knownData = Get-NameSet 'payloadDataNames'
+foreach ($e in Get-ChildItem $release) {
+    $ok = if ($e.PSIsContainer) { $e.Name -eq 'data' } else { $knownFiles -contains $e.Name.ToLowerInvariant() }
+    if (-not $ok) { throw "Release folder has '$($e.Name)', unknown to updater.dart payloadFileNames and installer\tokenmori.iss" }
+}
+foreach ($e in Get-ChildItem (Join-Path $release 'data')) {
+    if ($knownData -notcontains $e.Name.ToLowerInvariant()) { throw "Release data folder has '$($e.Name)', unknown to updater.dart payloadDataNames and installer\tokenmori.iss" }
+}
 
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
@@ -62,8 +85,10 @@ if ($iscc) {
     if (-not (Test-Path $setup)) { throw "ISCC did not write $setup" }
     $setupHash = (Get-FileHash -Algorithm SHA256 -Path $setup).Hash.ToLowerInvariant()
     $sumLines += "$setupHash  $setupName`n"
+} elseif ($NoInstaller) {
+    Write-Host 'installer skipped (-NoInstaller)'
 } else {
-    Write-Host 'Inno Setup 6 (ISCC.exe) not found: installer skipped. Install it from https://jrsoftware.org/isdl.php to build the setup.'
+    throw 'Inno Setup 6 (ISCC.exe) not found. Install it from https://jrsoftware.org/isdl.php, or pass -NoInstaller for a zip-only build.'
 }
 
 $sums = Join-Path $dist 'SHA256SUMS.txt'

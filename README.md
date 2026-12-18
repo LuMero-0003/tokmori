@@ -23,11 +23,11 @@ Claude, Codex, Antigravity의 사용량 한도를 한 화면에서 보는 Window
 
 ## 설치
 
-[Releases](https://github.com/LuMero-0003/tokmori/releases)에서 `tokenmori-<버전>-setup.exe`를 받아 실행합니다. 관리자 권한 없이 `%LOCALAPPDATA%\Programs\Tokenmori`에 설치되고, 제거는 Windows 설정의 "설치된 앱"에서 합니다.
+[Releases](https://github.com/LuMero-0003/tokmori/releases)에서 `tokenmori-<버전>-setup.exe`를 받아 실행합니다. 관리자 권한 없이 `%LOCALAPPDATA%\Programs\Tokenmori`에 설치되고, 제거는 Windows 설정의 "설치된 앱"에서 합니다. 설치 폴더는 앱 전용이어야 합니다. 다른 파일이 있는 폴더는 설치 프로그램이 거부합니다.
 
 - 설치 파일은 코드 서명이 되어 있지 않아 Windows SmartScreen이 "Windows의 PC 보호" 창을 띄울 수 있습니다. **추가 정보 → 실행**을 누르면 설치됩니다. 파일 해시는 같은 릴리스의 `SHA256SUMS.txt`로 확인할 수 있습니다.
-- 설치 없이 쓰려면 `tokenmori-<버전>-windows-x64.zip`을 원하는 폴더에 풀고 `tokmori.exe`를 실행합니다.
-- 설치 후에는 앱이 새 버전을 스스로 받아 업데이트합니다.
+- 설치 없이 쓰려면 `tokenmori-<버전>-windows-x64.zip`을 **비어 있는 전용 폴더**(예: `D:\Apps\Tokenmori`)에 풀고 `tokmori.exe`를 실행합니다. 다운로드·바탕화면·문서 폴더나 다른 파일이 함께 있는 폴더에 풀면 자동 업데이트가 꺼집니다.
+- 새 버전은 기본 설정(설정 → 업데이트 → "자동 설치")에서 앱이 스스로 받아 설치합니다. "알림만"으로 바꾸면 알림만 하고 설치는 하지 않습니다.
 
 ## 빌드
 
