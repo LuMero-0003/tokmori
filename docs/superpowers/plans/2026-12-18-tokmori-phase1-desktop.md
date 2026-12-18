@@ -17,6 +17,7 @@
 - A failed fetch is never shown as 0%. Keep the last good windows and set `status: stale`.
 - One provider failing must not affect the others (each collector runs in its own try/catch and timeout).
 - UI text is Korean. Code, identifiers, commit messages are English.
+- User-visible product name is **토큰모리** (English form **Tokenmori**): window title, dashboard header, tray tooltip, notification app name, Windows exe ProductName/FileDescription (`Tokenmori`). Package, folder, repo and identifier names stay `tokmori`.
 - Percent colours: `< 50` green, `50 ≤ x < 80` yellow, `≥ 80` red, stale grey.
 - Mori stage from the highest visible `usedPercent`: `< 50` calm, `50 ≤ x < 80` puffed, `80 ≤ x < 100` bursting, `≥ 100` asleep.
 - Poll interval default 5 min; allowed 1, 5, 15 min. Alert thresholds default 80 and 95.
@@ -261,7 +262,7 @@ class ProviderCard extends StatelessWidget { const ProviderCard({super.key, requ
 final pollerProvider, snapshotsProvider /* Stream */, settingsProvider /* Task 7 */;
 ```
 
-**UI (spec §5.1, §6):** three cards in a row (wrap under 720 px), each: provider name · plan, `UsageRing` (outer = shortest window, inner = longest), a legend line per ring `"5시간 42% · 리셋 2시간 10분"`, extras as `"주간 · Fable 5%"` rows, and a status line for non-ok states showing `snapshot.message`. Header: title, refresh button, settings button, `"3분 전 갱신"`. Theme: light = cream background `#FFF8EC`, cards `#FFFFFF` radius 20, accent `#F2994A`, text `#4A3728`; dark = `#221B16` / `#2E2620`; ring colours green `#5BB974`, yellow `#F2C94C`, red `#EB5757`, stale `#B8B0A8`, track at 15 % opacity.
+**UI (spec §5.1, §6):** three cards in a row (wrap under 720 px), each: provider name · plan, `UsageRing` (outer = shortest window, inner = longest), a legend line per ring `"5시간 42% · 리셋 2시간 10분"`, extras as `"주간 · Fable 5%"` rows, and a status line for non-ok states showing `snapshot.message`. Header: title `토큰모리`, refresh button, settings button, `"3분 전 갱신"`. Theme: light = cream background `#FFF8EC`, cards `#FFFFFF` radius 20, accent `#F2994A`, text `#4A3728`; dark = `#221B16` / `#2E2620`; ring colours green `#5BB974`, yellow `#F2C94C`, red `#EB5757`, stale `#B8B0A8`, track at 15 % opacity.
 
 - [ ] **Step 1: Failing widget tests**
   - `ProviderCard` for a Claude snapshot with `5h 42`, `7d 55`, `7d:fable 5` shows texts `"Claude"`, `"42%"`, `"주간 55%"` (substring), `"주간 · Fable 5%"`.
@@ -359,14 +360,14 @@ bool verifySha256(List<int> bytes, String expectedHex);
 ```
 
 **Behaviour (spec "자동 업데이트 설계"):**
-- `app_config.dart`: `const githubOwner = ''; const githubRepo = 'tokmori';`. Empty owner → update check disabled (repo not published yet).
+- `app_config.dart`: `const githubOwner = 'LuMero-0003'; const githubRepo = 'tokmori';` (public repo). Empty owner → update check disabled.
 - Check on start and every 24 h: `GET https://api.github.com/repos/<owner>/<repo>/releases/latest`. 404/403/network error → `null`, silent.
-- Release assets: `tokmori-<version>-windows-x64.zip` and `SHA256SUMS.txt`.
+- Release assets: `tokenmori-<version>-windows-x64.zip` and `SHA256SUMS.txt`.
 - Desktop flow: download zip to `%TEMP%\tokmori-update\`, verify SHA-256 against `SHA256SUMS.txt` (mismatch → delete and abort with a notification), extract to a staging dir, write a `.cmd` that waits for the app PID to exit, `robocopy`s staging over the install dir, restarts the exe, and deletes itself; then exit the app. `UpdatePolicy.notifyOnly` → show a banner with a "지금 업데이트" button instead of installing. `auto` → install when the window is hidden or at next start; never interrupt a visible dashboard without the banner.
 - Refuse to self-update when the install dir is not writable or the exe runs from the Flutter `build\` dir (dev run).
 - `tool/release_windows.ps1`: `flutter build windows --release`, zip `build\windows\x64\runner\Release`, write `SHA256SUMS.txt`.
 
-- [ ] **Step 1: Failing tests** — `compareVersions("v1.2.10","1.2.9") > 0`, `("1.0.0","1.0.0+3") == 0`, `("0.9","1.0.0") < 0`; `fetchLatestRelease` parses `tag_name`, `body`, `assets[].name/browser_download_url/size` from a MockClient response and returns null on 404; `pickAsset` finds the zip; `sha256For("ab12  tokmori-1.0.0-windows-x64.zip\n", ...)` → `"ab12"`; `verifySha256` true/false cases with a known digest (`sha256("abc")` = `ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad`).
+- [ ] **Step 1: Failing tests** — `compareVersions("v1.2.10","1.2.9") > 0`, `("1.0.0","1.0.0+3") == 0`, `("0.9","1.0.0") < 0`; `fetchLatestRelease` parses `tag_name`, `body`, `assets[].name/browser_download_url/size` from a MockClient response and returns null on 404; `pickAsset` finds the zip; `sha256For("ab12  tokenmori-1.0.0-windows-x64.zip\n", ...)` → `"ab12"`; `verifySha256` true/false cases with a known digest (`sha256("abc")` = `ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad`).
 - [ ] **Steps 2–4:** fail, implement, pass, analyze clean, debug build succeeds.
 - [ ] **Step 5:** Commit `feat: self-update from GitHub Releases`.
 
