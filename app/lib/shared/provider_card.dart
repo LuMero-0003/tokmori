@@ -46,6 +46,7 @@ class ProviderCard extends StatefulWidget {
     this.compact = false,
     this.fillDelay = Duration.zero,
     this.legendHeight = 0,
+    this.onTap,
   }) : assert(snapshot != null || provider != null),
        _provider = provider;
 
@@ -71,6 +72,9 @@ class ProviderCard extends StatefulWidget {
   /// Clock for countdowns; defaults to the current time.
   final DateTime? now;
 
+  /// Click on the card (Mori tells this provider's usage).
+  final VoidCallback? onTap;
+
   ProviderId get provider => snapshot?.provider ?? _provider!;
 
   @override
@@ -79,6 +83,7 @@ class ProviderCard extends StatefulWidget {
 
 class _ProviderCardState extends State<ProviderCard> {
   bool _hover = false;
+  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
@@ -90,7 +95,9 @@ class _ProviderCardState extends State<ProviderCard> {
     final sel = selectRings(snap?.windows ?? const []);
     final copy = snap == null ? null : statusCopy(snap, now);
     final hasValues = sel.outer != null;
-    final plan = planLabel(snap?.plan);
+    final plan = planDisplayName(snap?.plan);
+    final change = snap?.planChange;
+    final changeText = change == null ? null : planChangeText(change);
 
     final title = Text.rich(
       TextSpan(
@@ -266,7 +273,28 @@ class _ProviderCardState extends State<ProviderCard> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Expanded(child: title),
+                Expanded(
+                  child: changeText == null
+                      ? title
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            title,
+                            Text(
+                              changeText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                height: 16 / 12,
+                                fontWeight: FontWeight.w600,
+                                color: palette.mutedText,
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
               ],
             ),
           ),
@@ -305,40 +333,70 @@ class _ProviderCardState extends State<ProviderCard> {
       ),
     );
 
+    final tap = widget.onTap;
     return MouseRegion(
+      cursor: tap == null ? MouseCursor.defer : SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
-      child: AnimatedContainer(
-        duration: fast,
-        curve: _hover ? Motion.enter : Motion.exit,
-        decoration: BoxDecoration(
-          color: palette.card,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: _hover
-                ? TokColors.accent.withValues(alpha: 0.40)
-                : palette.cardOutline,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: tap,
+        onTapDown: tap == null ? null : (_) => setState(() => _pressed = true),
+        onTapUp: tap == null ? null : (_) => setState(() => _pressed = false),
+        onTapCancel: tap == null
+            ? null
+            : () => setState(() => _pressed = false),
+        child: Semantics(
+          button: tap != null,
+          child: AnimatedScale(
+            scale: _pressed ? 0.985 : 1,
+            duration: Motion.of(context, Motion.tap),
+            curve: Motion.blend,
+            child: _decorated(palette, fast, snap, stale, sel, body),
           ),
-          boxShadow: [
-            BoxShadow(
-              color: palette.shadow,
-              blurRadius: 16,
-              offset: const Offset(0, 4),
-            ),
-          ],
         ),
-        child: UsageAnimator(
-          targets: usageTargets(
-            snap?.windows ?? const [],
-            stale: stale,
-            showRemaining: widget.showRemaining,
+      ),
+    );
+  }
+
+  Widget _decorated(
+    TokPalette palette,
+    Duration fast,
+    ProviderSnapshot? snap,
+    bool stale,
+    RingSelection sel,
+    Widget body,
+  ) {
+    return AnimatedContainer(
+      duration: fast,
+      curve: _hover ? Motion.enter : Motion.exit,
+      decoration: BoxDecoration(
+        color: palette.card,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: _hover
+              ? TokColors.accent.withValues(alpha: 0.40)
+              : palette.cardOutline,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: palette.shadow,
+            blurRadius: 16,
+            offset: const Offset(0, 4),
           ),
+        ],
+      ),
+      child: UsageAnimator(
+        targets: usageTargets(
+          snap?.windows ?? const [],
+          stale: stale,
           showRemaining: widget.showRemaining,
-          fillDelay: widget.fillDelay,
-          innerId: sel.inner?.id,
-          cachedOnly: stale,
-          child: body,
         ),
+        showRemaining: widget.showRemaining,
+        fillDelay: widget.fillDelay,
+        innerId: sel.inner?.id,
+        cachedOnly: stale,
+        child: body,
       ),
     );
   }

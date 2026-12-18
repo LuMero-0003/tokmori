@@ -316,4 +316,66 @@ void main() {
     await t.pump();
     expect(find.text('한도가 줄었어요'), findsNothing);
   });
+
+  group('MoriSay', () {
+    Widget saying(MoriSay? say, {String summary = 'Codex 87%'}) => host(
+      Mori(
+        stage: MoriStage.calm,
+        summary: summary,
+        say: say,
+        pokeLine: (n) => n >= 3 ? '간지러워요!' : null,
+        manifest: manifest,
+        random: Random(1),
+      ),
+    );
+
+    testWidgets('a card click shows that provider, then closes', (t) async {
+      await t.pumpWidget(saying(null));
+      await t.pumpWidget(
+        saying(const MoriSay(1, 'Claude 5시간 42% 사용', userAsked: true)),
+      );
+      await t.pump(const Duration(milliseconds: 300));
+      expect(find.text('Claude 5시간 42% 사용'), findsOneWidget);
+      expect(find.text('Codex 87%'), findsNothing);
+      await t.pump(const Duration(seconds: 4));
+      await t.pump(const Duration(milliseconds: 300));
+      await t.pump();
+      expect(find.text('Claude 5시간 42% 사용'), findsNothing);
+    });
+
+    testWidgets('an idle line never covers what the user asked for', (t) async {
+      await t.pumpWidget(saying(null));
+      await t.pumpWidget(
+        saying(const MoriSay(1, 'Claude 5시간 42% 사용', userAsked: true)),
+      );
+      await t.pump(const Duration(milliseconds: 300));
+      await t.pumpWidget(saying(const MoriSay(2, '볼 주머니 정리 중이에요')));
+      await t.pump(const Duration(milliseconds: 300));
+      expect(find.text('Claude 5시간 42% 사용'), findsOneWidget);
+      expect(find.text('볼 주머니 정리 중이에요'), findsNothing);
+    });
+
+    testWidgets('an idle line shows when nothing else is up', (t) async {
+      await t.pumpWidget(saying(null));
+      await t.pumpWidget(saying(const MoriSay(1, '볼 주머니 정리 중이에요')));
+      await t.pump(const Duration(milliseconds: 300));
+      expect(find.text('볼 주머니 정리 중이에요'), findsOneWidget);
+      await t.pump(const Duration(milliseconds: 3200));
+      await t.pump(const Duration(milliseconds: 300));
+      await t.pump();
+      expect(find.text('볼 주머니 정리 중이에요'), findsNothing);
+    });
+
+    testWidgets('clicking Mori always gives the summary; quick taps add a '
+        'line', (t) async {
+      await t.pumpWidget(saying(null));
+      for (var i = 0; i < 3; i++) {
+        await t.tap(find.byType(Image));
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      await t.pump(const Duration(milliseconds: 300));
+      expect(find.text('Codex 87%'), findsOneWidget);
+      expect(find.text('간지러워요!'), findsOneWidget);
+    });
+  });
 }

@@ -8,6 +8,7 @@ import 'package:tokmori_core/tokmori_core.dart';
 
 import 'mori_manifest.dart';
 import 'mori_motion.dart';
+import 'mori_lines.dart';
 import 'mori_reaction.dart';
 import 'mori_sprites.dart';
 import 'motion.dart';
@@ -65,6 +66,17 @@ DateTime? latestFetch(Iterable<ProviderSnapshot> snaps) {
   return out;
 }
 
+/// Something for Mori to say now: a card's usage the user clicked for
+/// ([userAsked]), or an idle line, which never covers what the user asked
+/// for. A new [id] says it again.
+@immutable
+class MoriSay {
+  const MoriSay(this.id, this.text, {this.userAsked = false});
+  final int id;
+  final String text;
+  final bool userAsked;
+}
+
 /// Mori the hamster, a pixel-art sprite driven by [MoriMotion]. With [roam]
 /// it walks left and right along the bottom of its box and stands, blinks,
 /// fidgets and looks up in between; asleep it naps in the right corner.
@@ -79,6 +91,8 @@ class Mori extends StatefulWidget {
     this.roam = true,
     this.lookUpKey,
     this.reaction,
+    this.say,
+    this.pokeLine,
     this.manifest,
     this.random,
   });
@@ -95,6 +109,13 @@ class Mori extends StatefulWidget {
   /// A new reaction (see [MoriReactions]) shows in the speech bubble for a
   /// moment, unless the user has the summary open.
   final MoriReaction? reaction;
+
+  /// See [MoriSay].
+  final MoriSay? say;
+
+  /// The extra line under the summary for the n-th quick tap on Mori
+  /// (see [MoriChatter.pokeLine]); null for none.
+  final String? Function(int taps)? pokeLine;
 
   /// Sprite manifest; defaults to the one [MoriSprites.load] read at
   /// startup (loaded on demand if it has not been).
@@ -124,9 +145,20 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     reverseDuration: Motion.fast,
   );
 
-  /// What the bubble says: null for the summary, else a reaction.
-  MoriReaction? _shownReaction;
+  /// What the bubble says: null for the summary, else a reaction or a
+  /// [MoriSay] line.
+  String? _shownText;
+  IconData? _shownIcon;
+
+  /// A second line under the summary (quick repeated taps).
+  String? _extra;
   bool _userOpened = false;
+
+  /// When the user last opened the bubble (tap or card click); idle lines
+  /// wait a while after it.
+  DateTime? _userAt;
+  static const _idleAfterUser = Duration(seconds: 12);
+  final _taps = <DateTime>[];
   final _focus = FocusNode(debugLabel: 'Mori');
 
   /// Longest step of the animation clock: a ticker muted while the window
@@ -179,6 +211,13 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     }
     final r = widget.reaction;
     if (r != null && r.id != old.reaction?.id) _scheduleReaction(r);
+    final say = widget.say;
+    if (say != null && say.id != old.say?.id) {
+      // Not during build: opening the bubble shows an overlay.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && identical(widget.say, say)) _onSay(say);
+      });
+    }
     if (widget.stage != old.stage) _precache(widget.stage);
     _syncTicker();
   }
@@ -210,11 +249,40 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
   }
 
   /// The summary, on click, Enter or Space. Already open: the text is
-  /// refreshed and the 4 s restart.
-  void _showBubble() {
+  /// refreshed and the 4 s restart. From the third quick tap a playful
+  /// line goes under it.
+  void _showBubble({bool tapped = false}) {
     _reactionDelay?.cancel();
     _userOpened = true;
-    _open(null, const Duration(seconds: 4));
+    final now = DateTime.now();
+    _userAt = now;
+    String? extra;
+    if (tapped) {
+      _taps
+        ..removeWhere((t) => now.difference(t) > MoriChatter.pokeWindow)
+        ..add(now);
+      extra = widget.pokeLine?.call(_taps.length);
+    }
+    _open(null, null, const Duration(seconds: 4), extra: extra);
+  }
+
+  void _onSay(MoriSay say) {
+    if (!TickerMode.valuesOf(context).enabled) return;
+    if (say.userAsked) {
+      _reactionDelay?.cancel();
+      _userOpened = true;
+      _userAt = DateTime.now();
+      _open(say.text, null, const Duration(seconds: 4));
+      return;
+    }
+    // Idle talk never covers a bubble that is up, nor what the user just
+    // asked for.
+    final at = _userAt;
+    if (_bubble.isShowing ||
+        (at != null && DateTime.now().difference(at) < _idleAfterUser)) {
+      return;
+    }
+    _open(say.text, null, const Duration(milliseconds: 3200));
   }
 
   /// A reaction 240 ms after the value arrived, shown for 1.6 s; the
@@ -224,13 +292,17 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     if (!TickerMode.valuesOf(context).enabled) return;
     _reactionDelay = Timer(Motion.change, () {
       if (!mounted || (_userOpened && _bubble.isShowing)) return;
-      _open(r, const Duration(milliseconds: 1600));
+      _open(r.text, r.icon, const Duration(milliseconds: 1600));
     });
   }
 
-  void _open(MoriReaction? reaction, Duration hold) {
+  void _open(String? text, IconData? icon, Duration hold, {String? extra}) {
     _bubbleTimer?.cancel();
-    setState(() => _shownReaction = reaction);
+    setState(() {
+      _shownText = text;
+      _shownIcon = icon;
+      _extra = extra;
+    });
     if (!_bubble.isShowing) {
       _bubble.show();
       if (_reduced) {
@@ -309,7 +381,7 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     );
     // The sprites face right.
     if (m.facing < 0) sprite = Transform.flip(flipX: true, child: sprite);
-    final reaction = _shownReaction;
+    final text = _shownText ?? widget.summary;
     sprite = OverlayPortal.overlayChildLayoutBuilder(
       controller: _bubble,
       overlayChildBuilder: (context, info) => Positioned.fill(
@@ -341,8 +413,9 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
               },
               child: RepaintBoundary(
                 child: _Bubble(
-                  text: reaction?.text ?? widget.summary,
-                  icon: reaction?.icon,
+                  text: text,
+                  extra: _extra,
+                  icon: _shownIcon,
                   compact: !widget.roam,
                 ),
               ),
@@ -362,7 +435,7 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
             onTap: () {
               // So Esc can close what the click opened.
               _focus.requestFocus();
-              _showBubble();
+              _showBubble(tapped: true);
             },
             child: sprite,
           ),
@@ -426,7 +499,7 @@ class _BubbleLayout extends SingleChildLayoutDelegate {
 
   /// Below this much room above and below, the bubble goes beside Mori.
   static const minVertical = 48.0;
-  static const maxWidth = 260.0;
+  static const maxWidth = 320.0;
 
   @override
   BoxConstraints getConstraintsForChild(BoxConstraints c) {
@@ -497,8 +570,16 @@ class _BubbleLayout extends SingleChildLayoutDelegate {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble({required this.text, this.icon, this.compact = false});
+  const _Bubble({
+    required this.text,
+    this.extra,
+    this.icon,
+    this.compact = false,
+  });
   final String text;
+
+  /// A smaller second line (a playful reply to repeated taps).
+  final String? extra;
   final IconData? icon;
 
   /// Widget mode: 12/16 type, two lines ("… 사용" / "35분 뒤 리셋").
@@ -515,6 +596,23 @@ class _Bubble extends StatelessWidget {
       color: palette.text,
     );
     Widget body = Text(shown, style: style);
+    final more = extra;
+    if (more != null) {
+      body = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          body,
+          Text(
+            more,
+            style: style.copyWith(
+              fontSize: compact ? 11 : 12,
+              color: palette.mutedText,
+            ),
+          ),
+        ],
+      );
+    }
     if (icon != null) {
       body = Row(
         mainAxisSize: MainAxisSize.min,
@@ -527,7 +625,7 @@ class _Bubble extends StatelessWidget {
     }
     return Semantics(
       liveRegion: true,
-      label: text,
+      label: more == null ? text : '$text. $more',
       excludeSemantics: true,
       child: DecoratedBox(
         decoration: BoxDecoration(

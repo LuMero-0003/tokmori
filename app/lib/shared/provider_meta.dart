@@ -20,17 +20,6 @@ IconData providerIcon(ProviderId id) => switch (id) {
   ProviderId.antigravity => Icons.public_rounded,
 };
 
-/// "pro" -> "Pro", "claude_max" -> "Claude Max". Null or blank -> null.
-String? planLabel(String? plan) {
-  if (plan == null || plan.trim().isEmpty) return null;
-  return plan
-      .trim()
-      .split(RegExp(r'[_\s]+'))
-      .where((p) => p.isNotEmpty)
-      .map((p) => p[0].toUpperCase() + p.substring(1))
-      .join(' ');
-}
-
 /// Name of the CLI the user has to install or run for [id].
 String providerTool(ProviderId id) => switch (id) {
   ProviderId.claude => 'Claude Code',

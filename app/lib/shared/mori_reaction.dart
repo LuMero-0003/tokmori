@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show setEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+import 'mori_lines.dart';
 import 'provider_meta.dart';
 
 /// A short automatic line in Mori's speech bubble (motion spec §6).
@@ -23,6 +24,12 @@ class MoriReaction {
 /// points or more when there is no reset time; each reset plays once.
 /// After a reaction, the next [quiet] is ignored.
 class MoriReactions {
+  /// With [chatter] the lines vary (see [MoriLines]); without, they are
+  /// the plain first line of each pool.
+  MoriReactions({this.chatter});
+
+  final MoriChatter? chatter;
+
   static const quiet = Duration(seconds: 5);
 
   Map<ProviderId, ProviderSnapshot>? _prev;
@@ -67,7 +74,8 @@ class MoriReactions {
         out ??= MoriReaction(
           ++_ids,
           Icons.auto_awesome_rounded,
-          '${providerName(id)} 한도가 리셋됐어요',
+          chatter?.resetLine(providerName(id)) ??
+              '${providerName(id)} 한도가 리셋됐어요',
         );
       }
     }
@@ -78,10 +86,16 @@ class MoriReactions {
         out = MoriReaction(
           ++_ids,
           Icons.priority_high_rounded,
-          to == MoriStage.asleep ? '한도를 다 썼어요' : '한도가 줄었어요',
+          to == MoriStage.asleep
+              ? chatter?.fullLine() ?? '한도를 다 썼어요'
+              : chatter?.risingLine() ?? '한도가 줄었어요',
         );
       } else if (to.index < from.index) {
-        out = MoriReaction(++_ids, Icons.auto_awesome_rounded, '여유가 생겼어요');
+        out = MoriReaction(
+          ++_ids,
+          Icons.auto_awesome_rounded,
+          chatter?.easingLine() ?? '여유가 생겼어요',
+        );
       }
     }
     if (out != null) _lastAt = now;

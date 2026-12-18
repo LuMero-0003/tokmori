@@ -1,0 +1,97 @@
+import 'dart:math' as math;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tokmori/shared/mori_lines.dart';
+import 'package:tokmori_core/tokmori_core.dart';
+
+/// Always the same index: the chatter has to step around repeats itself.
+class _Stuck implements math.Random {
+  _Stuck(this.values);
+  final List<int> values;
+  var _i = 0;
+  @override
+  int nextInt(int max) => values[_i++ % values.length] % max;
+  @override
+  double nextDouble() => 0.1;
+  @override
+  bool nextBool() => false;
+}
+
+void main() {
+  test('enough lines, short, no emoji', () {
+    expect(MoriLines.idle.length, greaterThanOrEqualTo(40));
+    final all = [
+      ...MoriLines.idle,
+      for (final l in MoriLines.stage.values) ...l,
+      ...MoriLines.morning,
+      ...MoriLines.afternoon,
+      ...MoriLines.evening,
+      ...MoriLines.night,
+      ...MoriLines.reset,
+      ...MoriLines.rising,
+      ...MoriLines.full,
+      ...MoriLines.easing,
+      ...MoriLines.poked,
+    ];
+    final emoji = RegExp(
+      r'[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}]',
+      unicode: true,
+    );
+    for (final l in all) {
+      expect(l.length, lessThanOrEqualTo(26), reason: l);
+      expect(emoji.hasMatch(l), isFalse, reason: l);
+      expect(l.contains('\n'), isFalse, reason: l);
+    }
+    expect(MoriLines.idle.toSet().length, MoriLines.idle.length);
+    for (final s in MoriStage.values) {
+      expect(MoriLines.stage[s], isNotEmpty);
+    }
+  });
+
+  test('never the same line twice in a row', () {
+    final c = MoriChatter(random: _Stuck([0, 0, 0, 1, 1, 2]));
+    final a = c.pick(const ['a', 'b', 'c']);
+    final b = c.pick(const ['a', 'b', 'c']);
+    expect(a, 'a');
+    expect(b, isNot(a));
+    final seeded = MoriChatter(random: math.Random(7));
+    String? last;
+    for (var i = 0; i < 200; i++) {
+      final l = seeded.idleLine(MoriStage.calm, DateTime(2026, 12, 19, 9));
+      expect(l, isNot(last));
+      last = l;
+    }
+  });
+
+  test('idle pause is 2 to 5 minutes', () {
+    final c = MoriChatter(random: math.Random(1));
+    for (var i = 0; i < 100; i++) {
+      final d = c.nextIdleDelay();
+      expect(d, greaterThanOrEqualTo(const Duration(minutes: 2)));
+      expect(d, lessThanOrEqualTo(const Duration(minutes: 5)));
+    }
+  });
+
+  test('time of day and stage pools', () {
+    expect(MoriChatter.forHour(8), MoriLines.morning);
+    expect(MoriChatter.forHour(14), MoriLines.afternoon);
+    expect(MoriChatter.forHour(19), MoriLines.evening);
+    expect(MoriChatter.forHour(2), MoriLines.night);
+    // nextDouble 0.1: a full-cheeked Mori talks about its cheeks.
+    final c = MoriChatter(random: _Stuck([0]));
+    expect(
+      MoriLines.stage[MoriStage.bursting],
+      contains(c.idleLine(MoriStage.bursting, DateTime(2026, 1, 1, 12))),
+    );
+  });
+
+  test('poke from the third quick tap; reset names the service', () {
+    final c = MoriChatter(random: math.Random(3));
+    expect(c.pokeLine(1), isNull);
+    expect(c.pokeLine(2), isNull);
+    expect(MoriLines.poked, contains(c.pokeLine(3)));
+    final r = c.resetLine('Codex');
+    expect(r, contains('Codex'));
+    expect(r, isNot(contains('{name}')));
+  });
+}
