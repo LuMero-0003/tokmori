@@ -50,7 +50,8 @@ class _Entry {
 }
 
 /// What the evaluator remembers per `"provider|windowId"`: thresholds fired
-/// in the current reset cycle, last percent and last resetAt.
+/// in the current reset cycle, last percent and the last known resetAt
+/// (kept when a response has none).
 class AlertState {
   final Map<String, _Entry> _entries;
 
@@ -107,12 +108,18 @@ class AlertState {
   );
 }
 
-/// `resetAt` must move later by more than this to count as a new cycle, so
-/// that a second of jitter between data sources is not a reset.
+/// Slack when deciding whether the previously known `resetAt` has passed, so
+/// that a little clock or source jitter does not hide a reset.
 const _resetAtTolerance = Duration(minutes: 5);
 
-/// Without a `resetAt`, a drop of this many points starts a new cycle.
+/// Without a known previous `resetAt`, a drop of this many points starts a
+/// new cycle.
 const _percentDropForReset = 20.0;
+
+/// With a passed `resetAt`, the percent must go down by at least this much,
+/// so that rounding between data sources (the Claude CLI reports whole
+/// percents) is not taken for a reset.
+const _minDropAfterReset = 1.0;
 
 class AlertEvaluator {
   final List<int> thresholds;
@@ -126,10 +133,18 @@ class AlertEvaluator {
 
   /// Only snapshots with status ok are evaluated. Returns events in a stable
   /// order (provider, then window order).
+  ///
+  /// A new reset cycle (spec §10) is recognised when the last known
+  /// `resetAt` has passed at [now] and the percent went down, or, when no
+  /// `resetAt` is known for the previous cycle, when the percent dropped by
+  /// 20 points or more. A `resetAt` that changes before the known one has
+  /// passed is a correction: it is stored, nothing fires. A response without
+  /// `resetAt` keeps the last known one.
   List<AlertEvent> evaluate(
     Map<ProviderId, ProviderSnapshot> snapshots,
     DateTime now,
   ) {
+    final nowUtc = now.toUtc();
     final events = <AlertEvent>[];
     for (final provider in ProviderId.values) {
       final snap = snapshots[provider];
@@ -139,15 +154,18 @@ class AlertEvaluator {
         final pct = w.usedPercent;
         final resetAt = w.resetAt;
         var entry = _state._entries[key];
+        var newCycle = false;
 
         if (entry == null) {
           entry = _Entry({}, pct, resetAt);
           _state._entries[key] = entry;
         } else {
           final prevReset = entry.resetAt;
-          final bool newCycle;
-          if (resetAt != null && prevReset != null) {
-            newCycle = resetAt.difference(prevReset) > _resetAtTolerance;
+          if (prevReset != null) {
+            final passed = !nowUtc.isBefore(
+              prevReset.subtract(_resetAtTolerance),
+            );
+            newCycle = passed && entry.percent - pct >= _minDropAfterReset;
           } else {
             newCycle = entry.percent - pct >= _percentDropForReset;
           }
@@ -180,9 +198,13 @@ class AlertEvaluator {
             ),
           );
         }
-        entry
-          ..percent = pct
-          ..resetAt = resetAt;
+        entry.percent = pct;
+        if (resetAt != null) {
+          entry.resetAt = resetAt;
+        } else if (newCycle) {
+          // The old resetAt belonged to the cycle that just ended.
+          entry.resetAt = null;
+        }
       }
     }
     return events;
