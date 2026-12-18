@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'dart:io';
 import 'dart:math';
 
@@ -201,6 +203,38 @@ void main() {
     // Every walking frame asks for the next one (the last before a stop
     // may not).
     expect(scheduled, greaterThan(walkingFrames * 0.9));
+  });
+
+  testWidgets('walking glides between sprite changes, not in steps', (t) async {
+    await t.pumpWidget(host(mori(seed: 3)));
+    // Runs of frames showing the same walk sprite, and the positions Mori
+    // had during each.
+    final runs = <Set<double>>[];
+    String? last;
+    double? lastX;
+    var biggest = 0.0;
+    for (var i = 0; i < 30000 ~/ 16; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+      final a = assetOf(t)!;
+      final x = leftOf(t);
+      if (a.contains('_walk_')) {
+        if (a != last) runs.add({});
+        runs.last.add(x);
+        if (lastX != null && last != null && last.contains('_walk_')) {
+          biggest = math.max(biggest, (x - lastX).abs());
+        }
+      }
+      last = a;
+      lastX = x;
+    }
+    final long = runs.where((r) => r.isNotEmpty).toList();
+    expect(long.length, greaterThan(10));
+    // Mori moves while a sprite is shown (a step-wise walk would keep one
+    // position per sprite) ...
+    final moving = long.where((r) => r.length > 1).length;
+    expect(moving, greaterThan(long.length * 0.8));
+    // ... a pixel or two per frame, never a jump.
+    expect(biggest, lessThanOrEqualTo(3));
   });
 
   testWidgets('new data makes Mori look up', (t) async {
