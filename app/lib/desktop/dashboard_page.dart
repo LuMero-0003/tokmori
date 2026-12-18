@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import '../app_state.dart';
+import '../shared/mori_sprites.dart';
 import '../shared/provider_card.dart';
 import '../shared/provider_meta.dart';
 import '../shared/theme.dart';
@@ -158,6 +159,15 @@ class _Header extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(24, 14, 16, 6),
       child: Row(
         children: [
+          Image.asset(
+            MoriSprites.idle(MoriStage.calm),
+            width: 40,
+            height: 40,
+            filterQuality: FilterQuality.none,
+            isAntiAlias: false,
+            errorBuilder: (_, _, _) => const SizedBox(width: 40),
+          ),
+          const SizedBox(width: 8),
           Text(
             '토큰모리',
             style: TextStyle(
