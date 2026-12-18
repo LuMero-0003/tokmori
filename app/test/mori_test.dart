@@ -110,8 +110,8 @@ void main() {
     expect(assetOf(t), 'assets/mori/asleep_sleep_1.png');
   });
 
-  testWidgets('roaming Mori moves 2 art px per walk frame, never while '
-      'standing', (t) async {
+  testWidgets('roaming Mori glides only while walking, at most one step '
+      'per walk frame', (t) async {
     await t.pumpWidget(host(mori(seed: 3)));
     expect(assetOf(t), 'assets/mori/calm_idle_0.png');
     var prevAsset = assetOf(t)!;
@@ -125,13 +125,13 @@ void main() {
         moves++;
         expect(a, contains('_walk_'), reason: 'moved on $a');
         expect(prevAsset, contains('_walk_'));
-        expect(a, isNot(prevAsset));
-        expect((l - prevLeft).abs(), 4.0);
+        // 16 ms of a 2-art-px (4 px here) step that takes 90 ms or more.
+        expect((l - prevLeft).abs(), lessThanOrEqualTo(1.0));
       }
       prevAsset = a;
       prevLeft = l;
     }
-    expect(moves, greaterThan(20));
+    expect(moves, greaterThan(100));
   });
 
   testWidgets('roam false stays put but breathes', (t) async {
