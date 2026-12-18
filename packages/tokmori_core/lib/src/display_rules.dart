@@ -65,12 +65,20 @@ UsageLevel levelFor(double usedPercent, {required bool stale}) {
   return UsageLevel.high;
 }
 
-/// "2시간 10분", "35분", "3일 4시간", "곧 갱신" (past or under a minute),
-/// "" when [resetAt] is null. Never negative.
+/// A reset time that has passed: the value waits for the next refresh.
+const resetPassedText = '갱신 대기';
+
+/// A reset under a minute ahead.
+const resetSoonText = '곧 갱신';
+
+/// "2시간 10분", "35분", "3일 4시간", [resetSoonText] (under a minute),
+/// [resetPassedText] (passed), "" when [resetAt] is null. Every reset text
+/// (card, widget, Mori) is built from this. Never negative.
 String formatCountdown(DateTime? resetAt, DateTime now) {
   if (resetAt == null) return '';
+  if (!resetAt.isAfter(now)) return resetPassedText;
   final left = resetAt.difference(now);
-  if (left < const Duration(minutes: 1)) return '곧 갱신';
+  if (left < const Duration(minutes: 1)) return resetSoonText;
   final days = left.inDays;
   final hours = left.inHours % 24;
   final minutes = left.inMinutes % 60;
@@ -79,4 +87,26 @@ String formatCountdown(DateTime? resetAt, DateTime now) {
     return minutes > 0 ? '${left.inHours}시간 $minutes분' : '${left.inHours}시간';
   }
   return '$minutes분';
+}
+
+const _weekdays = ['월요일', '화요일', '수요일', '목요일', '금요일', '토요일', '일요일'];
+
+/// When [at] is, in local time: "오늘 18:35", "내일 09:00", "월요일 09:00"
+/// (within the next week) or "12/26 09:00".
+String resetClockLabel(DateTime at, DateTime now) {
+  final l = at.toLocal();
+  final n = now.toLocal();
+  String two(int v) => v.toString().padLeft(2, '0');
+  final time = '${two(l.hour)}:${two(l.minute)}';
+  // Calendar days apart, counted on dates (not hours), so midnight and a
+  // daylight saving change do not shift it.
+  final days = DateTime.utc(
+    l.year,
+    l.month,
+    l.day,
+  ).difference(DateTime.utc(n.year, n.month, n.day)).inDays;
+  if (days == 0) return '오늘 $time';
+  if (days == 1) return '내일 $time';
+  if (days > 1 && days < 7) return '${_weekdays[l.weekday - 1]} $time';
+  return '${l.month}/${l.day} $time';
 }

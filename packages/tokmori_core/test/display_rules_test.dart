@@ -141,16 +141,42 @@ void main() {
       expect(formatCountdown(now.add(const Duration(days: 2)), now), '2일');
     });
 
-    test('past or under a minute -> 곧 갱신 (Review Focus 5)', () {
+    test('past -> 갱신 대기, under a minute -> 곧 갱신', () {
+      // A reset time that has passed belongs to a value waiting for the
+      // next refresh: it is not "about to reset" any more.
       expect(
         formatCountdown(now.subtract(const Duration(hours: 3)), now),
-        '곧 갱신',
+        resetPassedText,
       );
+      expect(formatCountdown(now, now), resetPassedText);
       expect(
         formatCountdown(now.add(const Duration(seconds: 59)), now),
-        '곧 갱신',
+        resetSoonText,
       );
-      expect(formatCountdown(now, now), '곧 갱신');
+      expect(resetPassedText, '갱신 대기');
+      expect(resetSoonText, '곧 갱신');
+    });
+
+    test('resetClockLabel: today, tomorrow, weekday, date (local time)', () {
+      // 2026-12-19 is a Saturday.
+      final local = DateTime(2026, 12, 19, 22, 10);
+      expect(resetClockLabel(DateTime(2026, 12, 19, 23, 5), local), '오늘 23:05');
+      // Across midnight.
+      expect(resetClockLabel(DateTime(2026, 12, 20, 0, 30), local), '내일 00:30');
+      expect(resetClockLabel(DateTime(2026, 12, 21, 9, 0), local), '월요일 09:00');
+      expect(resetClockLabel(DateTime(2026, 12, 25, 9, 0), local), '금요일 09:00');
+      // A week or more ahead: the date.
+      expect(resetClockLabel(DateTime(2026, 12, 26, 9, 0), local), '12/26 09:00');
+      expect(resetClockLabel(DateTime(2027, 1, 3, 9, 0), local), '1/3 09:00');
+      // UTC in, local out.
+      final utc = DateTime.utc(2026, 12, 19, 14, 0);
+      final l = utc.toLocal();
+      expect(
+        resetClockLabel(utc, local).endsWith(
+          '${l.hour.toString().padLeft(2, '0')}:00',
+        ),
+        isTrue,
+      );
     });
 
     test('null -> empty', () {

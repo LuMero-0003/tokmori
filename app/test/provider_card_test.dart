@@ -45,6 +45,33 @@ void main() {
     expect(find.text('5%'), findsOneWidget);
   });
 
+  testWidgets('hovering a reset time shows when it is (local time)', (
+    t,
+  ) async {
+    await t.pumpWidget(
+      host(ProviderCard(snapshot: claudeSnap(), now: fixedNow)),
+    );
+    await settle(t);
+    final at = fixedNow.add(const Duration(hours: 2, minutes: 10));
+    final tip = t.widget<Tooltip>(
+      find.ancestor(
+        of: find.text('리셋 2시간 10분'),
+        matching: find.byType(Tooltip),
+      ),
+    );
+    expect(tip.message, resetClockLabel(at, fixedNow));
+    // A passed reset has no time to show.
+    final passed = claudeSnap().copyWith(
+      windows: [win('5h', '5시간', 42, resetIn: const Duration(minutes: -1))],
+    );
+    await t.pumpWidget(host(ProviderCard(snapshot: passed, now: fixedNow)));
+    await settle(t);
+    expect(
+      find.ancestor(of: find.text('갱신 대기'), matching: find.byType(Tooltip)),
+      findsNothing,
+    );
+  });
+
   testWidgets('showRemaining shows 58% in the centre and legend', (t) async {
     await t.pumpWidget(
       host(

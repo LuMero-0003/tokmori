@@ -1,4 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tokmori/desktop/notifier.dart';
+import 'package:tokmori/desktop/widget_page.dart';
+import 'package:tokmori/shared/mori.dart';
+import 'package:tokmori/shared/provider_card.dart';
 import 'package:tokmori/shared/usage_lines.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
@@ -142,5 +146,42 @@ void main() {
     final later = fixedNow.add(const Duration(days: 3));
     final l = later.toLocal();
     expect(clockText(later, fixedNow), '${l.month}/${l.day} ${hm(later)}');
+  });
+
+  test('a reset time that has passed reads 갱신 대기 everywhere', () {
+    final w = win('5h', '5시간', 90, resetIn: const Duration(minutes: -5));
+    final snap = ProviderSnapshot(
+      provider: ProviderId.codex,
+      windows: [w],
+      fetchedAt: fixedNow.subtract(const Duration(minutes: 1)),
+      status: SnapshotStatus.ok,
+    );
+    final snaps = {ProviderId.codex: snap};
+    // Card (fresh or cached alike), widget, Mori, the reset summary.
+    expect(resetText(w, fixedNow), '갱신 대기');
+    expect(widgetCountdown([snap], fixedNow), '갱신 대기');
+    expect(windowLine(w, fixedNow), '5시간 90% 사용 · 갱신 대기');
+    expect(moriSummary(snaps, fixedNow), endsWith('· 갱신 대기'));
+    expect(
+      resetSummary(const [ProviderId.codex], snaps, fixedNow),
+      'Codex 갱신 대기',
+    );
+    // Notifications keep their wording.
+    expect(
+      alertBody(
+        AlertEvent(
+          provider: ProviderId.codex,
+          window: w,
+          kind: AlertKind.threshold,
+          threshold: 80,
+        ),
+        fixedNow,
+      ),
+      '곧 리셋돼요',
+    );
+    // Under a minute ahead is still "about to reset".
+    final soon = win('5h', '5시간', 90, resetIn: const Duration(seconds: 30));
+    expect(resetText(soon, fixedNow), '곧 갱신');
+    expect(windowLine(soon, fixedNow), '5시간 90% 사용 · 곧 리셋');
   });
 }

@@ -39,7 +39,7 @@ String widgetCountdown(Iterable<ProviderSnapshot> snaps, DateTime now) {
   final pick = widgetReset(snaps);
   if (pick == null) return '';
   final text = formatCountdown(pick.at, now);
-  return text == '곧 갱신' ? text : '리셋 $text';
+  return text == resetSoonText || text == resetPassedText ? text : '리셋 $text';
 }
 
 /// Whether the reset [widgetReset] picks comes from an old (cached)

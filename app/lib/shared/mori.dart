@@ -47,8 +47,10 @@ String moriSummary(
     if (best.status != SnapshotStatus.ok) '이전 값',
   ];
   final left = formatCountdown(top.resetAt, now);
-  if (left == '곧 갱신') {
+  if (left == resetSoonText) {
     parts.add('곧 리셋');
+  } else if (left == resetPassedText) {
+    parts.add(left);
   } else if (left.isNotEmpty) {
     parts.add('$left 뒤 리셋');
   }

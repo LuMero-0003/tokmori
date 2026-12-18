@@ -50,7 +50,12 @@ String windowLine(UsageWindow w, DateTime now, {bool showRemaining = false}) {
   final left = formatCountdown(w.resetAt, now);
   return [
     '${w.label} $pct ${showRemaining ? '남음' : '사용'}',
-    if (left == '곧 갱신') '곧 리셋' else if (left.isNotEmpty) '$left 뒤 리셋',
+    if (left == resetSoonText)
+      '곧 리셋'
+    else if (left == resetPassedText)
+      left
+    else if (left.isNotEmpty)
+      '$left 뒤 리셋',
   ].join(' · ');
 }
 
@@ -95,8 +100,10 @@ String resetSummary(
     }
     final left = formatCountdown(soonest, now);
     final clock = clockText(soonest, now);
-    final line = left == '곧 갱신'
+    final line = left == resetSoonText
         ? '$name 곧 리셋'
+        : left == resetPassedText
+        ? '$name $left'
         : clock.contains('/')
         ? '$name $left 뒤'
         : '$name $left 뒤 · $clock';

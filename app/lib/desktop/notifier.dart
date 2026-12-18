@@ -25,7 +25,7 @@ String alertBody(AlertEvent e, DateTime now) {
   if (e.kind == AlertKind.reset) return using;
   final left = formatCountdown(e.window.resetAt, now);
   if (left.isEmpty) return using;
-  if (left == '곧 갱신') return '곧 리셋돼요';
+  if (left == resetSoonText || left == resetPassedText) return '곧 리셋돼요';
   return '$left 뒤 리셋돼요';
 }
 

@@ -400,10 +400,20 @@ class _LimitRow extends StatelessWidget {
   /// A model-specific limit under the rings: smaller and muted.
   final bool extra;
 
+  /// On hover, when the reset is ("오늘 18:35"); nothing once it passed.
+  Widget _resetTip(Widget child) {
+    final r = window.resetAt;
+    if (r == null || !r.isAfter(now)) return child;
+    return Tooltip(
+      message: resetClockLabel(r, now),
+      child: child,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
-    final time = resetText(window, now, stale: stale);
+    final time = resetText(window, now);
     final label = showRemaining && !extra ? '${window.label} 남음' : window.label;
     final nameStyle = TextStyle(
       fontSize: extra ? 13 : 14,
@@ -465,7 +475,8 @@ class _LimitRow extends StatelessWidget {
                     ),
                   ],
                 ),
-                if (time.isNotEmpty) Text(time, style: timeStyle),
+                if (time.isNotEmpty)
+                  _resetTip(Text(time, style: timeStyle)),
               ],
             ),
           ),
@@ -475,14 +486,14 @@ class _LimitRow extends StatelessWidget {
   }
 }
 
-/// "리셋 2시간 10분", "곧 갱신", "갱신 대기" (a cached value whose reset has
-/// passed) or "" without a reset time. Time never resets a value.
-String resetText(UsageWindow w, DateTime now, {required bool stale}) {
-  final r = w.resetAt;
-  if (r == null) return '';
-  if (stale && !r.isAfter(now)) return '갱신 대기';
-  final left = formatCountdown(r, now);
-  return left == '곧 갱신' ? left : '리셋 $left';
+/// "리셋 2시간 10분", "곧 갱신", "갱신 대기" (the reset time has passed:
+/// the value waits for the next refresh) or "" without a reset time. Time
+/// never resets a value.
+String resetText(UsageWindow w, DateTime now) {
+  final left = formatCountdown(w.resetAt, now);
+  return left.isEmpty || left == resetSoonText || left == resetPassedText
+      ? left
+      : '리셋 $left';
 }
 
 /// A 16 px icon with a line or two of muted text (loading, old values).
