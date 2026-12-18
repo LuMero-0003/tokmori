@@ -166,16 +166,22 @@ void main() {
       expect(resetClockLabel(DateTime(2026, 12, 21, 9, 0), local), '월요일 09:00');
       expect(resetClockLabel(DateTime(2026, 12, 25, 9, 0), local), '금요일 09:00');
       // A week or more ahead: the date.
-      expect(resetClockLabel(DateTime(2026, 12, 26, 9, 0), local), '12/26 09:00');
+      expect(
+        resetClockLabel(DateTime(2026, 12, 26, 9, 0), local),
+        '12/26 09:00',
+      );
       expect(resetClockLabel(DateTime(2027, 1, 3, 9, 0), local), '1/3 09:00');
-      // UTC in, local out.
+      // UTC in, local out, minutes included (India is UTC+5:30, Nepal
+      // +5:45), and the day is the local one an hour before (which may be
+      // the day before in local time).
       final utc = DateTime.utc(2026, 12, 19, 14, 0);
       final l = utc.toLocal();
+      final before = l.subtract(const Duration(hours: 1));
+      String two(int n) => n.toString().padLeft(2, '0');
+      final day = before.day == l.day ? '오늘' : '내일';
       expect(
-        resetClockLabel(utc, local).endsWith(
-          '${l.hour.toString().padLeft(2, '0')}:00',
-        ),
-        isTrue,
+        resetClockLabel(utc, before),
+        '$day ${two(l.hour)}:${two(l.minute)}',
       );
     });
 
