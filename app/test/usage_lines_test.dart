@@ -50,56 +50,28 @@ void main() {
     });
   });
 
-  group('ringHoverInfo (widget ring hover)', () {
-    test('title with the plan and every window', () {
-      final (title, lines) = ringHoverInfo(
-        ProviderId.claude,
-        claudeSnap(),
-        fixedNow,
-      );
-      expect(title, 'Claude · Pro');
-      expect(lines, [
-        '5시간 42% 사용 · 2시간 10분 뒤 리셋',
-        '주간 55% 사용 · 3일 8시간 뒤 리셋',
-        '주간 · Fable 5% 사용',
-      ]);
-    });
-
-    test('no plan label for Antigravity; at most three lines', () {
-      final (title, lines) = ringHoverInfo(
-        ProviderId.antigravity,
-        agySnap(),
-        fixedNow,
-      );
-      expect(title, 'Antigravity');
-      expect(lines.length, lessThanOrEqualTo(3));
-      final (_, stale) = ringHoverInfo(
-        ProviderId.claude,
-        claudeSnap(status: SnapshotStatus.stale),
-        fixedNow,
-      );
-      expect(stale.length, 3);
-      expect(stale.last, startsWith('이전 값'));
-    });
-  });
-
-  group('resetHoverLines (widget reset hover)', () {
-    test('one line per shown provider with reset times', () {
-      final lines = resetHoverLines(
+  group('resetSummary (widget clock click)', () {
+    test('one line per shown provider, soonest reset', () {
+      final text = resetSummary(
         [ProviderId.claude, ProviderId.codex],
         {ProviderId.claude: claudeSnap(), ProviderId.codex: codexSnap()},
         fixedNow,
       );
-      final c5 = fixedNow.add(const Duration(hours: 2, minutes: 10));
-      final x5 = fixedNow.add(const Duration(minutes: 35));
-      expect(lines, [
-        'Claude 5시간 2시간 10분 뒤 (${hm(c5)}) · 주간 3일 8시간 뒤',
-        'Codex 5시간 35분 뒤 (${hm(x5)}) · 주간 5일 2시간 뒤',
-      ]);
+      final c = fixedNow.add(const Duration(hours: 2, minutes: 10));
+      final x = fixedNow.add(const Duration(minutes: 35));
+      String line(String name, String left, DateTime at) {
+        final sameDay = at.toLocal().day == fixedNow.toLocal().day;
+        return sameDay ? '$name $left 뒤 · ${hm(at)}' : '$name $left 뒤';
+      }
+
+      expect(
+        text,
+        '${line('Claude', '2시간 10분', c)}\n${line('Codex', '35분', x)}',
+      );
     });
 
     test('a provider without data or resets', () {
-      final lines = resetHoverLines(
+      final text = resetSummary(
         [ProviderId.antigravity, ProviderId.codex],
         {
           ProviderId.antigravity: ProviderSnapshot(
@@ -111,7 +83,8 @@ void main() {
         },
         fixedNow,
       );
-      expect(lines, ['Antigravity 설치가 필요해요', 'Codex 불러오는 중']);
+      expect(text, 'Antigravity 설치가 필요해요\nCodex 불러오는 중');
+      expect(resetSummary(const [], const {}, fixedNow), '켜진 서비스가 없어요');
     });
   });
 

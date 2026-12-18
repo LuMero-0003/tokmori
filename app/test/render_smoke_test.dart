@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +11,7 @@ import 'package:tokmori/desktop/update_controller.dart';
 import 'package:tokmori/desktop/widget_page.dart';
 import 'package:tokmori/main.dart';
 import 'package:tokmori/settings.dart';
+import 'package:tokmori/shared/mori_lines.dart';
 import 'package:tokmori/shared/theme.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
@@ -173,6 +176,36 @@ void main() {
     await t.pump(const Duration(seconds: 5));
   });
 
+  testWidgets('Mori says an idle line every 2-5 minutes on the dashboard', (
+    t,
+  ) async {
+    await pumpApp(
+      t,
+      const Size(900, 560),
+      const Settings(),
+      chatter: MoriChatter(random: Random(4)),
+    );
+    bool idleShown() => MoriLines.idle
+        .followedBy(MoriLines.stage.values.expand((l) => l))
+        .followedBy(MoriLines.morning)
+        .followedBy(MoriLines.afternoon)
+        .followedBy(MoriLines.evening)
+        .followedBy(MoriLines.night)
+        .any((l) => find.text(l).evaluate().isNotEmpty);
+    await t.pump(const Duration(minutes: 1, seconds: 59));
+    expect(idleShown(), isFalse, reason: 'not before 2 minutes');
+    var seen = false;
+    for (var s = 0; s < 190 && !seen; s++) {
+      await t.pump(const Duration(seconds: 1));
+      seen = idleShown();
+    }
+    expect(seen, isTrue, reason: 'one within 5 minutes');
+    // It goes away on its own.
+    await t.pump(const Duration(seconds: 4));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(idleShown(), isFalse);
+  });
+
   for (final size in [const Size(900, 560), const Size(640, 420)]) {
     testWidgets('dashboard with update banner $size', (t) async {
       await pumpApp(t, size, const Settings(), update: true);
@@ -326,6 +359,7 @@ Future<void> pumpApp(
   Size size,
   Settings settings, {
   bool update = false,
+  MoriChatter? chatter,
 }) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
@@ -348,7 +382,7 @@ Future<void> pumpApp(
         clockProvider.overrideWithValue(() => fixedNow),
         if (update) updateProvider.overrideWith(_AvailableUpdate.new),
       ],
-      child: const TokmoriApp(),
+      child: TokmoriApp(chatter: chatter),
     ),
   );
   await t.pump();

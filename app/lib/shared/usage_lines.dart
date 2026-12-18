@@ -35,30 +35,6 @@ String windowLine(UsageWindow w, DateTime now, {bool showRemaining = false}) {
   ].join(' · ');
 }
 
-/// The widget's hover panel for one ring: a title ("Claude · Max 5x") and
-/// up to three lines (each limit window, then a status note).
-(String, List<String>) ringHoverInfo(
-  ProviderId provider,
-  ProviderSnapshot? snap,
-  DateTime now, {
-  bool showRemaining = false,
-}) {
-  final plan = planDisplayName(snap?.plan);
-  final title = plan == null
-      ? providerName(provider)
-      : '${providerName(provider)} · $plan';
-  if (snap == null) return (title, const ['불러오는 중이에요']);
-  final copy = statusCopy(snap, now);
-  final rings = selectRings(snap.windows);
-  final windows = [?rings.outer, ?rings.inner, ...rings.extras];
-  final lines = [
-    for (final w in windows) windowLine(w, now, showRemaining: showRemaining),
-  ];
-  final out = lines.take(copy == null ? 3 : 2).toList();
-  if (copy != null) out.add(copy.title);
-  return (title, out);
-}
-
 /// "14:20", or "12/24 09:00" when not today (local time).
 String clockText(DateTime at, DateTime now) {
   final l = at.toLocal();
@@ -69,9 +45,10 @@ String clockText(DateTime at, DateTime now) {
   return sameDay ? time : '${l.month}/${l.day} $time';
 }
 
-/// The widget's reset panel: one line per shown provider with the reset of
-/// each of its windows, e.g. "Claude 5시간 35분 뒤 (14:20) · 주간 3일 뒤".
-List<String> resetHoverLines(
+/// What Mori says when the widget's reset clock is clicked: one line per
+/// shown provider with its soonest reset, e.g. "Claude 20분 뒤 · 03:20"
+/// (the clock time only when it is today).
+String resetSummary(
   List<ProviderId> providers,
   Map<ProviderId, ProviderSnapshot> snaps,
   DateTime now,
@@ -84,28 +61,25 @@ List<String> resetHoverLines(
       out.add('$name 불러오는 중');
       continue;
     }
-    final rings = selectRings(s.windows);
-    final parts = <String>[];
-    for (final w in [?rings.outer, ?rings.inner]) {
+    DateTime? soonest;
+    for (final w in s.windows) {
       final r = w.resetAt;
-      if (r == null) continue;
-      final left = formatCountdown(r, now);
-      parts.add(
-        left == '곧 갱신'
-            ? '${w.label} 곧 리셋'
-            : parts.isEmpty
-            ? '${w.label} $left 뒤 (${clockText(r, now)})'
-            : '${w.label} $left 뒤',
-      );
+      if (r != null && (soonest == null || r.isBefore(soonest))) soonest = r;
     }
-    if (parts.isEmpty) {
-      final copy = statusCopy(s, now);
-      out.add('$name ${copy?.title ?? '리셋 시각 없음'}');
-    } else {
-      out.add(
-        '$name ${parts.join(' · ')}${_readable(s) && s.status != SnapshotStatus.ok ? ' (이전 값)' : ''}',
-      );
+    if (soonest == null) {
+      out.add('$name ${statusCopy(s, now)?.title ?? '리셋 시각 없음'}');
+      continue;
     }
+    final left = formatCountdown(soonest, now);
+    final clock = clockText(soonest, now);
+    final line = left == '곧 갱신'
+        ? '$name 곧 리셋'
+        : clock.contains('/')
+        ? '$name $left 뒤'
+        : '$name $left 뒤 · $clock';
+    out.add(
+      _readable(s) && s.status != SnapshotStatus.ok ? '$line (이전 값)' : line,
+    );
   }
-  return out;
+  return out.isEmpty ? '켜진 서비스가 없어요' : out.join('\n');
 }

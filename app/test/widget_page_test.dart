@@ -1,10 +1,11 @@
-import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori/app_state.dart';
 import 'package:tokmori/desktop/widget_page.dart';
+import 'package:tokmori/shared/refresh_glyph.dart';
 import 'package:tokmori/shared/theme.dart';
+import 'package:tokmori/shared/usage_ring.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'support/fixtures.dart';
@@ -14,6 +15,9 @@ Future<void> pumpWidgetPage(
   Map<ProviderId, ProviderSnapshot> snaps, {
   List<ProviderId> providers = ProviderId.values,
   Size size = const Size(320, 120),
+  ValueChanged<ProviderId>? onRingTap,
+  VoidCallback? onResetTap,
+  VoidCallback? onDoubleTap,
 }) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
@@ -26,7 +30,13 @@ Future<void> pumpWidgetPage(
       ],
       child: MaterialApp(
         theme: tokTheme(Brightness.light),
-        home: WidgetPage(providers: providers),
+        home: WidgetPage(
+          providers: providers,
+          onRingTap: onRingTap,
+          onResetTap: onResetTap,
+          onDoubleTap: onDoubleTap,
+          onDragStart: () {},
+        ),
       ),
     ),
   );
@@ -62,46 +72,45 @@ void main() {
     expect(find.text('3일 8시간'), findsOneWidget);
   });
 
-  testWidgets('hovering a ring shows its details inside the window', (t) async {
-    await pumpWidgetPage(t, allSnaps());
-    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
-    addTearDown(mouse.removePointer);
-    await mouse.addPointer(location: Offset.zero);
-    await mouse.moveTo(t.getCenter(find.text('X')));
-    await t.pump(const Duration(milliseconds: 300));
-    await t.pump(const Duration(milliseconds: 200));
-    final title = find.text('Codex · Plus');
-    expect(title, findsOneWidget);
-    expect(find.text('5시간 87% 사용 · 35분 뒤 리셋'), findsOneWidget);
-    // Everything stays inside the 320x120 window.
-    final window = Offset.zero & const Size(320, 120);
-    for (final text in [title, find.text('주간 31% 사용 · 5일 2시간 뒤 리셋')]) {
-      final r = t.getRect(text);
-      expect(
-        window.contains(r.topLeft) && window.contains(r.bottomRight),
-        isTrue,
-        reason: '$r',
-      );
-    }
-    await mouse.moveTo(Offset.zero);
-    await t.pump();
-    await t.pump(const Duration(milliseconds: 300));
-    await t.pump();
-    expect(find.text('Codex · Plus'), findsNothing);
-  });
+  testWidgets('rings and the clock are clickable; circles on the centre '
+      'line', (t) async {
+    final rings = <ProviderId>[];
+    var resets = 0;
+    var doubles = 0;
+    await pumpWidgetPage(
+      t,
+      allSnaps(),
+      onRingTap: rings.add,
+      onResetTap: () => resets++,
+      onDoubleTap: () => doubles++,
+    );
+    await t.tap(find.text('X'));
+    await t.pump(const Duration(milliseconds: 400));
+    await t.tap(find.text('35분'));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(rings, [ProviderId.codex]);
+    expect(resets, 1);
+    // A double click opens the dashboard and is not a ring click.
+    await t.tap(find.text('C'));
+    await t.pump(const Duration(milliseconds: 50));
+    await t.tap(find.text('C'));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(doubles, 1);
+    expect(rings, [ProviderId.codex]);
+    // A drag is not a click either.
+    await t.drag(find.text('A'), const Offset(40, 0));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(rings, [ProviderId.codex]);
 
-  testWidgets('hovering the reset clock lists every shown provider', (t) async {
-    await pumpWidgetPage(t, allSnaps());
-    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
-    addTearDown(mouse.removePointer);
-    await mouse.addPointer(location: Offset.zero);
-    await mouse.moveTo(t.getCenter(find.text('35분')));
-    await t.pump(const Duration(milliseconds: 300));
-    await t.pump(const Duration(milliseconds: 200));
-    expect(find.text('리셋 시각'), findsOneWidget);
-    expect(find.textContaining('Claude 5시간 2시간 10분 뒤'), findsOneWidget);
-    expect(find.textContaining('Codex 5시간 35분 뒤'), findsOneWidget);
-    expect(find.textContaining('Antigravity'), findsOneWidget);
+    // Vertical centre of the window: 60.
+    for (final id in ProviderId.values) {
+      final ring = find.descendant(
+        of: find.byKey(ValueKey(id)),
+        matching: find.byType(UsageRing),
+      );
+      expect(t.getCenter(ring).dy, closeTo(60, 0.5), reason: '$id');
+    }
+    expect(t.getCenter(find.byType(RefreshGlyph)).dy, lessThan(60));
   });
 
   testWidgets('a resized widget scales its content', (t) async {

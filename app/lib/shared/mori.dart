@@ -588,7 +588,11 @@ class _Bubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
-    final shown = compact ? text.replaceFirst(' · ', '\n') : text;
+    // Widget mode splits a one-line summary in two; text that already has
+    // its own lines (reset times) stays as it is.
+    final shown = compact && !text.contains('\n')
+        ? text.replaceFirst(' · ', '\n')
+        : text;
     final style = TextStyle(
       fontSize: compact ? 12 : 13,
       height: compact ? 16 / 12 : 18 / 13,

@@ -51,12 +51,16 @@ class TokmoriApp extends ConsumerStatefulWidget {
     super.key,
     this.desktop = false,
     this.launchArgs = const [],
+    this.chatter,
   });
 
   final bool desktop;
 
   /// Command line; [autostartArg] marks a launch at Windows sign-in.
   final List<String> launchArgs;
+
+  /// Mori's line picker; tests pass one with a fixed Random.
+  final MoriChatter? chatter;
 
   @override
   ConsumerState<TokmoriApp> createState() => _TokmoriAppState();
@@ -72,7 +76,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
   WindowMode _renderMode = WindowMode.dashboard;
   WindowMode? _pendingMode;
   bool _switching = false;
-  final _chatter = MoriChatter();
+  late final _chatter = widget.chatter ?? MoriChatter();
   late final _reactions = MoriReactions(chatter: _chatter);
   MoriReaction? _reaction;
 
@@ -397,6 +401,24 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     );
   }
 
+  /// Mori lists the reset times of the shown providers (widget clock).
+  void _onResetTap() {
+    final s = ref.read(settingsProvider);
+    if (!s.showMori) return;
+    final snaps = ref.read(snapshotsProvider).value ?? const {};
+    setState(
+      () => _say = MoriSay(
+        ++_sayIds,
+        resetSummary(
+          s.visibleProviders,
+          snaps,
+          ref.read(clockProvider)().toUtc(),
+        ),
+        userAsked: true,
+      ),
+    );
+  }
+
   /// Every 2-5 minutes while the dashboard is on screen, Mori says
   /// something small (never over a bubble the user opened; see [Mori]).
   void _syncIdleChatter(bool active) {
@@ -429,8 +451,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       widget.desktop && _window != null && _renderMode == WindowMode.dashboard;
 
   bool _idleActive() =>
-      widget.desktop &&
-      _renderMode == WindowMode.dashboard &&
+      (widget.desktop ? _renderMode : ref.read(settingsProvider).lastMode) ==
+          WindowMode.dashboard &&
       !_settingsOpen &&
       ref.read(settingsProvider).showMori &&
       ref.read(appVisibleProvider);
@@ -641,13 +663,13 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_window?.refreshFrame());
       });
-      _syncIdleChatter(
-        mode0 == WindowMode.dashboard &&
-            !_settingsOpen &&
-            settings.showMori &&
-            visible,
-      );
     }
+    _syncIdleChatter(
+      mode0 == WindowMode.dashboard &&
+          !_settingsOpen &&
+          settings.showMori &&
+          visible,
+    );
 
     final providers = settings.visibleProviders;
     final snaps = ref.watch(snapshotsProvider).value ?? const {};
@@ -678,9 +700,12 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
                     roam: false,
                     lookUpKey: fetched,
                     reaction: _reaction,
+                    say: _say,
                     pokeLine: _chatter.pokeLine,
                   )
                 : null,
+            onRingTap: _onCardTap,
+            onResetTap: _onResetTap,
             onDoubleTap: () => _switchMode(WindowMode.dashboard),
             onSecondaryTap: widget.desktop
                 ? (_) => unawaited(_showWidgetMenu())
