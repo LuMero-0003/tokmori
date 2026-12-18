@@ -1,0 +1,40 @@
+# Tokenmori · Mori
+
+The source of truth is the hand-drawn row data in `build_sprites.py`. Each character occupies one cell. A dot clears a cell and a dash preserves the layer below. Row offsets skip empty margins. The rim adds one brown pixel at exposed cardinal edges before the sweat and sleep marks are drawn.
+
+The contact sheet reads left to right as idle, contact, passing, opposite contact, passing. All native sprites measure 32×32 with ground at y=30. The PNGs in `x8` are 256×256 nearest-neighbour copies. Sleep uses the walk slots for a one-pixel breath with moving Zs. Tray faces have their own 16×16 drawings. The app tile starts at 32×32.
+
+## Rebuild offline
+
+Run these commands from the repository root with Python and Pillow 10.1 or newer.
+
+```powershell
+& .\design\.venv\Scripts\python.exe .\design\mori_pixel\build_sprites.py
+& .\design\.venv\Scripts\python.exe .\design\mori_pixel\verify.py
+```
+
+If the venv's Store interpreter is unavailable, substitute a working local Python with Pillow for the executable in both commands. This build used Python 3.12.14 and Pillow 13.0.0. No network or concept image is needed.
+
+## Shared palette
+
+| Key | Role | Hex |
+|---|---|---|
+| k | Outline | #502539 |
+| o | Orange | #FFAB45 |
+| r | Orange shadow | #DA682F |
+| c | Cream | #FFF0C5 |
+| s | Cream shadow | #F4BE80 |
+| p | Ear and paw pink | #FFAC94 |
+| b | Blush and nose | #EA7466 |
+| w | Stripe and glint | #FFFEF5 |
+| e | Eye | #301827 |
+| a | Sweat | #89DEFF |
+| d | Sweat edge | #3976AA |
+
+The #FFF8EC sheet and GIF backdrop is separate from the transparent character art.
+
+## Checks and limitations
+
+The verifier decodes each export and checks grid agreement, palette, alpha, ground line, nearest-neighbour copies, connected components, rim coverage, solid 2×2 outline blocks, holes, bob heights, GIF frames and timing, sheet cells and ICO layers. Curve rhythm, expression and apparent weight still need visual judgement.
+
+The shortest stride leaves little clearance between paw and belly. Puffed and bursting convey weight through shorter reach at the same playback speed. Calm and puffed tray faces differ mainly in cheek width. The 24 px tray and 48 px app layers use fractional nearest-neighbour scaling, so some cells repeat more often than others. GIF timing uses 170/160/170/170 ms per loop for approximately 6 fps.
