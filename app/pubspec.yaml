@@ -44,6 +44,7 @@ dependencies:
   shared_preferences: ^2.5.6
   launch_at_startup: ^0.6.0
   nativeapi: ^0.6.3
+  local_notifier: ^0.1.6
 
 dev_dependencies:
   flutter_test:

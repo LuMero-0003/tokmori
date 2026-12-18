@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:launch_at_startup/launch_at_startup.dart';
+import 'package:local_notifier/local_notifier.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori_core/tokmori_core.dart';
@@ -10,11 +11,13 @@ import 'package:tray_manager/tray_manager.dart' as tray;
 
 import 'app_state.dart';
 import 'desktop/dashboard_page.dart';
+import 'desktop/notifier.dart';
 import 'desktop/settings_page.dart';
 import 'desktop/tray_controller.dart';
 import 'desktop/widget_page.dart';
 import 'desktop/window_controller.dart';
 import 'settings.dart';
+import 'shared/mori.dart';
 import 'shared/summary.dart';
 import 'shared/theme.dart';
 
@@ -44,6 +47,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
   final _navigatorKey = GlobalKey<NavigatorState>();
   WindowController? _window;
   TrayController? _tray;
+  AlertService? _alerts;
   tray.Menu? _widgetMenu;
   final List<tray.MenuItem> _widgetMenuItems = [];
 
@@ -81,6 +85,36 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
     if (t.init()) _tray = t;
     _updateTray();
     _applyAutostart(ref.read(settingsProvider).launchAtStartup);
+
+    await localNotifier.setup(
+      appName: '토큰모리',
+      shortcutPolicy: ShortcutPolicy.requireCreate,
+    );
+    _alerts = AlertService(prefs: ref.read(sharedPrefsProvider), send: _notify);
+    _evaluateAlerts();
+  }
+
+  Future<void> _notify(String title, String body) async {
+    try {
+      await LocalNotification(title: title, body: body).show();
+    } on Exception catch (e) {
+      stderr.writeln('notify: ${e.runtimeType}');
+    }
+  }
+
+  void _evaluateAlerts() {
+    final a = _alerts;
+    if (a == null) return;
+    final settings = ref.read(settingsProvider);
+    final snaps = ref.read(snapshotsProvider).value ?? const {};
+    a.onSnapshots(
+      {
+        for (final id in settings.visibleProviders)
+          if (snaps[id] != null) id: snaps[id]!,
+      },
+      thresholds: settings.thresholds,
+      notify: settings.notifications,
+    );
   }
 
   void _refresh() => unawaited(ref.read(pollerProvider).refreshNow());
@@ -194,7 +228,10 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
     final visible = ref.watch(appVisibleProvider);
 
     if (widget.desktop) {
-      ref.listen(snapshotsProvider, (_, _) => _updateTray());
+      ref.listen(snapshotsProvider, (_, _) {
+        _updateTray();
+        _evaluateAlerts();
+      });
       ref.listen(settingsProvider, (prev, next) {
         if (prev?.widgetPin != next.widgetPin) {
           unawaited(_window?.applyPin(next.widgetPin));
@@ -207,10 +244,20 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
     }
 
     final providers = settings.visibleProviders;
+    final snaps = ref.watch(snapshotsProvider).value ?? const {};
+    final shown = {
+      for (final id in providers)
+        if (snaps[id] != null) id: snaps[id]!,
+    };
+    final stage = moriStageFor(shown.values);
+    final summary = moriSummary(shown, ref.watch(clockProvider)().toUtc());
     final Widget home = settings.lastMode == WindowMode.widget
         ? WidgetPage(
             providers: providers,
             showRemaining: settings.showRemaining,
+            mori: settings.showMori
+                ? Mori(stage: stage, summary: summary, height: 60, roam: false)
+                : null,
             onDoubleTap: () => _switchMode(WindowMode.dashboard),
             onSecondaryTap: widget.desktop ? (_) => _showWidgetMenu() : null,
             onDragStart: () => _window?.startDragging(),
@@ -218,6 +265,12 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
         : DashboardPage(
             providers: providers,
             showRemaining: settings.showRemaining,
+            bottom: settings.showMori
+                ? Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 160, 6),
+                    child: Mori(stage: stage, summary: summary, height: 72),
+                  )
+                : null,
             onOpenSettings: () => _navigatorKey.currentState?.push(
               MaterialPageRoute<void>(
                 builder: (_) => SettingsPage(
