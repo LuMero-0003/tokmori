@@ -1,11 +1,47 @@
+import 'package:flutter/widgets.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
-/// Asset paths of Mori's 256x256 pixel-art sprites.
+import 'mori_manifest.dart';
+
+/// Mori's pixel-art sprites in `assets/mori/` (256x256 PNGs, a 32x32
+/// drawing scaled x8) and their manifest.
 abstract final class MoriSprites {
-  static const frames = 4;
+  static const dir = 'assets/mori/';
+  static const manifestPath = '${dir}manifest.json';
 
-  static String walk(MoriStage s, int frame) =>
-      'assets/mori/${s.name}_walk_${frame % frames}.png';
+  static String path(String file) => '$dir$file';
 
-  static String idle(MoriStage s) => 'assets/mori/${s.name}_idle.png';
+  /// Still sprite for headers and icons.
+  static String idle(MoriStage s) => path(
+    s == MoriStage.asleep ? 'asleep_sleep_0.png' : '${s.name}_idle_0.png',
+  );
+
+  static MoriManifest? _manifest;
+  static Future<MoriManifest?>? _loading;
+
+  /// The manifest once [load] finished, else null.
+  static MoriManifest? get manifest => _manifest;
+
+  /// Reads and parses the manifest once; later calls share the result.
+  /// Resolves to null (and reports the error) when it cannot be read.
+  static Future<MoriManifest?> load(AssetBundle bundle) =>
+      _loading ??= _read(bundle);
+
+  static Future<MoriManifest?> _read(AssetBundle bundle) async {
+    try {
+      return _manifest = MoriManifest.parse(
+        await bundle.loadString(manifestPath, cache: false),
+      );
+    } on Object catch (e, st) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: e,
+          stack: st,
+          library: 'tokmori',
+          context: ErrorDescription('loading $manifestPath'),
+        ),
+      );
+      return null;
+    }
+  }
 }

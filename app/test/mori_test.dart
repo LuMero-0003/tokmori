@@ -1,21 +1,30 @@
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:tokmori/app_state.dart';
+import 'package:tokmori/desktop/widget_page.dart';
 import 'package:tokmori/shared/mori.dart';
 import 'package:tokmori/shared/mori_sprites.dart';
 import 'package:tokmori/shared/theme.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'support/fixtures.dart';
+import 'support/mori_fixture.dart';
 
-Widget host(Widget child, {double width = 600}) => MaterialApp(
-  theme: tokTheme(Brightness.light),
-  home: Scaffold(
-    body: Align(
-      alignment: Alignment.bottomLeft,
-      child: SizedBox(width: width, height: 120, child: child),
-    ),
-  ),
-);
+Widget host(Widget child, {double width = 600, MediaQueryData? media}) {
+  Widget body = Align(
+    alignment: Alignment.bottomLeft,
+    child: SizedBox(width: width, height: 120, child: child),
+  );
+  if (media != null) body = MediaQuery(data: media, child: body);
+  return MaterialApp(
+    theme: tokTheme(Brightness.light),
+    home: Scaffold(body: body),
+  );
+}
 
 String? assetOf(WidgetTester t) {
   final img = t.widget<Image>(find.byType(Image));
@@ -23,11 +32,48 @@ String? assetOf(WidgetTester t) {
   return p is AssetImage ? p.assetName : null;
 }
 
+/// Left edge on screen (a flipped sprite reports its corners mirrored).
+double leftOf(WidgetTester t) {
+  final img = find.byType(Image);
+  return min(t.getTopLeft(img).dx, t.getBottomRight(img).dx);
+}
+
 void main() {
-  test('sprite paths', () {
-    expect(MoriSprites.idle(MoriStage.asleep), 'assets/mori/asleep_idle.png');
-    expect(MoriSprites.walk(MoriStage.calm, 2), 'assets/mori/calm_walk_2.png');
-    expect(MoriSprites.walk(MoriStage.calm, 6), 'assets/mori/calm_walk_2.png');
+  final manifest = loadMoriManifest();
+
+  Mori mori({
+    MoriStage stage = MoriStage.calm,
+    String summary = 's',
+    bool roam = true,
+    double height = 64,
+    Object? lookUpKey,
+    int seed = 1,
+  }) => Mori(
+    stage: stage,
+    summary: summary,
+    roam: roam,
+    height: height,
+    lookUpKey: lookUpKey,
+    manifest: manifest,
+    random: Random(seed),
+  );
+
+  test('every manifest frame is bundled, and nothing else', () {
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    expect(pubspec, contains('- assets/mori/'));
+    final files = manifest.allFiles.toSet();
+    for (final f in files) {
+      expect(File('assets/mori/$f').existsSync(), isTrue, reason: f);
+    }
+    final pngs = Directory('assets/mori')
+        .listSync()
+        .map((e) => e.uri.pathSegments.last)
+        .where((n) => n.endsWith('.png'))
+        .toSet();
+    expect(pngs, files, reason: 'legacy sprites left behind');
+    for (final s in MoriStage.values) {
+      expect(File(MoriSprites.idle(s)).existsSync(), isTrue);
+    }
   });
 
   test('moriSummary names the highest window', () {
@@ -35,40 +81,161 @@ void main() {
     expect(moriSummary(const {}, fixedNow), '아직 사용량을 못 읽었어요');
   });
 
-  testWidgets('asleep Mori shows the idle sprite', (t) async {
-    await t.pumpWidget(
-      host(const Mori(stage: MoriStage.asleep, summary: 'zz')),
+  test('latestFetch takes the newest ok snapshot', () {
+    final a = claudeSnap();
+    final b = codexSnap().copyWith(
+      fetchedAt: a.fetchedAt.add(const Duration(minutes: 1)),
     );
-    expect(assetOf(t), 'assets/mori/asleep_idle.png');
+    final c = agySnap().copyWith(
+      fetchedAt: a.fetchedAt.add(const Duration(minutes: 5)),
+      status: SnapshotStatus.error,
+    );
+    expect(latestFetch([a, b, c]), b.fetchedAt);
+    expect(latestFetch(const []), isNull);
+  });
+
+  testWidgets('asleep Mori sleeps crisp in the right corner', (t) async {
+    await t.pumpWidget(host(mori(stage: MoriStage.asleep)));
+    expect(assetOf(t), 'assets/mori/asleep_sleep_0.png');
     final img = t.widget<Image>(find.byType(Image));
     expect(img.filterQuality, FilterQuality.none);
     expect(img.isAntiAlias, isFalse);
+    expect(img.gaplessPlayback, isTrue);
+    // dpr 3, height 64: 6 physical px per art px, 2 logical; 600 / 2 = 300.
+    expect(t.getSize(find.byType(Image)), const Size(64, 64));
+    expect(leftOf(t), (300 - 32) * 2.0);
+    for (var i = 0; i < 500 ~/ 16; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    expect(assetOf(t), 'assets/mori/asleep_sleep_1.png');
   });
 
-  testWidgets('roaming Mori walks and moves', (t) async {
-    await t.pumpWidget(host(const Mori(stage: MoriStage.calm, summary: 's')));
-    expect(assetOf(t), startsWith('assets/mori/calm_walk_'));
-    final x0 = t.getTopLeft(find.byType(Image)).dx;
-    await t.pump(const Duration(seconds: 1));
-    final x1 = t.getTopLeft(find.byType(Image)).dx;
-    expect(x1, isNot(x0));
+  testWidgets('roaming Mori moves 2 art px per walk frame, never while '
+      'standing', (t) async {
+    await t.pumpWidget(host(mori(seed: 3)));
+    expect(assetOf(t), 'assets/mori/calm_idle_0.png');
+    var prevAsset = assetOf(t)!;
+    var prevLeft = leftOf(t);
+    var moves = 0;
+    for (var i = 0; i < 30000 ~/ 16; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+      final a = assetOf(t)!;
+      final l = leftOf(t);
+      if (l != prevLeft) {
+        moves++;
+        expect(a, contains('_walk_'), reason: 'moved on $a');
+        expect(prevAsset, contains('_walk_'));
+        expect(a, isNot(prevAsset));
+        expect((l - prevLeft).abs(), 4.0);
+      }
+      prevAsset = a;
+      prevLeft = l;
+    }
+    expect(moves, greaterThan(20));
   });
 
-  testWidgets('roam false shows idle only', (t) async {
-    await t.pumpWidget(
-      host(const Mori(stage: MoriStage.calm, summary: 's', roam: false)),
-    );
-    expect(assetOf(t), 'assets/mori/calm_idle.png');
+  testWidgets('roam false stays put but breathes', (t) async {
+    await t.pumpWidget(host(mori(roam: false)));
+    final x0 = leftOf(t);
+    final seen = <String>{};
+    for (var i = 0; i < 200; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+      seen.add(assetOf(t)!);
+      expect(leftOf(t), x0);
+    }
+    expect(seen, contains('assets/mori/calm_idle_2.png'));
+    expect(seen.where((a) => a.contains('_walk_')), isEmpty);
+  });
+
+  testWidgets('new data makes Mori look up', (t) async {
+    await t.pumpWidget(host(mori(roam: false, lookUpKey: 1)));
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pumpWidget(host(mori(roam: false, lookUpKey: 2)));
+    final seen = <String>{};
+    for (var i = 0; i < 1500 ~/ 16; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+      seen.add(assetOf(t)!);
+    }
+    expect(seen, contains('assets/mori/calm_lookup_in_0.png'));
+  });
+
+  testWidgets('hidden window pauses; resuming does not jump', (t) async {
+    Widget tree(bool on) => TickerMode(enabled: on, child: host(mori()));
+    await t.pumpWidget(tree(true));
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pumpWidget(tree(false));
+    final a = assetOf(t);
+    final x = leftOf(t);
+    await t.pump(const Duration(seconds: 10));
+    expect(assetOf(t), a);
+    expect(leftOf(t), x);
+    await t.pumpWidget(tree(true));
+    await t.pump(const Duration(milliseconds: 16));
+    await t.pump(const Duration(milliseconds: 16));
+    // At most a frame's worth of time passed: still idle frame 0 (300 ms).
+    expect(assetOf(t), a);
+    expect(leftOf(t), x);
+  });
+
+  testWidgets('reduced motion shows the still frame only', (t) async {
+    const media = MediaQueryData(disableAnimations: true);
+    await t.pumpWidget(host(mori(), media: media));
+    expect(assetOf(t), 'assets/mori/calm_idle_0.png');
+    final x = leftOf(t);
+    await t.pump(const Duration(seconds: 10));
+    expect(assetOf(t), 'assets/mori/calm_idle_0.png');
+    expect(leftOf(t), x);
+    expect(t.binding.hasScheduledFrame, isFalse);
+
+    await t.pumpWidget(host(mori(stage: MoriStage.asleep), media: media));
+    expect(assetOf(t), 'assets/mori/asleep_sleep_0.png');
   });
 
   testWidgets('tapping Mori shows the summary for 4 seconds', (t) async {
     await t.pumpWidget(
-      host(const Mori(stage: MoriStage.asleep, summary: 'Codex 87%')),
+      host(mori(stage: MoriStage.asleep, summary: 'Codex 87%')),
     );
     await t.tap(find.byType(Image));
     await t.pump();
     expect(find.text('Codex 87%'), findsOneWidget);
     await t.pump(const Duration(seconds: 5));
     expect(find.text('Codex 87%'), findsNothing);
+  });
+
+  testWidgets('the bubble stays inside the widget window', (t) async {
+    t.view.physicalSize = const Size(320, 120);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    const text = 'Codex 5시간 한도 87%, 35분 뒤 리셋';
+    await t.pumpWidget(
+      ProviderScope(
+        overrides: [
+          snapshotsProvider.overrideWith((ref) => Stream.value(allSnaps())),
+          clockProvider.overrideWithValue(() => fixedNow),
+        ],
+        child: MaterialApp(
+          theme: tokTheme(Brightness.light),
+          home: WidgetPage(
+            onDoubleTap: () {},
+            mori: mori(summary: text, height: 60, roam: false),
+          ),
+        ),
+      ),
+    );
+    await t.pump();
+    await t.tap(find.byType(Image));
+    await t.pump(const Duration(milliseconds: 400));
+    final bubble = t.getRect(
+      find
+          .ancestor(of: find.text(text), matching: find.byType(DecoratedBox))
+          .first,
+    );
+    expect(bubble.left, greaterThanOrEqualTo(0));
+    expect(bubble.top, greaterThanOrEqualTo(0));
+    expect(bubble.right, lessThanOrEqualTo(320));
+    expect(bubble.bottom, lessThanOrEqualTo(120));
+    // Not covering Mori.
+    final sprite = t.getRect(find.byType(Image));
+    expect(bubble.overlaps(sprite), isFalse, reason: '$bubble over $sprite');
   });
 }

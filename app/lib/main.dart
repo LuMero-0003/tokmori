@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:local_notifier/local_notifier.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori_core/tokmori_core.dart';
@@ -22,12 +23,14 @@ import 'desktop/widget_page.dart';
 import 'desktop/window_controller.dart';
 import 'settings.dart';
 import 'shared/mori.dart';
+import 'shared/mori_sprites.dart';
 import 'shared/summary.dart';
 import 'shared/theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
+  await MoriSprites.load(rootBundle);
   runApp(
     ProviderScope(
       overrides: [sharedPrefsProvider.overrideWithValue(prefs)],
@@ -329,6 +332,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
     };
     final stage = moriStageFor(shown.values);
     final summary = moriSummary(shown, ref.watch(nowProvider).toUtc());
+    final fetched = latestFetch(shown.values);
     // Without a native window (not found yet) the window cannot become a
     // widget, so the dashboard is shown whatever the saved mode.
     final mode = widget.desktop && _window == null
@@ -339,7 +343,13 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
             providers: providers,
             showRemaining: settings.showRemaining,
             mori: settings.showMori
-                ? Mori(stage: stage, summary: summary, height: 60, roam: false)
+                ? Mori(
+                    stage: stage,
+                    summary: summary,
+                    height: 60,
+                    roam: false,
+                    lookUpKey: fetched,
+                  )
                 : null,
             onDoubleTap: () => _switchMode(WindowMode.dashboard),
             onSecondaryTap: widget.desktop ? (_) => _showWidgetMenu() : null,
@@ -351,7 +361,12 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
             bottom: settings.showMori
                 ? Padding(
                     padding: const EdgeInsets.fromLTRB(24, 0, 160, 6),
-                    child: Mori(stage: stage, summary: summary, height: 72),
+                    child: Mori(
+                      stage: stage,
+                      summary: summary,
+                      height: 72,
+                      lookUpKey: fetched,
+                    ),
                   )
                 : null,
             banner: const UpdateBanner(),
