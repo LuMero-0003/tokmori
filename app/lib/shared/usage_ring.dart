@@ -94,11 +94,11 @@ class _RingView extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               outer == null
-                  ? Text('—', style: _numberStyle(big, palette.mutedText))
+                  ? Text('—', style: _numberStyle(size, palette.mutedText))
                   : UsagePercent(
                       outer.id,
                       style: _numberStyle(
-                        big,
+                        size,
                         muted ? palette.mutedText : palette.text,
                       ),
                     ),
@@ -113,8 +113,8 @@ class _RingView extends StatelessWidget {
                     textAlign: TextAlign.center,
                     maxLines: 2,
                     style: TextStyle(
-                      fontSize: big ? 14 : 12,
-                      height: big ? 18 / 14 : 16 / 12,
+                      fontSize: big ? (size * 14 / 180).clamp(14, 18) : 12,
+                      height: 18 / 14,
                       fontWeight: FontWeight.w600,
                       color: palette.mutedText,
                     ),
@@ -155,9 +155,9 @@ class _RingView extends StatelessWidget {
     );
   }
 
-  static TextStyle _numberStyle(bool big, Color color) => TextStyle(
-    fontSize: big ? 32 : 22,
-    height: big ? 36 / 32 : 26 / 22,
+  static TextStyle _numberStyle(double size, Color color) => TextStyle(
+    fontSize: ringNumberSize(size),
+    height: size >= 140 ? 36 / 32 : 26 / 22,
     fontWeight: FontWeight.w800,
     color: color,
     fontFeatures: const [FontFeature.tabularFigures()],
@@ -273,3 +273,8 @@ class _RingPainter extends CustomPainter {
       old.innerStroke != innerStroke ||
       old.gap != gap;
 }
+
+/// Centre number size for a ring of diameter [d]: 22 on small rings, 32 at
+/// 180, growing with the ring up to 48.
+double ringNumberSize(double d) =>
+    d < 140 ? 22 : (d * 32 / 180).clamp(32.0, 48.0).roundToDouble();

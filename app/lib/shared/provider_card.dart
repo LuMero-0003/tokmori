@@ -7,20 +7,32 @@ import 'theme.dart';
 import 'usage_motion.dart';
 import 'usage_ring.dart';
 
-/// Ring diameter for a card (motion spec §7 P1): at most 180, the card's
-/// inner width, and what the card height [minHeight] leaves after the title,
-/// legend and [extras] rows; at least 140; even.
+/// Widest a dashboard card gets; fewer cards than fit are centred.
+const maxCardWidth = 440.0;
+
+/// Largest ring for a [window]: 180 up to 900x560, growing with the
+/// smaller of its width and height factor to 280 at 1600x900.
+double ringCapFor(Size window) {
+  final byHeight = 180 + (window.height - 560) * 100 / 340;
+  final byWidth = 180 + (window.width - 900) * 100 / 700;
+  return (byHeight < byWidth ? byHeight : byWidth).clamp(180.0, 280.0);
+}
+
+/// Ring diameter for a card (motion spec §7 P1): at most [ringCapFor] the
+/// window, the card's inner width, and what the card height [minHeight]
+/// leaves after the title, legend and [extras] rows; at least 140; even.
 double cardRingSize({
   required double cardWidth,
   required double minHeight,
   int extras = 0,
+  Size window = const Size(900, 560),
 }) {
   final fromHeight = (minHeight - 152 - 24 * extras).clamp(
     140,
     double.infinity,
   );
   final d = [
-    180.0,
+    ringCapFor(window),
     cardWidth - 32,
     fromHeight.toDouble(),
   ].reduce((a, b) => a < b ? a : b);

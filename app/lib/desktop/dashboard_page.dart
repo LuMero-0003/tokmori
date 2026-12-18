@@ -314,7 +314,11 @@ class _CardsState extends ConsumerState<_Cards> {
       builder: (context, c) {
         final n = providers.length;
         final cols = cardColumns(MediaQuery.sizeOf(context).width, n);
-        final cardW = (c.maxWidth - pad * 2 - _gap * (cols - 1)) / cols;
+        final cardW = math.min(
+          maxCardWidth,
+          (c.maxWidth - pad * 2 - _gap * (cols - 1)) / cols,
+        );
+        final window = MediaQuery.sizeOf(context);
         // Every card is at least as tall as the viewport allows.
         final minHeight = compact
             ? 0.0
@@ -332,6 +336,7 @@ class _CardsState extends ConsumerState<_Cards> {
                   cardWidth: cardW,
                   minHeight: widget.ringBasis,
                   extras: extras,
+                  window: window,
                 );
           if (rows.isNotEmpty) rows.add(const SizedBox(height: _gap));
           rows.add(
@@ -339,6 +344,8 @@ class _CardsState extends ConsumerState<_Cards> {
               constraints: BoxConstraints(minHeight: minHeight),
               child: IntrinsicHeight(
                 child: Row(
+                  // Fewer or narrower cards than the width: centred.
+                  mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     for (var i = 0; i < ids.length; i++) ...[
@@ -375,7 +382,7 @@ class _CardsState extends ConsumerState<_Cards> {
             controller: _scroll,
             padding: EdgeInsets.fromLTRB(pad, _vpad, pad, _vpad),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: rows,
             ),
           ),
