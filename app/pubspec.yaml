@@ -73,6 +73,7 @@ flutter:
   uses-material-design: true
 
   assets:
+    - assets/app/
     - assets/mori/
     - assets/tray/
 

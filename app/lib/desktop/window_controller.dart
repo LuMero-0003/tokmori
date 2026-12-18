@@ -6,8 +6,12 @@ import 'package:nativeapi/nativeapi.dart' as na;
 import 'package:window_manager/window_manager.dart';
 
 import '../settings.dart';
+import 'native_shell.dart';
 
 const widgetSize = Size(320, 120);
+const widgetMinSize = Size(240, 90);
+const widgetMaxSize = Size(640, 240);
+const widgetAspect = 320 / 120;
 const dashboardSize = Size(900, 560);
 const dashboardMinSize = Size(640, 420);
 
@@ -68,6 +72,17 @@ Rect? fitToWorkAreas(Rect r, Iterable<Rect> workAreas) {
   return Rect.fromLTWH(left, top, w, h);
 }
 
+/// The widget's size from saved bounds `[x, y, w, h]`: the saved width
+/// within [widgetMinSize]..[widgetMaxSize], the height from
+/// [widgetAspect]. The default size when nothing usable is saved.
+Size widgetSizeFrom(List<double>? b) {
+  if (b == null || b.length < 4 || !b[2].isFinite || b[2] <= 0) {
+    return widgetSize;
+  }
+  final w = b[2].clamp(widgetMinSize.width, widgetMaxSize.width).toDouble();
+  return Size(w, w / widgetAspect);
+}
+
 /// The order in which the two pin flags are written. On Windows, clearing
 /// "always on bottom" also clears "topmost", so the flag being turned on
 /// must come last.
@@ -80,6 +95,8 @@ List<(String, bool)> pinSteps(WidgetPin pin) => pin == WidgetPin.alwaysOnTop
 class WindowController {
   WindowController(
     this._window, {
+    required this.shell,
+    required this.frameFor,
     required this.readSettings,
     required this.writeSettings,
     required this.onVisibilityChanged,
@@ -88,6 +105,10 @@ class WindowController {
   }
 
   final Window _window;
+  final NativeShell shell;
+
+  /// The frame for a mode with the current theme, caption and lock.
+  final FrameSpec Function(WindowMode) frameFor;
   final Settings Function() readSettings;
   final Future<void> Function(Settings) writeSettings;
   final ValueChanged<bool> onVisibilityChanged;
@@ -103,6 +124,11 @@ class WindowController {
   Timer? _transitionEnd;
   Timer? _saveBounds;
   WindowMode? _pendingSaveMode;
+
+  FrameSpec? _frame;
+
+  /// Whether the dashboard is maximized (the caption's restore button).
+  final maximized = ValueNotifier<bool>(false);
 
   WindowMode? get mode => _mode;
   bool get isVisible => _window.isVisible;
@@ -128,41 +154,22 @@ class WindowController {
       if (_window.isVisible) _window.hide();
       final s = readSettings();
       final saved = _savedRect(s, m);
+      // The runner owns the frame (styles, DWM attributes, hit testing,
+      // size limits). nativeapi's frameless/transparent switches are not
+      // used: their DWM state outlived the widget and made the dashboard
+      // flicker while resized.
+      _mode = m;
+      await _applyFrame(force: true);
       if (m == WindowMode.widget) {
-        _window.minimumSize = const Size(120, 60).toNative();
-        _window.setFrameless(true);
-        _window.isResizable = false;
-        _window.isMaximizable = false;
-        _window.isVisibleInTaskbar = false;
-        _window.hasShadow = false;
-        _window.backgroundColor = const Color(0x00000000).toNative();
-        if (na.Window.isCornerPreferenceSupported()) {
-          // Not `round`: DWM would draw its rounded frame, border and shadow
-          // around the whole (transparent) window, showing as a grey
-          // rectangle around the card. The card draws its own corners.
-          _window.setCornerPreference(na.WindowCornerPreference.doNotRound);
-        }
         _window.bounds = (saved ?? _defaultWidgetRect()).toNative();
-        _mode = m;
         await applyPin(s.widgetPin);
       } else {
         _window.isAlwaysOnBottom = false;
         _window.isAlwaysOnTop = false;
-        _window.setFrameless(false);
-        _window.titleBarStyle = na.TitleBarStyle.normal;
-        _window.isResizable = true;
-        _window.isMaximizable = true;
-        _window.isVisibleInTaskbar = true;
-        _window.hasShadow = true;
-        _window.backgroundColor = _dashboardBackground.toNative();
-        if (na.Window.isCornerPreferenceSupported()) {
-          _window.setCornerPreference(na.WindowCornerPreference.default_);
-        }
-        _window.minimumSize = dashboardMinSize.toNative();
         _window.bounds = (saved ?? _centered(dashboardSize)).toNative();
         _window.title = '토큰모리';
-        _mode = m;
       }
+      if (m == WindowMode.widget) maximized.value = false;
     } finally {
       // Moves caused by the switch itself are not user placements.
       _transitionEnd = Timer(const Duration(milliseconds: 600), () {
@@ -171,11 +178,29 @@ class WindowController {
     }
   }
 
-  /// Background behind the dashboard before Flutter paints (light or dark).
-  Color _dashboardBackground = const Color(0xFFFFF8EC);
-  set dashboardBackground(Color c) {
-    _dashboardBackground = c;
-    if (_mode == WindowMode.dashboard) _window.backgroundColor = c.toNative();
+  /// Sends the current mode's frame to the runner when it changed (theme,
+  /// caption layout, widget lock).
+  Future<void> refreshFrame() => _applyFrame();
+
+  Future<void> _applyFrame({bool force = false}) async {
+    final m = _mode;
+    if (m == null) return;
+    final spec = frameFor(m);
+    if (!force && spec == _frame) return;
+    _frame = spec;
+    await shell.setFrame(spec, force: force);
+  }
+
+  void minimize() => unawaited(shell.minimize());
+
+  void toggleMaximize() {
+    if (_mode != WindowMode.dashboard) return;
+    unawaited(shell.toggleMaximize());
+  }
+
+  /// From the runner (WM_SIZE).
+  void onMaximizedChanged(bool value) {
+    maximized.value = _mode == WindowMode.dashboard && value;
   }
 
   /// Logical size of the client area Flutter draws into.
@@ -213,7 +238,11 @@ class WindowController {
 
   void toggleVisible() => isVisible ? hide() : show();
 
-  void startDragging() => _window.startDragging();
+  /// Moves the widget with the pointer, unless its position is locked.
+  void startDragging() {
+    if (_mode == WindowMode.widget && readSettings().widgetLocked) return;
+    _window.startDragging();
+  }
 
   void _onEvent(WindowEvent e) {
     switch (e) {
@@ -272,7 +301,7 @@ class WindowController {
     final b = s.bounds[m.name];
     if (b == null) return null;
     final size = m == WindowMode.widget
-        ? widgetSize
+        ? widgetSizeFrom(b)
         : Size(
             b[2] < dashboardMinSize.width ? dashboardSize.width : b[2],
             b[3] < dashboardMinSize.height ? dashboardSize.height : b[3],
@@ -312,6 +341,7 @@ class WindowController {
     _saveBounds?.cancel();
     _transitionEnd?.cancel();
     _window.removeListener(_listener);
+    maximized.dispose();
   }
 }
 

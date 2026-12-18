@@ -1,14 +1,20 @@
 #include "flutter_window.h"
 
+#include <commctrl.h>
+#include <dwmapi.h>
 #include <flutter/method_result_functions.h>
 #include <flutter/standard_method_codec.h>
+#include <windowsx.h>
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <optional>
 #include <string>
 
 #include "app_ids.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "popup_menu.h"
 
 namespace {
 
@@ -25,6 +31,87 @@ bool ClientAreaAnimationOff() {
     return false;
   }
   return !on;
+}
+
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+#endif
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+
+// Undocumented but stable since Windows 10: lets DWM show the window's
+// alpha as transparency (the widget's corners), as nativeapi did before.
+struct AccentPolicy {
+  int state;
+  int flags;
+  unsigned int gradient_color;
+  int animation_id;
+};
+struct CompositionData {
+  int attribute;
+  void* data;
+  SIZE_T size;
+};
+constexpr int kWcaAccentPolicy = 19;
+constexpr int kAccentDisabled = 0;
+constexpr int kAccentTransparentGradient = 2;
+
+void SetAccent(HWND hwnd, int state) {
+  using SetWca = BOOL(WINAPI*)(HWND, CompositionData*);
+  static const auto set_wca = reinterpret_cast<SetWca>(::GetProcAddress(
+      ::GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute"));
+  if (!set_wca) return;
+  AccentPolicy accent{state, state == kAccentDisabled ? 0 : 2, 0, 0};
+  CompositionData data{kWcaAccentPolicy, &accent, sizeof(accent)};
+  set_wca(hwnd, &data);
+}
+
+const flutter::EncodableValue* Find(const flutter::EncodableMap& map,
+                                    const char* key) {
+  auto it = map.find(flutter::EncodableValue(key));
+  return it == map.end() ? nullptr : &it->second;
+}
+
+double GetDouble(const flutter::EncodableMap& map, const char* key,
+                 double fallback = 0) {
+  const auto* v = Find(map, key);
+  if (!v) return fallback;
+  if (const auto* d = std::get_if<double>(v)) return *d;
+  if (const auto* i = std::get_if<int32_t>(v)) return *i;
+  if (const auto* l = std::get_if<int64_t>(v)) return static_cast<double>(*l);
+  return fallback;
+}
+
+bool GetBool(const flutter::EncodableMap& map, const char* key,
+             bool fallback = false) {
+  const auto* v = Find(map, key);
+  if (!v) return fallback;
+  if (const auto* b = std::get_if<bool>(v)) return *b;
+  return fallback;
+}
+
+unsigned int GetColor(const flutter::EncodableMap& map, const char* key,
+                      unsigned int fallback) {
+  const auto* v = Find(map, key);
+  if (!v) return fallback;
+  if (const auto* i = std::get_if<int32_t>(v)) {
+    return static_cast<unsigned int>(*i);
+  }
+  if (const auto* l = std::get_if<int64_t>(v)) {
+    return static_cast<unsigned int>(*l);
+  }
+  return fallback;
+}
+
+std::wstring Utf16FromUtf8(const std::string& s) {
+  if (s.empty()) return std::wstring();
+  const int n = ::MultiByteToWideChar(CP_UTF8, 0, s.data(),
+                                      static_cast<int>(s.size()), nullptr, 0);
+  std::wstring out(n, L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()),
+                        out.data(), n);
+  return out;
 }
 
 }  // namespace
@@ -84,11 +171,72 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "reduceMotion") {
           reduce_motion_ = ClientAreaAnimationOff();
           result->Success(flutter::EncodableValue(reduce_motion_));
+        } else if (method == "minimize") {
+          ::ShowWindow(GetHandle(), SW_MINIMIZE);
+          result->Success();
+        } else if (method == "toggleMaximize") {
+          ::ShowWindow(GetHandle(),
+                       ::IsZoomed(GetHandle()) ? SW_RESTORE : SW_MAXIMIZE);
+          result->Success();
+        } else if (method == "setFrame") {
+          const auto* args =
+              std::get_if<flutter::EncodableMap>(call.arguments());
+          if (!args) {
+            result->Error("bad_args", "setFrame expects a map");
+            return;
+          }
+          ApplyFrame(*args);
+          result->Success();
+        } else if (method == "showMenu") {
+          const auto* args =
+              std::get_if<flutter::EncodableMap>(call.arguments());
+          const auto* list =
+              args ? std::get_if<flutter::EncodableList>(Find(*args, "items"))
+                   : nullptr;
+          if (!args || !list) {
+            result->Error("bad_args", "showMenu expects items");
+            return;
+          }
+          std::vector<PopupMenuItem> items;
+          for (const auto& v : *list) {
+            const auto* m = std::get_if<flutter::EncodableMap>(&v);
+            if (!m) continue;
+            PopupMenuItem item;
+            item.separator = GetBool(*m, "separator");
+            item.id = static_cast<int>(GetDouble(*m, "id", -1));
+            item.checked = GetBool(*m, "checked");
+            item.icon = static_cast<wchar_t>(GetDouble(*m, "icon", 0));
+            if (const auto* l = std::get_if<std::string>(Find(*m, "label"))) {
+              item.label = Utf16FromUtf8(*l);
+            }
+            items.push_back(std::move(item));
+          }
+          PopupMenuTheme theme;
+          theme.background = GetColor(*args, "background", theme.background);
+          theme.text = GetColor(*args, "text", theme.text);
+          theme.muted = GetColor(*args, "muted", theme.muted);
+          theme.hover = GetColor(*args, "hover", theme.hover);
+          theme.accent = GetColor(*args, "accent", theme.accent);
+          theme.border = GetColor(*args, "border", theme.border);
+          theme.shadow = GetColor(*args, "shadow", theme.shadow);
+          POINT at;
+          ::GetCursorPos(&at);
+          std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>
+              pending(std::move(result));
+          ShowPopupMenu(GetHandle(), at, std::move(items), theme,
+                        !GetBool(*args, "reduceMotion"), [pending](int id) {
+                          pending->Success(
+                              id < 0 ? flutter::EncodableValue()
+                                     : flutter::EncodableValue(id));
+                        });
         } else {
           result->NotImplemented();
         }
       });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  child_ = flutter_controller_->view()->GetNativeWindow();
+  ::SetWindowSubclass(child_, ChildSubclassProc, 1,
+                      reinterpret_cast<DWORD_PTR>(this));
 
   // The window stays hidden until Dart has drawn the saved mode (widget or
   // dashboard) at its final size; see NativeShell.waitForFrame.
@@ -104,7 +252,138 @@ void FlutterWindow::AllowCloseAndClose() {
   ::PostMessageW(GetHandle(), WM_CLOSE, 0, 0);
 }
 
+double FlutterWindow::Scale() {
+  const UINT dpi = ::GetDpiForWindow(GetHandle());
+  return dpi ? dpi / 96.0 : 1.0;
+}
+
+void FlutterWindow::ApplyFrame(const flutter::EncodableMap& args) {
+  HWND hwnd = GetHandle();
+  const auto* mode = std::get_if<std::string>(Find(args, "mode"));
+  const FrameMode next =
+      mode && *mode == "widget" ? FrameMode::kWidget : FrameMode::kDashboard;
+  caption_height_ = GetDouble(args, "captionHeight");
+  caption_left_inset_ = GetDouble(args, "captionLeftInset");
+  caption_right_inset_ = GetDouble(args, "captionRightInset");
+  widget_resizable_ = GetBool(args, "resizable");
+  aspect_ = GetDouble(args, "aspect");
+  min_width_ = GetDouble(args, "minWidth");
+  min_height_ = GetDouble(args, "minHeight");
+  max_width_ = GetDouble(args, "maxWidth");
+  max_height_ = GetDouble(args, "maxHeight");
+  const BOOL dark = GetBool(args, "dark") ? TRUE : FALSE;
+  ::DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark,
+                          sizeof(dark));
+  if (next == frame_mode_ && !GetBool(args, "force")) return;
+  frame_mode_ = next;
+
+  LONG_PTR style = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
+  LONG_PTR ex = ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+  const LONG_PTR keep = style & (WS_VISIBLE | WS_CLIPSIBLINGS |
+                                 WS_CLIPCHILDREN | WS_MINIMIZE | WS_MAXIMIZE);
+  if (next == FrameMode::kWidget) {
+    // The (hidden) window leaves a maximized dashboard behind: the widget
+    // is never maximized.
+    // A plain popup: no caption (no snapping while dragged), no frame, no
+    // taskbar button. Its edges resize through HitTest.
+    style = (keep & ~static_cast<LONG_PTR>(WS_MAXIMIZE | WS_MINIMIZE)) |
+            WS_POPUP;
+    ex = (ex & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
+  } else {
+    // A normal window whose caption is drawn by Flutter: WM_NCCALCSIZE
+    // gives the caption to the client area; resize, snap, Win+arrows and
+    // the min/max animations stay Windows'.
+    style = (keep & ~WS_POPUP) | WS_OVERLAPPEDWINDOW;
+    ex = (ex & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW;
+  }
+  ::SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+  ::SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+
+  const bool widget = next == FrameMode::kWidget;
+  // Widget: DWM draws no frame or shadow and shows the window's alpha
+  // (the transparent corners around the card).
+  const DWMNCRENDERINGPOLICY policy =
+      widget ? DWMNCRP_DISABLED : DWMNCRP_USEWINDOWSTYLE;
+  ::DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &policy,
+                          sizeof(policy));
+  const MARGINS margins = widget ? MARGINS{-1, -1, -1, -1}
+                                 : MARGINS{0, 0, 0, 0};
+  ::DwmExtendFrameIntoClientArea(hwnd, &margins);
+  SetAccent(hwnd, widget ? kAccentTransparentGradient : kAccentDisabled);
+  const DWORD corner = widget ? 1 /* DWMWCP_DONOTROUND */ : 0;
+  ::DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner,
+                          sizeof(corner));
+  ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                     SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+LRESULT FlutterWindow::HitTest(POINT screen) {
+  HWND hwnd = GetHandle();
+  POINT p = screen;
+  ::ScreenToClient(hwnd, &p);
+  RECT client;
+  ::GetClientRect(hwnd, &client);
+  if (!::PtInRect(&client, p)) return HTNOWHERE;
+  const double s = Scale();
+  const LONG w = client.right;
+  const LONG h = client.bottom;
+  if (frame_mode_ == FrameMode::kDashboard) {
+    if (!::IsZoomed(hwnd)) {
+      // The caption took the top frame's place: its resize band is here.
+      const UINT dpi = ::GetDpiForWindow(hwnd);
+      const int band = ::GetSystemMetricsForDpi(SM_CYFRAME, dpi) +
+                       ::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+      if (p.y < band) {
+        if (p.x < band * 2) return HTTOPLEFT;
+        if (p.x >= w - band * 2) return HTTOPRIGHT;
+        return HTTOP;
+      }
+    }
+    if (p.y < caption_height_ * s && p.x >= caption_left_inset_ * s &&
+        p.x < w - caption_right_inset_ * s) {
+      return HTCAPTION;
+    }
+    return HTCLIENT;
+  }
+  if (frame_mode_ == FrameMode::kWidget && widget_resizable_) {
+    const LONG e = static_cast<LONG>(std::lround(6 * s));
+    const LONG c = static_cast<LONG>(std::lround(14 * s));
+    const bool left = p.x < e, right = p.x >= w - e;
+    const bool top = p.y < e, bottom = p.y >= h - e;
+    const bool near_left = p.x < c, near_right = p.x >= w - c;
+    const bool near_top = p.y < c, near_bottom = p.y >= h - c;
+    if ((top && near_left) || (left && near_top)) return HTTOPLEFT;
+    if ((top && near_right) || (right && near_top)) return HTTOPRIGHT;
+    if ((bottom && near_left) || (left && near_bottom)) return HTBOTTOMLEFT;
+    if ((bottom && near_right) || (right && near_bottom)) {
+      return HTBOTTOMRIGHT;
+    }
+    if (left) return HTLEFT;
+    if (right) return HTRIGHT;
+    if (top) return HTTOP;
+    if (bottom) return HTBOTTOM;
+  }
+  return HTCLIENT;
+}
+
+LRESULT CALLBACK FlutterWindow::ChildSubclassProc(HWND hwnd, UINT message,
+                                                  WPARAM wparam,
+                                                  LPARAM lparam, UINT_PTR id,
+                                                  DWORD_PTR data) {
+  if (message == WM_NCHITTEST) {
+    auto* self = reinterpret_cast<FlutterWindow*>(data);
+    const POINT p{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    const LRESULT hit = self->HitTest(p);
+    if (hit != HTCLIENT && hit != HTNOWHERE) return HTTRANSPARENT;
+  } else if (message == WM_NCDESTROY) {
+    ::RemoveWindowSubclass(hwnd, ChildSubclassProc, id);
+  }
+  return ::DefSubclassProc(hwnd, message, wparam, lparam);
+}
+
 void FlutterWindow::OnDestroy() {
+  ClosePopupMenu();
   channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -157,6 +436,106 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       channel_->InvokeMethod(
           "reduceMotionChanged",
           std::make_unique<flutter::EncodableValue>(reduce));
+    }
+  }
+  if (message == WM_SIZE && channel_) {
+    const bool zoomed = wparam == SIZE_MAXIMIZED;
+    if (wparam != SIZE_MINIMIZED && zoomed != maximized_) {
+      maximized_ = zoomed;
+      channel_->InvokeMethod("maximizedChanged",
+                             std::make_unique<flutter::EncodableValue>(zoomed));
+    }
+  }
+  if (frame_mode_ != FrameMode::kNone) {
+    switch (message) {
+      case WM_NCCALCSIZE: {
+        if (!wparam) break;
+        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+        if (frame_mode_ == FrameMode::kWidget) {
+          // No frame at all: the client is the whole window.
+          return 0;
+        }
+        // Default frame, except the caption: the client starts at the top.
+        const LONG top = params->rgrc[0].top;
+        ::DefWindowProcW(hwnd, message, wparam, lparam);
+        params->rgrc[0].top = top;
+        if (::IsZoomed(hwnd)) {
+          // A maximized window hangs its frame off the screen; keep the
+          // header on it.
+          const UINT dpi = ::GetDpiForWindow(hwnd);
+          params->rgrc[0].top +=
+              ::GetSystemMetricsForDpi(SM_CYFRAME, dpi) +
+              ::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        }
+        return 0;
+      }
+      case WM_NCHITTEST: {
+        const LRESULT def = ::DefWindowProcW(hwnd, message, wparam, lparam);
+        if (def != HTCLIENT) return def;
+        const LRESULT hit =
+            HitTest(POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+        return hit == HTNOWHERE ? def : hit;
+      }
+      case WM_ERASEBKGND:
+        // The Flutter view covers the whole client area. Erasing here
+        // (with a class brush and no WS_CLIPCHILDREN) would paint over it
+        // on every resize step.
+        return 1;
+      case WM_GETMINMAXINFO: {
+        auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
+        const double s = Scale();
+        // The limits are for what Flutter draws: add the side and bottom
+        // frame (none for the widget).
+        RECT wr, cr;
+        ::GetWindowRect(hwnd, &wr);
+        ::GetClientRect(hwnd, &cr);
+        const LONG fx = (wr.right - wr.left) - cr.right;
+        const LONG fy = (wr.bottom - wr.top) - cr.bottom;
+        if (min_width_ > 0) {
+          info->ptMinTrackSize.x =
+              static_cast<LONG>(std::lround(min_width_ * s)) + fx;
+        }
+        if (min_height_ > 0) {
+          info->ptMinTrackSize.y =
+              static_cast<LONG>(std::lround(min_height_ * s)) + fy;
+        }
+        if (max_width_ > 0) {
+          info->ptMaxTrackSize.x =
+              static_cast<LONG>(std::lround(max_width_ * s)) + fx;
+        }
+        if (max_height_ > 0) {
+          info->ptMaxTrackSize.y =
+              static_cast<LONG>(std::lround(max_height_ * s)) + fy;
+        }
+        return 0;
+      }
+      case WM_SIZING: {
+        if (frame_mode_ != FrameMode::kWidget || aspect_ <= 0) break;
+        // Keep the widget's proportions: the dragged edge decides.
+        auto* r = reinterpret_cast<RECT*>(lparam);
+        const LONG w = r->right - r->left;
+        const LONG h = r->bottom - r->top;
+        switch (wparam) {
+          case WMSZ_LEFT:
+          case WMSZ_RIGHT:
+            r->bottom = r->top + static_cast<LONG>(std::lround(w / aspect_));
+            break;
+          case WMSZ_TOP:
+          case WMSZ_BOTTOM:
+            r->right = r->left + static_cast<LONG>(std::lround(h * aspect_));
+            break;
+          default: {
+            // Corners: follow the larger change, anchor the opposite corner.
+            const LONG nh = static_cast<LONG>(std::lround(w / aspect_));
+            if (wparam == WMSZ_TOPLEFT || wparam == WMSZ_TOPRIGHT) {
+              r->top = r->bottom - nh;
+            } else {
+              r->bottom = r->top + nh;
+            }
+          }
+        }
+        return TRUE;
+      }
     }
   }
   if (message == WM_ENDSESSION && wparam) {

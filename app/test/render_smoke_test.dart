@@ -134,6 +134,45 @@ void main() {
     });
   }
 
+  testWidgets('"위젯으로 실행하기" only shows with auto-start on', (t) async {
+    await pumpApp(t, const Size(900, 900), const Settings());
+    await t.tap(find.byTooltip('설정'));
+    await t.pumpAndSettle();
+    final sub = find.text('위젯으로 실행하기');
+    await t.scrollUntilVisible(
+      find.text('Windows 시작 시 자동 실행'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(sub, findsOneWidget);
+    await t.tap(find.text('Windows 시작 시 자동 실행'));
+    await t.pumpAndSettle();
+    expect(sub, findsNothing);
+    await t.tap(find.text('Windows 시작 시 자동 실행'));
+    await t.pumpAndSettle();
+    expect(sub, findsOneWidget);
+    await t.tap(sub);
+    await t.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      t.element(find.byType(SettingsPage)),
+    );
+    expect(container.read(settingsProvider).launchWidgetAtStartup, isTrue);
+  });
+
+  testWidgets('clicking a card makes Mori tell its usage', (t) async {
+    await pumpApp(t, const Size(900, 560), const Settings());
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('Codex · Plus'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Codex 5시간 87% 사용 · 35분 뒤 리셋'), findsOneWidget);
+    await t.tap(find.text('Claude · Pro'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Claude 주간 55% 사용 · 3일 8시간 뒤 리셋'), findsOneWidget);
+    await t.pump(const Duration(seconds: 5));
+  });
+
   for (final size in [const Size(900, 560), const Size(640, 420)]) {
     testWidgets('dashboard with update banner $size', (t) async {
       await pumpApp(t, size, const Settings(), update: true);
@@ -143,9 +182,7 @@ void main() {
     });
   }
 
-  testWidgets('640x420 with banner: every limit can be scrolled to', (
-    t,
-  ) async {
+  testWidgets('640x420 with banner: every limit can be scrolled to', (t) async {
     await pumpApp(t, const Size(640, 420), const Settings(), update: true);
     await t.pump(const Duration(seconds: 1));
     expect(t.takeException(), isNull);

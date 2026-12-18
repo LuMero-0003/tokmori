@@ -10,7 +10,6 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori_core/tokmori_core.dart';
-import 'package:tray_manager/tray_manager.dart' as tray;
 
 import 'app_state.dart';
 import 'desktop/dashboard_page.dart';
@@ -21,23 +20,26 @@ import 'desktop/tray_controller.dart';
 import 'desktop/update_controller.dart';
 import 'desktop/updater.dart';
 import 'desktop/widget_page.dart';
+import 'desktop/window_caption.dart';
 import 'desktop/window_controller.dart';
 import 'settings.dart';
 import 'shared/mori.dart';
+import 'shared/mori_lines.dart';
 import 'shared/mori_reaction.dart';
 import 'shared/mori_sprites.dart';
 import 'shared/motion.dart';
 import 'shared/summary.dart';
 import 'shared/theme.dart';
+import 'shared/usage_lines.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
   await MoriSprites.load(rootBundle);
   runApp(
     ProviderScope(
       overrides: [sharedPrefsProvider.overrideWithValue(prefs)],
-      child: const TokmoriApp(desktop: true),
+      child: TokmoriApp(desktop: true, launchArgs: args),
     ),
   );
 }
@@ -45,9 +47,16 @@ Future<void> main() async {
 /// Root widget. With [desktop] it drives the native window, tray and
 /// autostart; widget tests leave it off and only render pages.
 class TokmoriApp extends ConsumerStatefulWidget {
-  const TokmoriApp({super.key, this.desktop = false});
+  const TokmoriApp({
+    super.key,
+    this.desktop = false,
+    this.launchArgs = const [],
+  });
 
   final bool desktop;
+
+  /// Command line; [autostartArg] marks a launch at Windows sign-in.
+  final List<String> launchArgs;
 
   @override
   ConsumerState<TokmoriApp> createState() => _TokmoriAppState();
@@ -63,16 +72,22 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
   WindowMode _renderMode = WindowMode.dashboard;
   WindowMode? _pendingMode;
   bool _switching = false;
-  final _reactions = MoriReactions();
+  final _chatter = MoriChatter();
+  late final _reactions = MoriReactions(chatter: _chatter);
   MoriReaction? _reaction;
+
+  /// A card click or an idle line for Mori (see [MoriSay]).
+  MoriSay? _say;
+  int _sayIds = 0;
+  Timer? _idleTimer;
+  bool _settingsOpen = false;
   final _shell = NativeShell();
   WindowController? _window;
   Timer? _windowRetry;
   int? _hwnd;
   TrayController? _tray;
   AlertService? _alerts;
-  tray.Menu? _widgetMenu;
-  final List<tray.MenuItem> _widgetMenuItems = [];
+  bool _menuOpen = false;
   bool _quitting = false;
 
   @override
@@ -94,6 +109,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       onShowDashboard: () => _switchMode(WindowMode.dashboard),
       onReduceMotionChanged: (v) =>
           ref.read(reduceMotionProvider.notifier).set(v),
+      onMaximizedChanged: (v) => _window?.onMaximizedChanged(v),
     );
     final reduce = await _shell.reduceMotion();
     if (!mounted) return;
@@ -156,12 +172,19 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     if (w == null || !mounted || _window != null || _quitting) return false;
     final c = WindowController(
       w,
+      shell: _shell,
+      frameFor: _frameFor,
       readSettings: () => ref.read(settingsProvider),
       writeSettings: (s) => ref.read(settingsProvider.notifier).set(s),
       onVisibilityChanged: (v) => ref.read(appVisibleProvider.notifier).set(v),
     )..onCloseToWidget = () => _switchMode(WindowMode.widget);
     _window = c;
-    await _switchMode(ref.read(settingsProvider).lastMode);
+    final settings = ref.read(settingsProvider);
+    final start = startupMode(settings, widget.launchArgs);
+    // The widget a sign-in launch opens is not the user's choice: the next
+    // manual launch still opens the last mode the user used.
+    if (start != settings.lastMode) _notRemembered = start;
+    await _switchMode(start);
     return true;
   }
 
@@ -216,7 +239,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     } on Exception catch (e) {
       stderr.writeln('quit: saving failed (${e.runtimeType})');
     }
-    _disposeWidgetMenu();
+    _idleTimer?.cancel();
     _tray?.dispose();
     _tray = null;
     _window?.dispose();
@@ -260,7 +283,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       _navigatorKey.currentState?.removeRoute(route);
     }
     _settingsRoute = null;
-    w.dashboardBackground = _background();
+    _settingsOpen = false;
     await w.place(m);
     if (!mounted) return;
     setState(() => _renderMode = m);
@@ -294,26 +317,123 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     }
   }
 
+  /// The mode opened at Windows sign-in, which is not saved as lastMode.
+  WindowMode? _notRemembered;
+
   Future<void> _saveMode(WindowMode m) async {
+    final skip = _notRemembered;
+    _notRemembered = null;
+    if (skip == m) return;
     if (ref.read(settingsProvider).lastMode == m) return;
     await ref
         .read(settingsProvider.notifier)
         .update((s) => s.copyWith(lastMode: m));
   }
 
-  /// The dashboard's background in the current theme (what the native
-  /// window shows before Flutter paints).
-  Color _background() {
-    final mode = ref.read(settingsProvider).themeMode;
-    final dark = switch (mode) {
-      ThemeMode.dark => true,
-      ThemeMode.light => false,
-      ThemeMode.system =>
-        WidgetsBinding.instance.platformDispatcher.platformBrightness ==
-            Brightness.dark,
-    };
-    return (dark ? TokPalette.dark : TokPalette.light).background;
+  bool _isDark() => switch (ref.read(settingsProvider).themeMode) {
+    ThemeMode.dark => true,
+    ThemeMode.light => false,
+    ThemeMode.system =>
+      WidgetsBinding.instance.platformDispatcher.platformBrightness ==
+          Brightness.dark,
+  };
+
+  /// The dashboard's caption: the header row (the settings page's app bar
+  /// while it is open) minus its buttons drags the window.
+  ({double height, double left, double right}) _caption() {
+    if (_settingsOpen) {
+      return (height: kToolbarHeight, left: 56, right: captionButtonsWidth);
+    }
+    final view = WidgetsBinding.instance.platformDispatcher.implicitView;
+    final size = view == null
+        ? dashboardSize
+        : view.physicalSize / view.devicePixelRatio;
+    final compact = isCompact(size);
+    return (
+      height: compact ? 52 : 64,
+      left: 0,
+      // Refresh and settings buttons (48 each) left of the window buttons.
+      right: captionButtonsWidth + 2 * 48 + 4,
+    );
   }
+
+  FrameSpec _frameFor(WindowMode m) {
+    final s = ref.read(settingsProvider);
+    if (m == WindowMode.widget) {
+      return FrameSpec.widget(
+        dark: _isDark(),
+        resizable: !s.widgetLocked,
+        aspect: widgetAspect,
+        minSize: widgetMinSize,
+        maxSize: widgetMaxSize,
+      );
+    }
+    final c = _caption();
+    return FrameSpec.dashboard(
+      dark: _isDark(),
+      captionHeight: c.height,
+      captionLeftInset: c.left,
+      captionRightInset: c.right,
+      minSize: dashboardMinSize,
+    );
+  }
+
+  /// Mori tells the clicked provider's usage.
+  void _onCardTap(ProviderId id) {
+    final s = ref.read(settingsProvider);
+    if (!s.showMori) return;
+    final snaps = ref.read(snapshotsProvider).value ?? const {};
+    setState(
+      () => _say = MoriSay(
+        ++_sayIds,
+        providerSummary(
+          id,
+          snaps[id],
+          ref.read(clockProvider)().toUtc(),
+          showRemaining: s.showRemaining,
+        ),
+        userAsked: true,
+      ),
+    );
+  }
+
+  /// Every 2-5 minutes while the dashboard is on screen, Mori says
+  /// something small (never over a bubble the user opened; see [Mori]).
+  void _syncIdleChatter(bool active) {
+    if (!active) {
+      _idleTimer?.cancel();
+      _idleTimer = null;
+      return;
+    }
+    if (_idleTimer?.isActive ?? false) return;
+    _idleTimer = Timer(_chatter.nextIdleDelay(), () {
+      _idleTimer = null;
+      if (!mounted || !_idleActive()) return;
+      final snaps = ref.read(snapshotsProvider).value ?? const {};
+      final s = ref.read(settingsProvider);
+      final stage = moriStageFor([
+        for (final id in s.visibleProviders) ?snaps[id],
+      ]);
+      setState(
+        () => _say = MoriSay(
+          ++_sayIds,
+          _chatter.idleLine(stage, ref.read(clockProvider)().toLocal()),
+        ),
+      );
+      _syncIdleChatter(_idleActive());
+    });
+  }
+
+  /// The dashboard's window buttons are drawn by the app (desktop only).
+  bool get _captionShown =>
+      widget.desktop && _window != null && _renderMode == WindowMode.dashboard;
+
+  bool _idleActive() =>
+      widget.desktop &&
+      _renderMode == WindowMode.dashboard &&
+      !_settingsOpen &&
+      ref.read(settingsProvider).showMori &&
+      ref.read(appVisibleProvider);
 
   void _openSettings() {
     final nav = _navigatorKey.currentState;
@@ -327,7 +447,14 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       ),
     );
     _settingsRoute = route;
-    unawaited(nav.push(route));
+    setState(() => _settingsOpen = true);
+    unawaited(
+      nav.push(route).whenComplete(() {
+        if (!mounted || !identical(_settingsRoute, route)) return;
+        _settingsRoute = null;
+        setState(() => _settingsOpen = false);
+      }),
+    );
   }
 
   @override
@@ -335,8 +462,19 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     ref.read(appVisibleProvider.notifier).setLifecycle(state);
   }
 
+  /// Registers (or removes) the Windows startup entry, which launches the
+  /// app with [autostartArg]. A copy running from a build folder, a temp
+  /// folder or a `verify*` folder never touches the entry (see
+  /// [autostartAllowedFor]).
   void _applyAutostart(bool enabled) {
     if (!widget.desktop || !LaunchAtLogin.isSupported()) return;
+    final exe = Platform.resolvedExecutable;
+    final env = Platform.environment;
+    final temps = [Directory.systemTemp.path, ?env['TEMP'], ?env['TMP']];
+    if (!autostartAllowedFor(exe, tempDirs: temps)) {
+      stderr.writeln('autostart: not an installed copy, entry left as is');
+      return;
+    }
     final l = LaunchAtLogin.createWithIdAndDisplayName(
       'io.github.lumero.tokmori',
       'Tokenmori',
@@ -346,7 +484,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       return;
     }
     try {
-      l.setProgram(Platform.resolvedExecutable, const []);
+      l.setProgram(exe, const [autostartArg]);
       final ok = enabled ? l.enable() : l.disable();
       if (!ok) stderr.writeln('autostart: change refused by the system');
     } finally {
@@ -369,56 +507,78 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     );
   }
 
-  void _showWidgetMenu() {
+  /// The widget's right-click menu, drawn by the runner in its own
+  /// top-level window (never clipped by the small widget, independent of
+  /// the widget's pin).
+  Future<void> _showWidgetMenu() async {
+    if (_menuOpen) return;
+    _menuOpen = true;
     final s = ref.read(settingsProvider);
-    _disposeWidgetMenu();
-    final menu = tray.Menu.create();
-    if (menu == null) return;
-    void add(String label, void Function() action) {
-      final item = tray.MenuItem.createWithLabelAndType(
-        label,
-        tray.MenuItemType.normal,
+    final dark = _isDark();
+    final p = dark ? TokPalette.dark : TokPalette.light;
+    const refresh = 1, desktop = 2, top = 3, lock = 4, dashboard = 5, quit = 6;
+    final int? id;
+    try {
+      id = await _shell.showMenu(
+        [
+          const PopupItem(refresh, '새로고침', icon: 0xE72C),
+          const PopupItem.separator(),
+          PopupItem(
+            desktop,
+            '바탕화면에 붙이기',
+            icon: 0xE7F4,
+            checked: s.widgetPin == WidgetPin.desktop,
+          ),
+          PopupItem(
+            top,
+            '항상 위',
+            icon: 0xE718,
+            checked: s.widgetPin == WidgetPin.alwaysOnTop,
+          ),
+          PopupItem(lock, '위치 고정', icon: 0xE72E, checked: s.widgetLocked),
+          const PopupItem.separator(),
+          const PopupItem(dashboard, '대시보드 열기', icon: 0xE8A7),
+          const PopupItem(quit, '종료', icon: 0xE7E8),
+        ],
+        PopupTheme(
+          background: p.card,
+          text: p.text,
+          muted: p.mutedText,
+          hover: TokColors.accent.withValues(alpha: dark ? 0.22 : 0.16),
+          accent: TokColors.accent,
+          border: dark ? p.cardOutline : p.divider,
+          shadow: Colors.black.withValues(alpha: dark ? 0.45 : 0.18),
+        ),
+        reduceMotion: ref.read(reduceMotionProvider),
       );
-      if (item == null) return;
-      item.addListener((e) {
-        if (e is tray.MenuItemClickedEvent) action();
-      });
-      _widgetMenuItems.add(item);
-      menu.addItem(item);
+    } finally {
+      _menuOpen = false;
     }
-
-    add('새로고침', _refresh);
-    final otherPin = s.widgetPin == WidgetPin.desktop
-        ? WidgetPin.alwaysOnTop
-        : WidgetPin.desktop;
-    add(
-      otherPin == WidgetPin.alwaysOnTop ? '항상 위' : '바탕화면에 붙이기',
-      () => ref
-          .read(settingsProvider.notifier)
-          .update((s) => s.copyWith(widgetPin: otherPin)),
-    );
-    add('대시보드 열기', () => _switchMode(WindowMode.dashboard));
-    menu.addSeparator();
-    add('종료', () => unawaited(_quit()));
-    _widgetMenu = menu;
-    final at = tray.PositioningStrategy.cursorPosition();
-    if (at != null) menu.open(at, tray.Placement.bottomStart);
-  }
-
-  void _disposeWidgetMenu() {
-    _widgetMenu?.dispose();
-    for (final i in _widgetMenuItems) {
-      i.dispose();
+    if (!mounted || _quitting) return;
+    final settings = ref.read(settingsProvider.notifier);
+    switch (id) {
+      case refresh:
+        _refresh();
+      case desktop:
+        await settings.update((s) => s.copyWith(widgetPin: WidgetPin.desktop));
+      case top:
+        await settings.update(
+          (s) => s.copyWith(widgetPin: WidgetPin.alwaysOnTop),
+        );
+      case lock:
+        await settings.update((s) => s.copyWith(widgetLocked: !s.widgetLocked));
+      case dashboard:
+        await _switchMode(WindowMode.dashboard);
+      case quit:
+        await _quit();
     }
-    _widgetMenuItems.clear();
-    _widgetMenu = null;
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _windowRetry?.cancel();
-    _disposeWidgetMenu();
+    _idleTimer?.cancel();
     _tray?.dispose();
     _window?.dispose();
     super.dispose();
@@ -428,6 +588,9 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
     final visible = ref.watch(appVisibleProvider);
+    final mode0 = widget.desktop ? _renderMode : settings.lastMode;
+    // Rebuild on window size changes (compact caption).
+    MediaQuery.maybeSizeOf(context);
 
     ref.listen(snapshotsProvider, (_, next) {
       final snaps = next.value;
@@ -460,6 +623,10 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         if (prev?.launchAtStartup != next.launchAtStartup) {
           _applyAutostart(next.launchAtStartup);
         }
+        if (prev?.widgetLocked != next.widgetLocked ||
+            prev?.themeMode != next.themeMode) {
+          unawaited(_window?.refreshFrame());
+        }
         if (prev?.enabled != next.enabled) _updateTray();
         if (prev?.lastMode != next.lastMode ||
             prev?.updatePolicy != next.updatePolicy) {
@@ -467,6 +634,19 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         }
       });
       ref.listen(appVisibleProvider, (_, _) => _maybeAutoUpdate());
+    }
+
+    if (widget.desktop) {
+      // Caption layout follows the window size and the settings page.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_window?.refreshFrame());
+      });
+      _syncIdleChatter(
+        mode0 == WindowMode.dashboard &&
+            !_settingsOpen &&
+            settings.showMori &&
+            visible,
+      );
     }
 
     final providers = settings.visibleProviders;
@@ -498,10 +678,13 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
                     roam: false,
                     lookUpKey: fetched,
                     reaction: _reaction,
+                    pokeLine: _chatter.pokeLine,
                   )
                 : null,
             onDoubleTap: () => _switchMode(WindowMode.dashboard),
-            onSecondaryTap: widget.desktop ? (_) => _showWidgetMenu() : null,
+            onSecondaryTap: widget.desktop
+                ? (_) => unawaited(_showWidgetMenu())
+                : null,
             onDragStart: () => _window?.startDragging(),
           )
         : DashboardPage(
@@ -516,9 +699,13 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
                       height: math.min(72, h),
                       lookUpKey: fetched,
                       reaction: _reaction,
+                      say: _say,
+                      pokeLine: _chatter.pokeLine,
                     ),
                   )
                 : null,
+            onCardTap: _onCardTap,
+            captionRightInset: _captionShown ? captionButtonsWidth : 0,
             banner: const UpdateBanner(),
             bannerShown: bannerShown(ref.watch(updateProvider)),
             onOpenSettings: _openSettings,
@@ -539,11 +726,31 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         builder: (context, child) {
           final mq = MediaQuery.of(context);
           final reduce = ref.watch(reduceMotionProvider);
+          final w = _window;
+          Widget body = child!;
+          if (_captionShown && w != null) {
+            final caption = _caption();
+            body = Stack(
+              children: [
+                body,
+                Positioned(
+                  top: (caption.height - 34) / 2,
+                  right: 0,
+                  child: WindowCaptionButtons(
+                    maximized: w.maximized,
+                    onMinimize: w.minimize,
+                    onToggleMaximize: w.toggleMaximize,
+                    onClose: () => _switchMode(WindowMode.widget),
+                  ),
+                ),
+              ],
+            );
+          }
           return MediaQuery(
             data: mq.copyWith(
               disableAnimations: mq.disableAnimations || reduce,
             ),
-            child: child!,
+            child: body,
           );
         },
         home: home,

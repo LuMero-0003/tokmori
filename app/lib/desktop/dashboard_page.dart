@@ -5,7 +5,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import '../app_state.dart';
-import '../shared/mori_sprites.dart';
 import '../shared/motion.dart';
 import '../shared/provider_card.dart';
 import '../shared/provider_meta.dart';
@@ -39,6 +38,9 @@ String updatedLine(Iterable<ProviderSnapshot> snaps, DateTime now) {
   return ago == '방금 갱신' ? '마지막 성공 방금 전' : '마지막 성공 ${ago.replaceAll(' 갱신', '')}';
 }
 
+/// The program icon (pixel Mori), shown at the header's left.
+const appIconAsset = 'assets/app/app_icon.png';
+
 /// Small window layout (motion spec §7 P0): below 720 wide or 480 high.
 bool isCompact(Size window) => window.width < 720 || window.height < 480;
 
@@ -61,9 +63,18 @@ class DashboardPage extends ConsumerWidget {
     this.bottom,
     this.banner,
     this.bannerShown = false,
+    this.onCardTap,
+    this.captionRightInset = 0,
   });
 
   final VoidCallback? onOpenSettings;
+
+  /// Click on a provider's card.
+  final ValueChanged<ProviderId>? onCardTap;
+
+  /// Room kept free at the header's right end for the window buttons
+  /// (drawn over the page by the app, see `WindowCaptionButtons`).
+  final double captionRightInset;
 
   /// Providers to show, in order.
   final List<ProviderId> providers;
@@ -97,12 +108,14 @@ class DashboardPage extends ConsumerWidget {
           children: [
             _Header(
               compact: compact,
+              rightInset: captionRightInset,
               onOpenSettings: onOpenSettings,
               onRefresh: () => ref.read(refreshingProvider.notifier).run(),
             ),
             ?banner,
             Expanded(
               child: _Cards(
+                onCardTap: onCardTap,
                 providers: providers,
                 showRemaining: showRemaining,
                 compact: compact,
@@ -183,11 +196,13 @@ class _UpdatedText extends ConsumerWidget {
 class _Header extends ConsumerWidget {
   const _Header({
     required this.compact,
+    required this.rightInset,
     required this.onRefresh,
     required this.onOpenSettings,
   });
 
   final bool compact;
+  final double rightInset;
   final VoidCallback onRefresh;
   final VoidCallback? onOpenSettings;
 
@@ -199,16 +214,20 @@ class _Header extends ConsumerWidget {
     return SizedBox(
       height: compact ? 52 : 64,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(pad, 0, pad - 8, 0),
+        padding: EdgeInsets.fromLTRB(
+          pad,
+          0,
+          rightInset > 0 ? rightInset : pad - 8,
+          0,
+        ),
         child: Row(
           children: [
             Image.asset(
-              MoriSprites.idle(MoriStage.calm),
-              width: compact ? 32 : 40,
-              height: compact ? 32 : 40,
-              filterQuality: FilterQuality.none,
-              isAntiAlias: false,
-              errorBuilder: (_, _, _) => SizedBox(width: compact ? 32 : 40),
+              appIconAsset,
+              width: compact ? 28 : 32,
+              height: compact ? 28 : 32,
+              filterQuality: FilterQuality.medium,
+              errorBuilder: (_, _, _) => SizedBox(width: compact ? 28 : 32),
             ),
             const SizedBox(width: 8),
             Text(
@@ -241,6 +260,7 @@ class _Header extends ConsumerWidget {
 
 class _Cards extends ConsumerStatefulWidget {
   const _Cards({
+    this.onCardTap,
     required this.providers,
     required this.showRemaining,
     required this.compact,
@@ -251,6 +271,7 @@ class _Cards extends ConsumerStatefulWidget {
   final bool showRemaining;
   final bool compact;
   final double ringBasis;
+  final ValueChanged<ProviderId>? onCardTap;
 
   @override
   ConsumerState<_Cards> createState() => _CardsState();
@@ -326,6 +347,9 @@ class _CardsState extends ConsumerState<_Cards> {
                         width: cardW,
                         child: ProviderCard(
                           key: ValueKey(ids[i]),
+                          onTap: widget.onCardTap == null
+                              ? null
+                              : () => widget.onCardTap!(ids[i]),
                           provider: ids[i],
                           snapshot: snaps[ids[i]],
                           showRemaining: widget.showRemaining,

@@ -58,4 +58,23 @@ void main() {
     expect(pinSteps(WidgetPin.desktop).last, ('bottom', true));
     expect(pinSteps(WidgetPin.alwaysOnTop).first, ('bottom', false));
   });
+
+  group('widgetSizeFrom', () {
+    test('nothing saved: the default size', () {
+      expect(widgetSizeFrom(null), widgetSize);
+      expect(widgetSizeFrom(const [1, 2]), widgetSize);
+      expect(widgetSizeFrom(const [0, 0, double.nan, 1]), widgetSize);
+    });
+
+    test('a saved size is kept, with the widget proportions', () {
+      expect(widgetSizeFrom(const [10, 10, 480, 180]), const Size(480, 180));
+      // Height follows the width.
+      expect(widgetSizeFrom(const [10, 10, 400, 300]), const Size(400, 150));
+    });
+
+    test('clamped to the limits', () {
+      expect(widgetSizeFrom(const [0, 0, 100, 40]), widgetMinSize);
+      expect(widgetSizeFrom(const [0, 0, 2000, 900]), widgetMaxSize);
+    });
+  });
 }

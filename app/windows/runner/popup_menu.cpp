@@ -1,0 +1,447 @@
+#include "popup_menu.h"
+
+#include <flutter_windows.h>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+
+namespace Gdiplus {
+using std::max;
+using std::min;
+}  // namespace Gdiplus
+#include <gdiplus.h>
+
+namespace {
+
+constexpr wchar_t kMenuClassName[] = L"TOKMORI_POPUP_MENU";
+constexpr UINT_PTR kFadeTimer = 1;
+constexpr UINT kFadeStepMs = 16;
+constexpr double kFadeMs = 120.0;  // Motion.fast
+
+// Logical sizes (scaled by the monitor's DPI).
+constexpr float kShadow = 12.0f;   // room around the card for the shadow
+constexpr float kPad = 6.0f;       // card padding
+constexpr float kItemH = 34.0f;
+constexpr float kSepH = 9.0f;
+constexpr float kIconCol = 34.0f;
+constexpr float kCheckCol = 30.0f;
+constexpr float kRadius = 12.0f;
+constexpr float kItemRadius = 8.0f;
+constexpr float kMinWidth = 190.0f;
+constexpr float kLabelSize = 13.5f;  // px
+constexpr float kIconSize = 15.0f;   // px
+
+struct MenuState {
+  HWND hwnd = nullptr;
+  HWND owner = nullptr;
+  std::vector<PopupMenuItem> items;
+  PopupMenuTheme theme;
+  std::function<void(int)> done;
+  double scale = 1.0;
+  int width = 0;   // whole layered window, physical
+  int height = 0;
+  std::vector<RECT> item_rects;  // physical, window coordinates
+  int hover = -1;
+  bool animate = true;
+  ULONGLONG fade_start = 0;
+  BYTE alpha = 255;
+  bool tracking = false;
+};
+
+std::unique_ptr<MenuState> g_menu;
+ULONG_PTR g_gdiplus_token = 0;
+
+void EnsureGdiplus() {
+  if (g_gdiplus_token) return;
+  Gdiplus::GdiplusStartupInput input;
+  Gdiplus::GdiplusStartup(&g_gdiplus_token, &input, nullptr);
+}
+
+Gdiplus::Color ToColor(unsigned int argb) {
+  return Gdiplus::Color(static_cast<BYTE>(argb >> 24),
+                        static_cast<BYTE>(argb >> 16),
+                        static_cast<BYTE>(argb >> 8), static_cast<BYTE>(argb));
+}
+
+void AddRoundRect(Gdiplus::GraphicsPath& path, Gdiplus::RectF r, float rad) {
+  const float d = std::min(rad * 2, std::min(r.Width, r.Height));
+  path.AddArc(r.X, r.Y, d, d, 180, 90);
+  path.AddArc(r.X + r.Width - d, r.Y, d, d, 270, 90);
+  path.AddArc(r.X + r.Width - d, r.Y + r.Height - d, d, d, 0, 90);
+  path.AddArc(r.X, r.Y + r.Height - d, d, d, 90, 90);
+  path.CloseFigure();
+}
+
+std::unique_ptr<Gdiplus::FontFamily> IconFamily() {
+  for (const wchar_t* name : {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"}) {
+    auto f = std::make_unique<Gdiplus::FontFamily>(name);
+    if (f->IsAvailable()) return f;
+  }
+  return nullptr;
+}
+
+std::unique_ptr<Gdiplus::FontFamily> LabelFamily() {
+  for (const wchar_t* name : {L"Malgun Gothic", L"Segoe UI"}) {
+    auto f = std::make_unique<Gdiplus::FontFamily>(name);
+    if (f->IsAvailable()) return f;
+  }
+  return std::unique_ptr<Gdiplus::FontFamily>(
+      Gdiplus::FontFamily::GenericSansSerif()->Clone());
+}
+
+// Lays the items out and sizes the window for the current scale.
+void Layout(MenuState& m) {
+  const float s = static_cast<float>(m.scale);
+  auto family = LabelFamily();
+  Gdiplus::Font font(family.get(), kLabelSize * s, Gdiplus::FontStyleBold,
+                     Gdiplus::UnitPixel);
+  HDC screen = ::GetDC(nullptr);
+  float label_w = 0;
+  {
+    Gdiplus::Graphics g(screen);
+    for (const auto& it : m.items) {
+      if (it.separator) continue;
+      Gdiplus::RectF box;
+      g.MeasureString(it.label.c_str(), -1, &font, Gdiplus::PointF(0, 0),
+                      &box);
+      label_w = std::max(label_w, box.Width);
+    }
+  }
+  ::ReleaseDC(nullptr, screen);
+  const float card_w =
+      std::max(kMinWidth * s, kPad * s * 2 + kIconCol * s + label_w +
+                                   kCheckCol * s + 6 * s);
+  float y = kShadow * s + kPad * s;
+  m.item_rects.clear();
+  for (const auto& it : m.items) {
+    const float h = (it.separator ? kSepH : kItemH) * s;
+    RECT r{static_cast<LONG>(std::lround(kShadow * s + kPad * s)),
+           static_cast<LONG>(std::lround(y)),
+           static_cast<LONG>(std::lround(kShadow * s + card_w - kPad * s)),
+           static_cast<LONG>(std::lround(y + h))};
+    m.item_rects.push_back(r);
+    y += h;
+  }
+  m.width = static_cast<int>(std::ceil(card_w + kShadow * s * 2));
+  m.height = static_cast<int>(std::ceil(y + kPad * s + kShadow * s));
+}
+
+void Render(MenuState& m) {
+  const float s = static_cast<float>(m.scale);
+  BITMAPINFO bi{};
+  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bi.bmiHeader.biWidth = m.width;
+  bi.bmiHeader.biHeight = -m.height;
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  bi.bmiHeader.biCompression = BI_RGB;
+  void* bits = nullptr;
+  HDC screen = ::GetDC(nullptr);
+  HDC mem = ::CreateCompatibleDC(screen);
+  HBITMAP dib =
+      ::CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  if (!dib || !bits) {
+    if (dib) ::DeleteObject(dib);
+    ::DeleteDC(mem);
+    ::ReleaseDC(nullptr, screen);
+    return;
+  }
+  HGDIOBJ old = ::SelectObject(mem, dib);
+  {
+    Gdiplus::Bitmap canvas(m.width, m.height, m.width * 4,
+                           PixelFormat32bppPARGB, static_cast<BYTE*>(bits));
+    Gdiplus::Graphics g(&canvas);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+    g.Clear(Gdiplus::Color(0, 0, 0, 0));
+
+    const Gdiplus::RectF card(kShadow * s, kShadow * s,
+                              m.width - kShadow * s * 2,
+                              m.height - kShadow * s * 2);
+    // Soft shadow, offset (0, 4): stacked rounded rects fading outwards.
+    const int layers = 10;
+    const unsigned int base_alpha = m.theme.shadow >> 24;
+    for (int i = layers; i >= 1; --i) {
+      const float grow = (kShadow - 2) * s * i / layers;
+      Gdiplus::RectF r(card.X - grow, card.Y - grow + 4 * s,
+                       card.Width + grow * 2, card.Height + grow * 2);
+      Gdiplus::GraphicsPath p;
+      AddRoundRect(p, r, kRadius * s + grow);
+      const double t = 1.0 - static_cast<double>(i) / (layers + 1);
+      const BYTE a = static_cast<BYTE>(
+          std::min(255.0, base_alpha * 2.2 * t * t / layers * 3));
+      Gdiplus::SolidBrush b(Gdiplus::Color(a, (m.theme.shadow >> 16) & 0xFF,
+                                           (m.theme.shadow >> 8) & 0xFF,
+                                           m.theme.shadow & 0xFF));
+      g.FillPath(&b, &p);
+    }
+    Gdiplus::GraphicsPath card_path;
+    AddRoundRect(card_path, card, kRadius * s);
+    Gdiplus::SolidBrush bg(ToColor(m.theme.background));
+    g.FillPath(&bg, &card_path);
+    Gdiplus::Pen border(ToColor(m.theme.border), 1.0f * s);
+    g.DrawPath(&border, &card_path);
+
+    auto label_family = LabelFamily();
+    auto icon_family = IconFamily();
+    Gdiplus::Font label_font(label_family.get(), kLabelSize * s,
+                             Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    std::unique_ptr<Gdiplus::Font> icon_font;
+    if (icon_family) {
+      icon_font = std::make_unique<Gdiplus::Font>(
+          icon_family.get(), kIconSize * s, Gdiplus::FontStyleRegular,
+          Gdiplus::UnitPixel);
+    }
+    Gdiplus::StringFormat center;
+    center.SetAlignment(Gdiplus::StringAlignmentCenter);
+    center.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    Gdiplus::StringFormat left;
+    left.SetAlignment(Gdiplus::StringAlignmentNear);
+    left.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    left.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    Gdiplus::SolidBrush text(ToColor(m.theme.text));
+    Gdiplus::SolidBrush muted(ToColor(m.theme.muted));
+    Gdiplus::SolidBrush accent(ToColor(m.theme.accent));
+    Gdiplus::SolidBrush hover(ToColor(m.theme.hover));
+    Gdiplus::Pen divider(ToColor(m.theme.border), 1.0f * s);
+
+    for (size_t i = 0; i < m.items.size(); ++i) {
+      const auto& it = m.items[i];
+      const RECT& rr = m.item_rects[i];
+      const Gdiplus::RectF r(static_cast<float>(rr.left),
+                             static_cast<float>(rr.top),
+                             static_cast<float>(rr.right - rr.left),
+                             static_cast<float>(rr.bottom - rr.top));
+      if (it.separator) {
+        const float y = std::floor(r.Y + r.Height / 2) + 0.5f;
+        g.DrawLine(&divider, r.X + 8 * s, y, r.X + r.Width - 8 * s, y);
+        continue;
+      }
+      if (static_cast<int>(i) == m.hover) {
+        Gdiplus::GraphicsPath hp;
+        AddRoundRect(hp, r, kItemRadius * s);
+        g.FillPath(&hover, &hp);
+      }
+      if (it.icon && icon_font) {
+        const wchar_t glyph[2] = {it.icon, 0};
+        g.DrawString(glyph, 1, icon_font.get(),
+                     Gdiplus::RectF(r.X, r.Y, kIconCol * s, r.Height), &center,
+                     it.checked ? &accent : &muted);
+      }
+      g.DrawString(it.label.c_str(), -1, &label_font,
+                   Gdiplus::RectF(r.X + kIconCol * s, r.Y,
+                                  r.Width - kIconCol * s - kCheckCol * s,
+                                  r.Height),
+                   &left, &text);
+      if (it.checked && icon_font) {
+        const wchar_t check[2] = {0xE73E, 0};  // CheckMark
+        g.DrawString(check, 1, icon_font.get(),
+                     Gdiplus::RectF(r.X + r.Width - kCheckCol * s, r.Y,
+                                    kCheckCol * s, r.Height),
+                     &center, &accent);
+      }
+    }
+  }
+  POINT src{0, 0};
+  SIZE size{m.width, m.height};
+  BLENDFUNCTION blend{AC_SRC_OVER, 0, m.alpha, AC_SRC_ALPHA};
+  ::UpdateLayeredWindow(m.hwnd, screen, nullptr, &size, mem, &src, 0, &blend,
+                        ULW_ALPHA);
+  ::SelectObject(mem, old);
+  ::DeleteObject(dib);
+  ::DeleteDC(mem);
+  ::ReleaseDC(nullptr, screen);
+}
+
+void Finish(int id) {
+  if (!g_menu) return;
+  std::unique_ptr<MenuState> m = std::move(g_menu);
+  HWND hwnd = m->hwnd;
+  m->hwnd = nullptr;
+  if (hwnd) {
+    ::KillTimer(hwnd, kFadeTimer);
+    ::DestroyWindow(hwnd);
+  }
+  if (m->done) m->done(id);
+}
+
+int ItemAt(const MenuState& m, POINT p) {
+  for (size_t i = 0; i < m.item_rects.size(); ++i) {
+    if (!m.items[i].separator && ::PtInRect(&m.item_rects[i], p)) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+void MoveHover(MenuState& m, int dir) {
+  const int n = static_cast<int>(m.items.size());
+  if (n == 0) return;
+  int i = m.hover;
+  for (int step = 0; step < n; ++step) {
+    i = i < 0 ? (dir > 0 ? 0 : n - 1) : (i + dir + n) % n;
+    if (!m.items[i].separator) break;
+  }
+  m.hover = i;
+  Render(m);
+}
+
+LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  MenuState* m = g_menu && g_menu->hwnd == hwnd ? g_menu.get() : nullptr;
+  if (!m) return ::DefWindowProcW(hwnd, msg, wp, lp);
+  switch (msg) {
+    case WM_MOUSEMOVE: {
+      if (!m->tracking) {
+        TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, hwnd, 0};
+        ::TrackMouseEvent(&t);
+        m->tracking = true;
+      }
+      const POINT p{static_cast<short>(LOWORD(lp)),
+                    static_cast<short>(HIWORD(lp))};
+      const int i = ItemAt(*m, p);
+      if (i != m->hover) {
+        m->hover = i;
+        Render(*m);
+      }
+      return 0;
+    }
+    case WM_MOUSELEAVE:
+      m->tracking = false;
+      if (m->hover != -1) {
+        m->hover = -1;
+        Render(*m);
+      }
+      return 0;
+    case WM_LBUTTONUP: {
+      const POINT p{static_cast<short>(LOWORD(lp)),
+                    static_cast<short>(HIWORD(lp))};
+      const int i = ItemAt(*m, p);
+      if (i >= 0) Finish(m->items[i].id);
+      return 0;
+    }
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN: {
+      const POINT p{static_cast<short>(LOWORD(lp)),
+                    static_cast<short>(HIWORD(lp))};
+      // The shadow margin is outside the menu: a click there dismisses.
+      if (ItemAt(*m, p) < 0) {
+        RECT card{static_cast<LONG>(kShadow * m->scale),
+                  static_cast<LONG>(kShadow * m->scale),
+                  m->width - static_cast<LONG>(kShadow * m->scale),
+                  m->height - static_cast<LONG>(kShadow * m->scale)};
+        if (!::PtInRect(&card, p)) Finish(-1);
+      }
+      return 0;
+    }
+    case WM_KEYDOWN:
+      switch (wp) {
+        case VK_ESCAPE:
+          Finish(-1);
+          return 0;
+        case VK_DOWN:
+          MoveHover(*m, 1);
+          return 0;
+        case VK_UP:
+          MoveHover(*m, -1);
+          return 0;
+        case VK_RETURN:
+        case VK_SPACE:
+          if (m->hover >= 0) Finish(m->items[m->hover].id);
+          return 0;
+      }
+      break;
+    case WM_ACTIVATE:
+      // A click anywhere else takes the activation away: dismissed.
+      if (LOWORD(wp) == WA_INACTIVE) {
+        ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+      }
+      return 0;
+    case WM_CLOSE:
+      Finish(-1);
+      return 0;
+    case WM_TIMER:
+      if (wp == kFadeTimer) {
+        const double t = std::min(
+            1.0, (::GetTickCount64() - m->fade_start) / kFadeMs);
+        const double eased = 1 - std::pow(1 - t, 3);  // easeOutCubic
+        m->alpha = static_cast<BYTE>(std::lround(255 * eased));
+        Render(*m);
+        if (t >= 1.0) ::KillTimer(hwnd, kFadeTimer);
+        return 0;
+      }
+      break;
+    case WM_MOUSEACTIVATE:
+      return MA_ACTIVATE;
+  }
+  return ::DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void RegisterMenuClass() {
+  static bool registered = false;
+  if (registered) return;
+  WNDCLASSW wc{};
+  wc.lpfnWndProc = MenuProc;
+  wc.hInstance = ::GetModuleHandleW(nullptr);
+  wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+  wc.lpszClassName = kMenuClassName;
+  ::RegisterClassW(&wc);
+  registered = true;
+}
+
+}  // namespace
+
+void ClosePopupMenu() { Finish(-1); }
+
+void ShowPopupMenu(HWND owner, POINT at, std::vector<PopupMenuItem> items,
+                   PopupMenuTheme theme, bool animate,
+                   std::function<void(int)> done) {
+  Finish(-1);
+  EnsureGdiplus();
+  RegisterMenuClass();
+  auto m = std::make_unique<MenuState>();
+  m->owner = owner;
+  m->items = std::move(items);
+  m->theme = theme;
+  m->done = std::move(done);
+  m->animate = animate;
+  HMONITOR monitor = ::MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
+  m->scale = FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
+  Layout(*m);
+
+  // Below and right of the pointer, flipped to stay on the work area.
+  MONITORINFO mi{sizeof(mi)};
+  ::GetMonitorInfoW(monitor, &mi);
+  const RECT wa = mi.rcWork;
+  const int shadow = static_cast<int>(std::lround(kShadow * m->scale));
+  int x = at.x - shadow;
+  int y = at.y - shadow;
+  if (x + m->width - shadow > wa.right) x = at.x - m->width + shadow;
+  if (y + m->height - shadow > wa.bottom) y = at.y - m->height + shadow;
+  x = std::max(static_cast<int>(wa.left) - shadow,
+               std::min(x, static_cast<int>(wa.right) - m->width + shadow));
+  y = std::max(static_cast<int>(wa.top) - shadow,
+               std::min(y, static_cast<int>(wa.bottom) - m->height + shadow));
+
+  HWND hwnd = ::CreateWindowExW(
+      WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kMenuClassName,
+      L"", WS_POPUP, x, y, m->width, m->height, owner, nullptr,
+      ::GetModuleHandleW(nullptr), nullptr);
+  if (!hwnd) {
+    if (m->done) m->done(-1);
+    return;
+  }
+  m->hwnd = hwnd;
+  m->alpha = animate ? 0 : 255;
+  g_menu = std::move(m);
+  // The first frame is in place before the window is shown: no flash.
+  Render(*g_menu);
+  ::ShowWindow(hwnd, SW_SHOW);
+  ::SetForegroundWindow(hwnd);
+  ::SetFocus(hwnd);
+  if (animate && g_menu && g_menu->hwnd == hwnd) {
+    g_menu->fade_start = ::GetTickCount64();
+    ::SetTimer(hwnd, kFadeTimer, kFadeStepMs, nullptr);
+  }
+}

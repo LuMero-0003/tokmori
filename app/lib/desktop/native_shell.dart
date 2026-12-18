@@ -21,6 +21,7 @@ class NativeShell {
     required Future<void> Function() onCloseRequested,
     required Future<void> Function() onShowDashboard,
     void Function(bool reduce)? onReduceMotionChanged,
+    void Function(bool maximized)? onMaximizedChanged,
   }) {
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
@@ -30,6 +31,8 @@ class NativeShell {
           await onShowDashboard();
         case 'reduceMotionChanged':
           onReduceMotionChanged?.call(call.arguments == true);
+        case 'maximizedChanged':
+          onMaximizedChanged?.call(call.arguments == true);
         default:
           throw MissingPluginException('tokmori/window: ${call.method}');
       }
@@ -69,6 +72,53 @@ class NativeShell {
     }
   }
 
+  /// Sets the window frame, which the runner owns (`ApplyFrame` in
+  /// flutter_window.cpp): the dashboard's caption is drawn by Flutter and
+  /// the area [caption] (logical px, minus [captionLeftInset] and
+  /// [captionRightInset] for buttons) drags the window; the widget is a
+  /// frameless, transparent popup whose edges resize it when [resizable].
+  Future<void> setFrame(FrameSpec spec, {bool force = false}) async {
+    try {
+      await _channel.invokeMethod<void>('setFrame', {
+        ...spec.toMap(),
+        'force': force,
+      });
+    } on MissingPluginException {
+      stderr.writeln('window: no runner to set the frame');
+    }
+  }
+
+  /// Opens the runner's themed popup menu at the pointer and completes
+  /// with the chosen item's id, or null when it was dismissed.
+  Future<int?> showMenu(
+    List<PopupItem> items,
+    PopupTheme theme, {
+    bool reduceMotion = false,
+  }) async {
+    try {
+      return await _channel.invokeMethod<int>('showMenu', {
+        'items': [for (final i in items) i.toMap()],
+        ...theme.toMap(),
+        'reduceMotion': reduceMotion,
+      });
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Future<void> minimize() => _command('minimize');
+
+  /// Maximizes, or restores a maximized window.
+  Future<void> toggleMaximize() => _command('toggleMaximize');
+
+  Future<void> _command(String method) async {
+    try {
+      await _channel.invokeMethod<void>(method);
+    } on MissingPluginException {
+      stderr.writeln('window: no runner for $method');
+    }
+  }
+
   /// Shows the runner's window directly (used when nativeapi cannot find
   /// it, so the app is never left invisible).
   Future<void> show() async {
@@ -92,4 +142,132 @@ class NativeShell {
       exit(0);
     }
   }
+}
+
+/// The window frame the runner applies (see [NativeShell.setFrame]).
+class FrameSpec {
+  const FrameSpec.dashboard({
+    required this.dark,
+    this.captionHeight = 0,
+    this.captionLeftInset = 0,
+    this.captionRightInset = 0,
+    this.minSize = Size.zero,
+  }) : widget = false,
+       resizable = true,
+       aspect = 0,
+       maxSize = Size.zero;
+
+  const FrameSpec.widget({
+    required this.dark,
+    required this.resizable,
+    required this.aspect,
+    required this.minSize,
+    required this.maxSize,
+  }) : widget = true,
+       captionHeight = 0,
+       captionLeftInset = 0,
+       captionRightInset = 0;
+
+  final bool widget;
+  final bool dark;
+  final double captionHeight;
+  final double captionLeftInset;
+  final double captionRightInset;
+  final bool resizable;
+  final double aspect;
+  final Size minSize;
+  final Size maxSize;
+
+  Map<String, Object> toMap() => {
+    'mode': widget ? 'widget' : 'dashboard',
+    'dark': dark,
+    'captionHeight': captionHeight,
+    'captionLeftInset': captionLeftInset,
+    'captionRightInset': captionRightInset,
+    'resizable': resizable,
+    'aspect': aspect,
+    'minWidth': minSize.width,
+    'minHeight': minSize.height,
+    'maxWidth': maxSize.width,
+    'maxHeight': maxSize.height,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is FrameSpec &&
+      other.widget == widget &&
+      other.dark == dark &&
+      other.captionHeight == captionHeight &&
+      other.captionLeftInset == captionLeftInset &&
+      other.captionRightInset == captionRightInset &&
+      other.resizable == resizable &&
+      other.aspect == aspect &&
+      other.minSize == minSize &&
+      other.maxSize == maxSize;
+
+  @override
+  int get hashCode => Object.hash(
+    widget,
+    dark,
+    captionHeight,
+    captionLeftInset,
+    captionRightInset,
+    resizable,
+    aspect,
+    minSize,
+    maxSize,
+  );
+}
+
+/// One row of the runner's popup menu.
+class PopupItem {
+  const PopupItem(this.id, this.label, {this.icon = 0, this.checked = false})
+    : separator = false;
+  const PopupItem.separator()
+    : id = -1,
+      label = '',
+      icon = 0,
+      checked = false,
+      separator = true;
+
+  final int id;
+  final String label;
+
+  /// Segoe Fluent Icons code point; 0 for none.
+  final int icon;
+  final bool checked;
+  final bool separator;
+
+  Map<String, Object> toMap() => {
+    'id': id,
+    'label': label,
+    'icon': icon,
+    'checked': checked,
+    'separator': separator,
+  };
+}
+
+/// Colours of the runner's popup menu (ARGB).
+class PopupTheme {
+  const PopupTheme({
+    required this.background,
+    required this.text,
+    required this.muted,
+    required this.hover,
+    required this.accent,
+    required this.border,
+    required this.shadow,
+  });
+
+  final Color background, text, muted, hover, accent, border, shadow;
+
+  Map<String, Object> toMap() => {
+    'background': background.toARGB32(),
+    'text': text.toARGB32(),
+    'muted': muted.toARGB32(),
+    'hover': hover.toARGB32(),
+    'accent': accent.toARGB32(),
+    'border': border.toARGB32(),
+    'shadow': shadow.toARGB32(),
+  };
 }

@@ -29,6 +29,38 @@ class FlutterWindow : public Win32Window {
   // "closeRequested" call to Dart.
   void AllowCloseAndClose();
 
+  // Window frame owned by the runner (see FrameMode). Dart picks the mode
+  // with "setFrame"; nothing else changes styles or DWM attributes.
+  enum class FrameMode { kNone, kDashboard, kWidget };
+  void ApplyFrame(const flutter::EncodableMap& args);
+
+  // What is under |screen| (physical): HTCAPTION over the dashboard's
+  // drag area, resize edges, HTCLIENT for Flutter, or HTNOWHERE to let
+  // Windows decide (the dashboard's left/right/bottom frame).
+  LRESULT HitTest(POINT screen);
+
+  // The Flutter view passes resize edges and the caption drag area through
+  // to this window (HTTRANSPARENT), so Windows does the moving/sizing.
+  static LRESULT CALLBACK ChildSubclassProc(HWND hwnd, UINT message,
+                                            WPARAM wparam, LPARAM lparam,
+                                            UINT_PTR id, DWORD_PTR data);
+
+  double Scale();
+
+  FrameMode frame_mode_ = FrameMode::kNone;
+  // Dashboard caption: height from the top and the width of the button
+  // group at its right end that stays clickable (logical px).
+  double caption_height_ = 0;
+  double caption_left_inset_ = 0;
+  double caption_right_inset_ = 0;
+  // Widget: edges grab for resizing unless locked.
+  bool widget_resizable_ = false;
+  // Width / height kept while the widget is resized; 0 = free.
+  double aspect_ = 0;
+  // Track size limits, logical px; 0 = none.
+  double min_width_ = 0, min_height_ = 0, max_width_ = 0, max_height_ = 0;
+  HWND child_ = nullptr;
+
   // The project to run.
   flutter::DartProject project_;
 
@@ -43,6 +75,8 @@ class FlutterWindow : public Win32Window {
 
   // Last "animation effects off" value reported to Dart.
   bool reduce_motion_ = false;
+  // Last maximized state sent to Dart ("maximizedChanged").
+  bool maximized_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
