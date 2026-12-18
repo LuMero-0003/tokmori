@@ -21,6 +21,7 @@ void main() {
     expect(s.lastMode, WindowMode.dashboard);
     expect(s.bounds, isEmpty);
     expect(s.updatePolicy, UpdatePolicy.auto);
+    expect(s.closeToWidget, isTrue);
   });
 
   test('round-trips through JSON', () {
@@ -41,8 +42,10 @@ void main() {
         'widget': [10, 20, 320, 120],
       },
       updatePolicy: UpdatePolicy.notifyOnly,
+      closeToWidget: false,
     );
     expect(Settings.fromJson(s.toJson()), s);
+    expect(s, isNot(s.copyWith(closeToWidget: true)));
   });
 
   test('a saved choice survives the new defaults', () {
@@ -56,6 +59,19 @@ void main() {
     expect(old.widgetPin, WidgetPin.alwaysOnTop);
     expect(old.launchWidgetAtStartup, isFalse);
     expect(old.widgetLocked, isFalse);
+    // Existing users keep closing the dashboard into the widget.
+    expect(old.closeToWidget, isTrue);
+  });
+
+  test('closing: the dashboard follows the setting, the widget never quits', () {
+    const on = Settings();
+    final off = on.copyWith(closeToWidget: false);
+    expect(closeAction(WindowMode.dashboard, on), CloseAction.toWidget);
+    expect(closeAction(WindowMode.dashboard, off), CloseAction.quit);
+    expect(closeAction(WindowMode.widget, on), CloseAction.toWidget);
+    expect(closeAction(WindowMode.widget, off), CloseAction.toWidget);
+    // No window mode yet (the window is not attached): never quit.
+    expect(closeAction(null, off), CloseAction.toWidget);
   });
 
   group('startupMode', () {

@@ -161,9 +161,9 @@ class WindowController {
   WindowMode? get mode => _mode;
   bool get isVisible => _window.isVisible;
 
-  /// Called when the dashboard's close button is pressed: the app goes to
-  /// widget mode instead of exiting.
-  VoidCallback? onCloseToWidget;
+  /// Called when the window is asked to close; the app decides between
+  /// widget mode and quitting.
+  VoidCallback? onClose;
 
   /// Puts the (hidden) window into mode [m]: frame, flags and bounds, but
   /// does not show it. The app shows it with [show] once the first frame of
@@ -291,7 +291,7 @@ class WindowController {
     switch (e) {
       case WindowCloseRequestedEvent():
         e.request.cancel();
-        final cb = onCloseToWidget;
+        final cb = onClose;
         if (cb != null) {
           cb();
         } else {

@@ -107,7 +107,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     // the app only exits through _quit.
     _shell.listen(
       onCloseRequested: () async {
-        if (_window != null) await _switchMode(WindowMode.widget);
+        if (_window != null) await _close();
       },
       onShowDashboard: () => _switchMode(WindowMode.dashboard),
       onReduceMotionChanged: (v) =>
@@ -181,7 +181,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       readSettings: () => ref.read(settingsProvider),
       writeSettings: (s) => ref.read(settingsProvider.notifier).set(s),
       onVisibilityChanged: (v) => ref.read(appVisibleProvider.notifier).set(v),
-    )..onCloseToWidget = () => _switchMode(WindowMode.widget);
+    )..onClose = () => unawaited(_close());
     _window = c;
     final settings = ref.read(settingsProvider);
     final start = startupMode(settings, widget.launchArgs);
@@ -225,7 +225,20 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
 
   void _refresh() => unawaited(ref.read(refreshingProvider.notifier).run());
 
-  /// The only real exit (tray "종료", widget menu "종료", update restart).
+  /// Closing the window: to the widget, or out of the app when the user
+  /// turned "대시보드를 닫으면 위젯으로 전환" off (see [closeAction]).
+  Future<void> _close() async {
+    final s = ref.read(settingsProvider);
+    switch (closeAction(_window?.mode ?? _renderMode, s)) {
+      case CloseAction.quit:
+        await _quit();
+      case CloseAction.toWidget:
+        await _switchMode(WindowMode.widget);
+    }
+  }
+
+  /// The only real exit (tray "종료", widget menu "종료", update restart,
+  /// closing the dashboard with "대시보드를 닫으면 위젯으로 전환" off).
   /// Stops new work, writes what is pending, then closes the window,
   /// which ends the process.
   Future<void> _quit() async {
@@ -805,7 +818,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
                     onMinimize: w.minimize,
                     onToggleMaximize: w.toggleMaximize,
                     maxButton: w.maxButton,
-                    onClose: () => _switchMode(WindowMode.widget),
+                    onClose: () => unawaited(_close()),
                   ),
                 ),
               ],

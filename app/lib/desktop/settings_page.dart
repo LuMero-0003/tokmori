@@ -242,6 +242,11 @@ class SettingsPage extends ConsumerWidget {
               s.showMori,
               (v) => change((s) => s.copyWith(showMori: v)),
             ),
+            toggle(
+              '대시보드를 닫으면 위젯으로 전환',
+              s.closeToWidget,
+              (v) => change((s) => s.copyWith(closeToWidget: v)),
+            ),
           ]),
           section('위젯', [
             row(

@@ -47,6 +47,9 @@ class Settings {
   /// Last release version the user chose to skip in notify-only mode.
   final String? skippedVersion;
 
+  /// Closing the dashboard switches to the widget; off, it quits the app.
+  final bool closeToWidget;
+
   const Settings({
     this.pollMinutes = 5,
     this.thresholds = const [80, 95],
@@ -67,6 +70,7 @@ class Settings {
     this.bounds = const {},
     this.updatePolicy = UpdatePolicy.auto,
     this.skippedVersion,
+    this.closeToWidget = true,
   });
 
   Settings copyWith({
@@ -85,6 +89,7 @@ class Settings {
     Map<String, List<double>>? bounds,
     UpdatePolicy? updatePolicy,
     Object? skippedVersion = _unset,
+    bool? closeToWidget,
   }) => Settings(
     pollMinutes: pollMinutes ?? this.pollMinutes,
     thresholds: thresholds ?? this.thresholds,
@@ -103,6 +108,7 @@ class Settings {
     skippedVersion: identical(skippedVersion, _unset)
         ? this.skippedVersion
         : skippedVersion as String?,
+    closeToWidget: closeToWidget ?? this.closeToWidget,
   );
 
   /// Providers to show, in the fixed display order.
@@ -127,6 +133,7 @@ class Settings {
     'bounds': bounds,
     'updatePolicy': updatePolicy.name,
     if (skippedVersion != null) 'skippedVersion': skippedVersion,
+    'closeToWidget': closeToWidget,
   };
 
   factory Settings.fromJson(Map<String, dynamic> json) {
@@ -190,6 +197,7 @@ class Settings {
         d.updatePolicy,
       ),
       skippedVersion: skipped is String ? skipped : null,
+      closeToWidget: flag(json['closeToWidget'], d.closeToWidget),
     );
   }
 
@@ -211,7 +219,8 @@ class Settings {
       other.lastMode == lastMode &&
       _boundsEq(other.bounds, bounds) &&
       other.updatePolicy == updatePolicy &&
-      other.skippedVersion == skippedVersion;
+      other.skippedVersion == skippedVersion &&
+      other.closeToWidget == closeToWidget;
 
   @override
   int get hashCode => Object.hash(
@@ -232,8 +241,19 @@ class Settings {
     ),
     updatePolicy,
     skippedVersion,
+    closeToWidget,
   );
 }
+
+enum CloseAction { toWidget, quit }
+
+/// What closing the window does (its X, Alt+F4, the taskbar, WM_CLOSE):
+/// the dashboard quits only when [Settings.closeToWidget] is off; the
+/// widget (or a window not attached yet) never quits this way.
+CloseAction closeAction(WindowMode? mode, Settings s) =>
+    mode == WindowMode.dashboard && !s.closeToWidget
+    ? CloseAction.quit
+    : CloseAction.toWidget;
 
 /// Command line argument the Windows startup entry passes, so a launch at
 /// sign-in can be told apart from one by the user.
