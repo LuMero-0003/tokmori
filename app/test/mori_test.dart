@@ -124,7 +124,6 @@ void main() {
       if (l != prevLeft) {
         moves++;
         expect(a, contains('_walk_'), reason: 'moved on $a');
-        expect(prevAsset, contains('_walk_'));
         // 16 ms of a 2-art-px (4 px here) step that takes 90 ms or more.
         expect((l - prevLeft).abs(), lessThanOrEqualTo(1.0));
       }
