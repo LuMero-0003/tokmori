@@ -114,7 +114,6 @@ void main() {
       'per walk frame', (t) async {
     await t.pumpWidget(host(mori(seed: 3)));
     expect(assetOf(t), 'assets/mori/calm_idle_0.png');
-    var prevAsset = assetOf(t)!;
     var prevLeft = leftOf(t);
     var moves = 0;
     for (var i = 0; i < 30000 ~/ 16; i++) {
@@ -127,7 +126,6 @@ void main() {
         // 16 ms of a 2-art-px (4 px here) step that takes 90 ms or more.
         expect((l - prevLeft).abs(), lessThanOrEqualTo(1.0));
       }
-      prevAsset = a;
       prevLeft = l;
     }
     expect(moves, greaterThan(100));
