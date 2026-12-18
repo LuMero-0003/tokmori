@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -83,6 +84,18 @@ void writeHistory(String dir) {
   }
 }
 
+/// Summaries worked out in place: a widget test's fake clock does not wait
+/// for other isolates.
+Future<StatsSummary> inPlace(SummaryInput i) async => i.run();
+
+ProviderSnapshot snapAt(DateTime at, {ProviderId id = ProviderId.claude}) =>
+    ProviderSnapshot(
+      provider: id,
+      windows: [win('5h', '5시간', 10)],
+      fetchedAt: at,
+      status: SnapshotStatus.ok,
+    );
+
 void main() {
   late Directory tmp;
   late String home;
@@ -115,6 +128,7 @@ void main() {
         homeDirProvider.overrideWithValue(home),
         statsDirProvider.overrideWithValue(dir),
         clockProvider.overrideWithValue(() => fixedNow),
+        statsSummarizerProvider.overrideWithValue(inPlace),
       ],
     );
     addTearDown(container.dispose);
@@ -258,6 +272,91 @@ void main() {
     expect(File(p.join(dir, 'unrelated.txt')).existsSync(), isTrue);
   });
 
+  testWidgets('no full path anywhere on the page', (t) async {
+    writeLogs(home);
+    final c = await pump(t);
+    await settle(t, c);
+    final tips = t.widgetList<Tooltip>(find.byType(Tooltip));
+    expect(tips.where((x) => (x.message ?? '').contains('work')), isEmpty);
+    expect(find.textContaining(r'C:\'), findsNothing);
+    final saved = File(p.join(dir, tokenStoreFile)).readAsStringSync();
+    // Folder names only: 'alpha' and the folder above it.
+    expect(saved, isNot(contains(r'C:')));
+    expect(saved, isNot(contains(r'\\')));
+    expect(saved, contains('alpha'));
+  });
+
+  testWidgets('a failed first scan says so instead of "reading"', (t) async {
+    writeLogs(home);
+    // The statistics folder cannot be made: a file has its name.
+    File(dir).writeAsStringSync('');
+    final c = await pump(t);
+    await t.runAsync(() async {
+      for (var i = 0; i < 200 && !c.read(statsProvider).failed; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    });
+    await t.pumpAndSettle();
+    expect(c.read(statsProvider).failed, isTrue);
+    expect(find.text('기록을 읽지 못했어요'), findsWidgets);
+    expect(find.text('기록을 읽는 중이에요'), findsNothing);
+  });
+
+  testWidgets('period switch, many windows and large amounts fit', (t) async {
+    writeLogs(home);
+    final bigDir = Directory(p.join(home, '.claude', 'projects', 'p2'))
+      ..createSync(recursive: true);
+    // 2000 requests of 45M input each: hundreds of thousands of dollars.
+    File(p.join(bigDir.path, 'b.jsonl')).writeAsStringSync(
+      List.generate(
+        2000,
+        (i) => jsonEncode({
+          'type': 'assistant',
+          'timestamp': fixedNow
+              .subtract(const Duration(days: 3))
+              .toIso8601String(),
+          'cwd': r'D:\a-project-with-a-rather-long-folder-name-indeed',
+          'requestId': 'rbig$i',
+          'message': {
+            'id': 'mbig$i',
+            'model': 'claude-opus-5-5',
+            'usage': {'input_tokens': 45000000, 'output_tokens': 0},
+          },
+        }),
+      ).join('\n'),
+    );
+    final h = UsageHistory(dir);
+    for (final (i, at) in [(0, 50), (1, 40)]) {
+      h.record(
+        ProviderSnapshot(
+          provider: ProviderId.claude,
+          windows: [
+            for (final id in ['5h', '7d', '7d:fable', '7d:opus', '7d:sonnet'])
+              UsageWindow(id: id, label: id, usedPercent: 30.0 + i),
+          ],
+          fetchedAt: fixedNow,
+          status: SnapshotStatus.ok,
+        ),
+        fixedNow.subtract(Duration(minutes: at)),
+      );
+    }
+    final c = await pump(t, size: const Size(640, 420), textScale: 1.5);
+    await settle(t, c);
+    expect(t.takeException(), isNull);
+    expect(find.textContaining('주간 · Fable'), findsOneWidget);
+    final big = find.textContaining(RegExp(r'\$\d{3},\d{3}\.\d\d'));
+    expect(big, findsWidgets);
+    await t.tap(find.text('오늘'));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    // Today has only the small session.
+    expect(big, findsNothing);
+    expect(find.text(r'이 기간 환산 $5.00'), findsOneWidget);
+    await t.drag(find.byType(ListView), const Offset(0, -2000));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  });
+
   Future<void> pumpApp(WidgetTester t, Settings settings) async {
     t.view.physicalSize = const Size(900, 640);
     t.view.devicePixelRatio = 1;
@@ -280,6 +379,7 @@ void main() {
           clockProvider.overrideWithValue(() => fixedNow),
           homeDirProvider.overrideWithValue(home),
           statsDirProvider.overrideWithValue(dir),
+          statsSummarizerProvider.overrideWithValue(inPlace),
         ],
         child: const TokmoriApp(),
       ),
@@ -300,6 +400,10 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('한도 여유 추이'), findsNothing);
     expect(find.text('토큰모리'), findsOneWidget);
+    // Closing the page stopped the scan; wait for its isolate to end.
+    final c = ProviderScope.containerOf(t.element(find.byType(TokmoriApp)));
+    await t.runAsync(() => c.read(statsProvider.notifier).stop());
+    await t.pump();
   });
 
   testWidgets('no statistics button when turned off', (t) async {
@@ -319,7 +423,144 @@ void main() {
     expect(lines.first.time, s.fetchedAt);
   });
 
+  test('recorder: nothing fetched while off is written after', () async {
+    final r = UsageRecorder(dir);
+    final t0 = fixedNow;
+    await r.record([snapAt(t0)]);
+    r.setEnabled(false, const []);
+    final whileOff = snapAt(t0.add(const Duration(minutes: 20)));
+    await r.record([whileOff]);
+    r.setEnabled(true, [whileOff]);
+    // The poller hands over the old Claude snapshot with a new Codex one.
+    final codex = snapAt(
+      t0.add(const Duration(minutes: 21)),
+      id: ProviderId.codex,
+    );
+    await r.record([whileOff, codex]);
+    // A write queued before turning off is dropped too.
+    final pending = r.record([snapAt(t0.add(const Duration(minutes: 40)))]);
+    r.setEnabled(false, const []);
+    await pending;
+    final lines = UsageHistory(dir).readAll();
+    expect(lines.map((x) => (x.provider, x.time)), [
+      (ProviderId.claude, t0),
+      (ProviderId.codex, codex.fetchedAt),
+    ]);
+  });
+
+  test('recorder: a clock set back does not stop recording', () async {
+    final r = UsageRecorder(dir);
+    await r.record([snapAt(fixedNow)]);
+    final earlier = fixedNow.subtract(const Duration(hours: 2));
+    await r.record([snapAt(earlier)]);
+    expect(UsageHistory(dir).readAll().map((x) => x.time), [earlier, fixedNow]);
+  });
+
+  test('recorder: tries again after the history could not be read', () async {
+    Directory(dir).createSync(recursive: true);
+    final file = File(p.join(dir, UsageHistory.fileName))
+      ..writeAsStringSync('');
+    final lock = file.openSync(mode: FileMode.append)
+      ..lockSync(FileLock.exclusive);
+    final r = UsageRecorder(dir);
+    await r.record([snapAt(fixedNow)]);
+    lock
+      ..unlockSync()
+      ..closeSync();
+    final later = fixedNow.add(const Duration(minutes: 1));
+    await r.record([snapAt(later)]);
+    expect(UsageHistory(dir).readAll().map((x) => x.time), [later]);
+  }, testOn: 'windows');
+
+  group('controller', () {
+    late ProviderContainer c;
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      c = ProviderContainer(
+        overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
+          homeDirProvider.overrideWithValue(home),
+          statsDirProvider.overrideWithValue(dir),
+        ],
+      );
+      addTearDown(c.dispose);
+      // Enough log to keep a scan busy for a moment.
+      writeLogs(home);
+      final many = Directory(p.join(home, '.claude', 'projects', 'many'))
+        ..createSync(recursive: true);
+      for (var f = 0; f < 40; f++) {
+        File(p.join(many.path, 's$f.jsonl')).writeAsStringSync(
+          List.generate(
+            2000,
+            (i) => jsonEncode({
+              'type': 'assistant',
+              'timestamp': '2026-12-01T01:00:00Z',
+              'requestId': 'r$f-$i',
+              'message': {
+                'id': 'm$f-$i',
+                'model': 'claude-opus-5-5',
+                'usage': {'input_tokens': 1},
+              },
+            }),
+          ).join('\n'),
+        );
+      }
+    });
+
+    test('one scan at a time, however often it is asked for', () async {
+      final ctl = c.read(statsProvider.notifier);
+      final a = ctl.scan();
+      final b = ctl.scan();
+      expect(identical(a, b), isTrue);
+      await a;
+      expect(c.read(statsProvider).loaded, isTrue);
+      expect(c.read(statsProvider).failed, isFalse);
+    });
+
+    test('turning statistics off stops a running scan', () async {
+      final ctl = c.read(statsProvider.notifier);
+      final run = ctl.scan();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await c
+          .read(settingsProvider.notifier)
+          .update((s) => s.copyWith(statsEnabled: false));
+      await run;
+      expect(c.read(statsProvider).scanning, isFalse);
+      expect(c.read(statsProvider).failed, isFalse);
+      expect(ctl.scan(), completes);
+    });
+
+    test(
+      'clearing waits for the scan to end, then nothing comes back',
+      () async {
+        final ctl = c.read(statsProvider.notifier);
+        unawaited(ctl.scan());
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await ctl.clear();
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        for (final f in statsFiles(dir)) {
+          expect(File(f).existsSync(), isFalse, reason: f);
+        }
+        expect(c.read(statsProvider).loaded, isFalse);
+      },
+    );
+  });
+
   group('formatting', () {
+    test('costs say when some tokens have no price', () {
+      expect(costText(const CostSum(10, 0)), r'$10.00');
+      expect(costText(const CostSum(10, 5)), r'$10.00 · 일부 제외');
+      expect(costText(const CostSum(0, 5)), '단가 없음');
+    });
+    test('empty sections tell failed, reading and nothing apart', () {
+      expect(emptyText(const StatsData(), '없음'), '기록을 읽는 중이에요');
+      expect(emptyText(const StatsData(failed: true), '없음'), '기록을 읽지 못했어요');
+      expect(
+        emptyText(const StatsData(loaded: true, failed: true), '없음'),
+        '없음',
+      );
+    });
     test('tokens', () {
       expect(formatTokens(950), '950');
       expect(formatTokens(12400), '12.4K');

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -9,15 +10,22 @@ import 'package:tokmori_core/tokmori_core.dart';
 import 'app_state.dart';
 import 'settings.dart';
 
+/// Where the statistics are kept. Overridden in `main` with
+/// [defaultStatsDir] and in tests with a temporary folder, so a test never
+/// creates the real one.
+final statsDirProvider = Provider<String>(
+  (ref) => throw UnimplementedError('statsDirProvider must be overridden'),
+);
+
 /// `%APPDATA%\io.github.lumero\Tokenmori\stats`, next to the settings
-/// file. Overridden in tests.
-final statsDirProvider = Provider<String>((ref) {
+/// file.
+String defaultStatsDir(String home) {
   final appData = Platform.environment['APPDATA'];
   final base = appData != null && appData.isNotEmpty
       ? appData
-      : p.join(ref.watch(homeDirProvider), 'AppData', 'Roaming');
+      : p.join(home, 'AppData', 'Roaming');
   return p.join(base, 'io.github.lumero', 'Tokenmori', 'stats');
-});
+}
 
 /// Files the statistics write; "통계 기록 지우기" removes exactly these.
 const tokenStoreFile = 'tokens.json';
@@ -31,35 +39,65 @@ List<String> statsFiles(String dir) => [
 /// Writes each successful poll's limit usage to the history (see
 /// [UsageHistory.record]). Old lines are pruned once, off the UI thread,
 /// before the first write.
+///
+/// Only polls that finish while recording is on are written: the poller
+/// hands over every service's latest snapshot on each update, so one
+/// fetched while it was off would otherwise be written once it is on
+/// again.
 class UsageRecorder {
   UsageRecorder(this.dir);
 
   final String dir;
   late final UsageHistory _history = UsageHistory(dir);
-  final _recorded = <ProviderId, DateTime>{};
+  bool _enabled = true;
+
+  /// The snapshot last seen per service (recorded, or present when
+  /// recording was turned on). Compared by equality, not order, so a clock
+  /// set back does not stop recording.
+  final _seen = <ProviderId, DateTime>{};
   Future<void>? _ready;
   Future<void> _queue = Future.value();
 
-  Future<void> _prepare() => _ready ??= () async {
-    _history.adopt(await _pruneInBackground(dir, DateTime.now().toUtc()));
-  }();
+  bool get enabled => _enabled;
+
+  /// Turns recording on or off. [current] are the snapshots at hand: when
+  /// it turns on they are taken as already seen.
+  void setEnabled(bool on, Iterable<ProviderSnapshot> current) {
+    if (on == _enabled) return;
+    _enabled = on;
+    if (on) {
+      for (final s in current) {
+        _seen[s.provider] = s.fetchedAt;
+      }
+    }
+  }
+
+  /// Prunes once; a failure is forgotten so the next write tries again.
+  Future<void> _prepare() =>
+      _ready ??= _pruneInBackground(dir, DateTime.now().toUtc())
+          .then(_history.adopt)
+          .catchError((Object e) {
+            _ready = null;
+            throw e;
+          });
 
   /// Records the snapshots that were fetched since the last call.
   Future<void> record(Iterable<ProviderSnapshot> snaps) {
+    if (!_enabled) return _queue;
     final fresh = [
       for (final s in snaps)
-        if (s.status == SnapshotStatus.ok &&
-            (_recorded[s.provider] == null ||
-                s.fetchedAt.isAfter(_recorded[s.provider]!)))
+        if (s.status == SnapshotStatus.ok && _seen[s.provider] != s.fetchedAt)
           s,
     ];
     if (fresh.isEmpty) return _queue;
     for (final s in fresh) {
-      _recorded[s.provider] = s.fetchedAt;
+      _seen[s.provider] = s.fetchedAt;
     }
     return _queue = _queue.then((_) async {
+      if (!_enabled) return;
       try {
         await _prepare();
+        if (!_enabled) return;
         for (final s in fresh) {
           _history.record(s, s.fetchedAt);
         }
@@ -87,62 +125,117 @@ Future<List<UsageSample>> _pruneInBackground(String dir, DateTime now) =>
     });
 
 final usageRecorderProvider = Provider<UsageRecorder>(
-  (ref) => UsageRecorder(ref.watch(statsDirProvider)),
+  (ref) =>
+      UsageRecorder(ref.watch(statsDirProvider))
+        ..setEnabled(ref.read(settingsProvider).statsEnabled, const []),
 );
 
 /// What the statistics page shows.
 class StatsData {
   const StatsData({
+    this.version = 0,
     this.loaded = false,
     this.scanning = false,
-    this.done = 0,
-    this.total = 0,
     this.buckets = const {},
+    this.projects = const {},
     this.samples = const [],
     this.failed = false,
+    this.historyFailed = false,
   });
+
+  /// Changes whenever [buckets], [projects] or [samples] do.
+  final int version;
 
   /// At least one scan finished.
   final bool loaded;
   final bool scanning;
-
-  /// Bytes read / to read in the running scan.
-  final int done;
-  final int total;
   final Map<BucketKey, TokenCounts> buckets;
+  final Map<String, ProjectInfo> projects;
   final List<UsageSample> samples;
 
   /// The last scan failed (the previous data stays).
   final bool failed;
 
-  StatsData copyWith({
-    bool? loaded,
-    bool? scanning,
-    int? done,
-    int? total,
-    Map<BucketKey, TokenCounts>? buckets,
-    List<UsageSample>? samples,
-    bool? failed,
-  }) => StatsData(
+  /// The usage history could not be read (the token totals still show).
+  final bool historyFailed;
+
+  StatsData copyWith({bool? loaded, bool? scanning, bool? failed}) => StatsData(
+    version: version,
     loaded: loaded ?? this.loaded,
     scanning: scanning ?? this.scanning,
-    done: done ?? this.done,
-    total: total ?? this.total,
-    buckets: buckets ?? this.buckets,
-    samples: samples ?? this.samples,
+    buckets: buckets,
+    projects: projects,
+    samples: samples,
     failed: failed ?? this.failed,
+    historyFailed: historyFailed,
   );
+}
+
+/// Bytes read / to read in the running scan. Kept apart from [StatsData]
+/// so progress does not rebuild the page.
+class StatsProgress extends Notifier<(int, int)> {
+  @override
+  (int, int) build() => (0, 0);
+
+  void set(int done, int total) => state = (done, total);
+}
+
+final statsProgressProvider = NotifierProvider<StatsProgress, (int, int)>(
+  StatsProgress.new,
+);
+
+typedef _LocalAllocC = IntPtr Function(Uint32 flags, IntPtr bytes);
+typedef _LocalAllocDart = int Function(int flags, int bytes);
+typedef _LocalFreeC = IntPtr Function(IntPtr mem);
+typedef _LocalFreeDart = int Function(int mem);
+
+/// A word of process memory the scan isolate reads between chunks. A scan
+/// stopped this way ends on its own and closes the log it was reading; a
+/// killed isolate keeps its open files until some later garbage
+/// collection, and an open file cannot be deleted on Windows (not by the
+/// CLIs cleaning up their logs either).
+final class _StopFlag {
+  _StopFlag() : address = _alloc(0x40 /* LPTR: zeroed */, 4) {
+    if (address == 0) throw const OSError('LocalAlloc failed');
+  }
+
+  static final _k32 = DynamicLibrary.open('kernel32.dll');
+  static final _alloc = _k32.lookupFunction<_LocalAllocC, _LocalAllocDart>(
+    'LocalAlloc',
+  );
+  static final _free = _k32.lookupFunction<_LocalFreeC, _LocalFreeDart>(
+    'LocalFree',
+  );
+
+  final int address;
+
+  void raise() => Pointer<Int32>.fromAddress(address).value = 1;
+
+  /// Only once the isolate reading it has exited.
+  void free() => _free(address);
+
+  static bool isRaised(int address) =>
+      Pointer<Int32>.fromAddress(address).value != 0;
 }
 
 typedef _ScanJob = ({
   SendPort port,
+  int stop,
   String dir,
+  String home,
   List<(ProviderId, String)> roots,
 });
 
+typedef _ScanResult = (
+  Map<BucketKey, TokenCounts>,
+  Map<String, ProjectInfo>,
+  List<UsageSample>?,
+);
+
 /// Runs in a background isolate: reads the logs into the token store,
 /// saving it now and then (a scan stopped halfway keeps what it read), and
-/// the usage history. Sends `(done, total)` progress, then the result.
+/// the usage history. Sends `(done, total)` progress, then the result
+/// (samples null when the history could not be read).
 void _scanIsolate(_ScanJob job) {
   final path = p.join(job.dir, tokenStoreFile);
   final store = TokenStore.load(
@@ -152,39 +245,74 @@ void _scanIsolate(_ScanJob job) {
   final scanner = TokenScanner(
     roots: [for (final (id, root) in job.roots) LogRoot(id, root)],
     prices: defaultPriceTable,
+    home: job.home,
   );
   var lastSent = DateTime.fromMillisecondsSinceEpoch(0);
-  final result = scanner.scan(
-    store,
-    progress: (done, total) {
-      final now = DateTime.now();
-      if (done < total && now.difference(lastSent).inMilliseconds < 100) {
-        return;
-      }
-      lastSent = now;
-      job.port.send((done, total));
-    },
-    checkpoint: () => store.save(path),
-  );
-  if (result.files > 0 || !File(path).existsSync()) store.save(path);
-  final samples = UsageHistory(job.dir).readAll();
-  Isolate.exit(job.port, (store.merged(), samples));
+  try {
+    scanner.scan(
+      store,
+      cancelled: () => _StopFlag.isRaised(job.stop),
+      progress: (done, total) {
+        final now = DateTime.now();
+        if (done < total && now.difference(lastSent).inMilliseconds < 250) {
+          return;
+        }
+        lastSent = now;
+        job.port.send((done, total));
+      },
+      checkpoint: () => store.save(path),
+    );
+  } on ScanCancelled {
+    // Keeps what was read; offsets match the totals.
+    store.save(path);
+    Isolate.exit();
+  }
+  store.save(path);
+  List<UsageSample>? samples;
+  try {
+    samples = UsageHistory(job.dir).readAll();
+  } on FileSystemException catch (e) {
+    stderr.writeln('stats: usage history not read (${e.osError?.message})');
+  }
+  final _ScanResult result = (store.merged(), store.projects, samples);
+  Isolate.exit(job.port, result);
 }
 
 /// Scans while the statistics page is open: when it opens and every
-/// [every] after, in a background isolate. Closing the page stops a
-/// running scan (what it read so far is saved at its last checkpoint).
+/// [every] after, in a background isolate, one at a time. Closing the
+/// page, turning statistics off, clearing them and quitting stop a running
+/// scan and wait until its isolate is gone (what it read so far is
+/// saved).
 class StatsController extends Notifier<StatsData> {
   static const every = Duration(minutes: 5);
 
+  /// How long a stopped scan gets to end on its own before it is killed.
+  static const stopGrace = Duration(seconds: 10);
+
   Timer? _timer;
   Isolate? _isolate;
-  ReceivePort? _port;
+  _StopFlag? _stopFlag;
+  Future<void>? _run;
+
+  /// Bumped to abandon the running scan.
+  int _generation = 0;
   int _openCount = 0;
+  int _version = 0;
 
   @override
   StatsData build() {
-    ref.onDispose(() => _stop(notify: false));
+    ref.listen(settingsProvider.select((s) => s.statsEnabled), (_, on) {
+      if (!on) {
+        unawaited(stop());
+      } else if (_openCount > 0) {
+        unawaited(scan());
+      }
+    });
+    ref.onDispose(() {
+      _timer?.cancel();
+      _generation++;
+      _stopFlag?.raise();
+    });
     return const StatsData();
   }
 
@@ -199,46 +327,53 @@ class StatsController extends Notifier<StatsData> {
     if (_openCount == 0) return;
     _openCount--;
     if (_openCount > 0) return;
-    // Called while the page is disposed: the state changes a moment later.
-    _stop(notify: false);
-    scheduleMicrotask(() {
-      if (ref.mounted && _port == null && state.scanning) {
-        state = state.copyWith(scanning: false);
-      }
-    });
-  }
-
-  void _stop({bool notify = true}) {
     _timer?.cancel();
     _timer = null;
-    _cancelScan(notify: notify);
+    unawaited(stop());
   }
 
-  void _cancelScan({bool notify = true}) {
-    _isolate?.kill(priority: Isolate.immediate);
-    _isolate = null;
-    _port?.close();
-    _port = null;
-    if (notify && state.scanning) state = state.copyWith(scanning: false);
+  /// Stops a running scan and waits until its isolate has exited.
+  Future<void> stop() async {
+    _generation++;
+    _stopFlag?.raise();
+    final run = _run;
+    if (run == null) return;
+    await run.timeout(
+      stopGrace,
+      onTimeout: () {
+        _isolate?.kill(priority: Isolate.immediate);
+        return run;
+      },
+    );
   }
 
-  /// Starts a scan unless one is running.
-  Future<void> scan() async {
-    if (_isolate != null || !ref.read(settingsProvider).statsEnabled) return;
+  /// Starts a scan unless one is running (or starting); completes when it
+  /// ends.
+  Future<void> scan() {
+    if (!ref.read(settingsProvider).statsEnabled) return Future.value();
+    return _run ??= _scan().whenComplete(() => _run = null);
+  }
+
+  Future<void> _scan() async {
+    final generation = _generation;
     final home = ref.read(homeDirProvider);
     final dir = ref.read(statsDirProvider);
+    final progress = ref.read(statsProgressProvider.notifier);
+    state = state.copyWith(scanning: true, failed: false);
+    progress.set(0, 0);
     final port = ReceivePort();
-    _port = port;
-    state = state.copyWith(scanning: true, done: 0, total: 0, failed: false);
+    final flag = _StopFlag();
+    _stopFlag = flag;
     final job = (
       port: port.sendPort,
+      stop: flag.address,
       dir: dir,
+      home: home,
       roots: [for (final r in defaultLogRoots(home)) (r.provider, r.path)],
     );
-    final Isolate isolate;
     try {
       Directory(dir).createSync(recursive: true);
-      isolate = await Isolate.spawn(
+      _isolate = await Isolate.spawn(
         _scanIsolate,
         job,
         onError: port.sendPort,
@@ -248,56 +383,66 @@ class StatsController extends Notifier<StatsData> {
     } on Object catch (e) {
       stderr.writeln('stats: scan not started (${e.runtimeType})');
       port.close();
-      _port = null;
-      state = state.copyWith(scanning: false, failed: true);
+      _stopFlag = null;
+      flag.free();
+      if (ref.mounted) state = state.copyWith(scanning: false, failed: true);
       return;
     }
-    if (!ref.mounted || !identical(_port, port)) {
-      // Closed while starting.
-      isolate.kill(priority: Isolate.immediate);
-      return;
-    }
-    _isolate = isolate;
+    // Stopped while it was starting.
+    if (generation != _generation) flag.raise();
+    _ScanResult? result;
+    var crashed = false;
+    // Until the isolate has exited, so nothing writes the files after.
     await for (final msg in port) {
-      if (!ref.mounted) break;
       if (msg is (int, int)) {
-        state = state.copyWith(done: msg.$1, total: msg.$2);
-      } else if (msg is (Map<BucketKey, TokenCounts>, List<UsageSample>)) {
-        state = state.copyWith(
-          loaded: true,
-          scanning: false,
-          buckets: msg.$1,
-          samples: msg.$2,
-        );
-        break;
+        if (generation == _generation && ref.mounted) {
+          progress.set(msg.$1, msg.$2);
+        }
+      } else if (msg is _ScanResult) {
+        result = msg;
       } else if (msg is List) {
         // An uncaught error in the isolate: [message, stack].
         stderr.writeln('stats: scan failed (${msg.first})');
-        state = state.copyWith(scanning: false, failed: true);
-        break;
+        crashed = true;
       } else if (msg == null) {
-        // Exited without a result.
-        state = state.copyWith(scanning: false, failed: !state.loaded);
         break;
       }
     }
-    if (identical(_port, port)) {
-      port.close();
-      _port = null;
-      _isolate = null;
+    port.close();
+    _isolate = null;
+    _stopFlag = null;
+    flag.free();
+    if (!ref.mounted) return;
+    if (generation != _generation) {
+      state = state.copyWith(scanning: false);
+      return;
     }
+    if (result == null) {
+      state = state.copyWith(scanning: false, failed: crashed || !state.loaded);
+      return;
+    }
+    final samples = result.$3;
+    state = StatsData(
+      version: ++_version,
+      loaded: true,
+      buckets: result.$1,
+      projects: result.$2,
+      samples: samples ?? state.samples,
+      historyFailed: samples == null,
+    );
   }
 
   /// Stops any scan and removes the statistics files.
   Future<void> clear() async {
-    _cancelScan();
+    await stop();
     final dir = ref.read(statsDirProvider);
     await ref.read(usageRecorderProvider).reset();
     for (final f in statsFiles(dir)) {
       final file = File(f);
       if (file.existsSync()) file.deleteSync();
     }
-    state = const StatsData();
+    if (!ref.mounted) return;
+    state = StatsData(version: ++_version);
     if (_openCount > 0) unawaited(scan());
   }
 }
@@ -305,3 +450,67 @@ class StatsController extends Notifier<StatsData> {
 final statsProvider = NotifierProvider<StatsController, StatsData>(
   StatsController.new,
 );
+
+// ---------------------------------------------------------------------------
+// Summaries
+
+/// Token sources the ranking and the pattern can show.
+enum RankFilter { both, claude, codex }
+
+Set<ProviderId> filterProviders(RankFilter f) => switch (f) {
+  RankFilter.both => {ProviderId.claude, ProviderId.codex},
+  RankFilter.claude => {ProviderId.claude},
+  RankFilter.codex => {ProviderId.codex},
+};
+
+/// What the statistics page is set to show.
+typedef StatsView = ({
+  StatsPeriod period,
+  ProviderId trend,
+  RankBy rankBy,
+  RankFilter filter,
+});
+
+/// Everything [summarize] needs, sent to a background isolate.
+class SummaryInput {
+  const SummaryInput(this.data, this.view, this.now);
+  final StatsData data;
+  final StatsView view;
+  final DateTime now;
+
+  StatsSummary run() => summarize(
+    buckets: data.buckets,
+    projects: data.projects,
+    samples: data.samples,
+    prices: defaultPriceTable,
+    period: view.period,
+    trendProvider: view.trend,
+    rankBy: view.rankBy,
+    rankProviders: filterProviders(view.filter),
+    now: now,
+  );
+}
+
+Future<StatsSummary> _summarizeInBackground(SummaryInput input) =>
+    Isolate.run(input.run);
+
+/// How summaries are worked out: in a background isolate. Widget tests
+/// override it to run in place (their fake clock does not wait for other
+/// isolates).
+final statsSummarizerProvider =
+    Provider<Future<StatsSummary> Function(SummaryInput)>(
+      (ref) => _summarizeInBackground,
+    );
+
+/// A view's summary, worked out off the UI thread when the data, the
+/// clock (every 30 seconds) or the view changes, and kept per view (a
+/// switch back to a period shows at once).
+final statsSummaryProvider = FutureProvider.family<StatsSummary, StatsView>((
+  ref,
+  view,
+) {
+  ref.watch(statsProvider.select((d) => d.version));
+  final now = ref.watch(nowProvider);
+  final data = ref.read(statsProvider);
+  return ref.read(statsSummarizerProvider)(SummaryInput(data, view, now));
+});

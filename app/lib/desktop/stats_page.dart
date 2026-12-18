@@ -83,20 +83,20 @@ String limitSummaryLine(LimitTrend t) {
 String forecastLine(Forecast f) =>
     '${f.label}: 지금 속도면 리셋 전에 한도에 닿아요 (약 ${formatEta(f.eta)} 뒤)';
 
-/// The cost column: "단가 없음" when nothing in it has a price.
+/// A cost: "단가 없음" when nothing in it has a price, "· 일부 제외" when
+/// some of it has none.
 String costText(CostSum c) {
   if (c.usd == 0 && c.hasUnpriced) return '단가 없음';
-  return formatUsd(c.usd);
+  final usd = formatUsd(c.usd);
+  return c.hasUnpriced ? '$usd · 일부 제외' : usd;
 }
 
-/// Token sources the ranking and the pattern can show.
-enum RankFilter { both, claude, codex }
-
-Set<ProviderId> filterProviders(RankFilter f) => switch (f) {
-  RankFilter.both => {ProviderId.claude, ProviderId.codex},
-  RankFilter.claude => {ProviderId.claude},
-  RankFilter.codex => {ProviderId.codex},
-};
+/// What an empty section says: failed, still reading, or [none].
+String emptyText(StatsData d, String none) {
+  if (d.loaded) return none;
+  if (d.failed) return '기록을 읽지 못했어요';
+  return '기록을 읽는 중이에요';
+}
 
 String filterLabel(RankFilter f) => switch (f) {
   RankFilter.both => 'Claude + Codex',
@@ -168,6 +168,14 @@ class _StatsPageState extends ConsumerState<StatsPage> {
         : (services.isEmpty ? ProviderId.claude : services.first);
     final range = periodRange(_period, now);
     final pad = compact ? 16.0 : 20.0;
+    final StatsView view = (
+      period: _period,
+      trend: trendProvider,
+      rankBy: _rankBy,
+      filter: _filter,
+    );
+    final summaryState = ref.watch(statsSummaryProvider(view));
+    final summary = summaryState.value;
 
     final Widget body;
     if (!settings.statsEnabled) {
@@ -179,35 +187,36 @@ class _StatsPageState extends ConsumerState<StatsPage> {
           controller: _scroll,
           padding: EdgeInsets.fromLTRB(pad, 8, pad, 12),
           children: [
-            if (data.scanning && !data.loaded) _ScanProgress(data: data),
-            if (data.failed)
+            if (data.scanning && !data.loaded) const _ScanProgress(),
+            for (final note in [
+              if (data.failed) '기록을 읽지 못했어요. 잠시 뒤 다시 읽어요.',
+              if (data.historyFailed) '사용률 기록을 읽지 못했어요.',
+              if (summaryState.hasError) '통계를 계산하지 못했어요.',
+            ])
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
-                child: Text(
-                  '기록을 읽지 못했어요. 잠시 뒤 다시 읽어요.',
-                  style: _mutedStyle(palette),
-                ),
+                child: Text(note, style: _mutedStyle(palette)),
               ),
             _TrendSection(
               provider: trendProvider,
               services: services,
               onProvider: (p) => setState(() => _trendProvider = p),
               data: data,
+              summary: summary,
               period: _period,
               range: range,
-              now: now,
             ),
             const SizedBox(height: 12),
             _RankSection(
               data: data,
-              range: range,
+              summary: summary,
               by: _rankBy,
               filter: _filter,
               onBy: (b) => setState(() => _rankBy = b),
               onFilter: (f) => setState(() => _filter = f),
             ),
             const SizedBox(height: 12),
-            _PatternSection(data: data, now: now, filter: _filter),
+            _PatternSection(data: data, summary: summary, filter: _filter),
             const SizedBox(height: 12),
             _Footnotes(palette: palette),
           ],
@@ -390,14 +399,14 @@ class _Empty extends StatelessWidget {
   }
 }
 
-class _ScanProgress extends StatelessWidget {
-  const _ScanProgress({required this.data});
-  final StatsData data;
+class _ScanProgress extends ConsumerWidget {
+  const _ScanProgress();
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final palette = TokPalette.of(context);
-    final f = data.total == 0 ? null : data.done / data.total;
+    final (done, total) = ref.watch(statsProgressProvider);
+    final f = total == 0 ? null : done / total;
     final pct = f == null ? '' : ' ${(f * 100).floor()}%';
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -488,33 +497,25 @@ class _TrendSection extends StatelessWidget {
     required this.services,
     required this.onProvider,
     required this.data,
+    required this.summary,
     required this.period,
     required this.range,
-    required this.now,
   });
 
   final ProviderId provider;
   final List<ProviderId> services;
   final ValueChanged<ProviderId> onProvider;
   final StatsData data;
+  final StatsSummary? summary;
   final StatsPeriod period;
   final ({DateTime start, DateTime end}) range;
-  final DateTime now;
 
   @override
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
-    final trend = limitTrend(data.samples, provider, range.start, range.end);
-    final forecast = limitForecast(data.samples, provider, now);
-    final cost = provider != ProviderId.antigravity && data.loaded
-        ? periodCost(
-            data.buckets,
-            defaultPriceTable,
-            range.start,
-            range.end,
-            providers: {provider},
-          )
-        : null;
+    final trend = summary?.trend ?? const LimitTrend(series: []);
+    final forecast = summary?.forecast;
+    final cost = data.loaded ? summary?.trendCost : null;
     final axis = axisFor(period, range.start);
 
     return _Card(
@@ -601,16 +602,29 @@ class _Legend extends StatelessWidget {
       runSpacing: 4,
       children: [
         for (final s in series)
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              CustomPaint(
-                size: const Size(22, 10),
-                painter: _LegendStroke(strokeFor(s.window), palette.mutedText),
-              ),
-              const SizedBox(width: 6),
-              Text(s.label, style: _mutedStyle(palette)),
-            ],
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 220),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CustomPaint(
+                  size: const Size(22, 10),
+                  painter: _LegendStroke(
+                    strokeFor(s.window),
+                    palette.mutedText,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    s.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: _mutedStyle(palette),
+                  ),
+                ),
+              ],
+            ),
           ),
       ],
     );
@@ -822,7 +836,7 @@ class TrendPainter extends CustomPainter {
 class _RankSection extends StatelessWidget {
   const _RankSection({
     required this.data,
-    required this.range,
+    required this.summary,
     required this.by,
     required this.filter,
     required this.onBy,
@@ -830,7 +844,7 @@ class _RankSection extends StatelessWidget {
   });
 
   final StatsData data;
-  final ({DateTime start, DateTime end}) range;
+  final StatsSummary? summary;
   final RankBy by;
   final RankFilter filter;
   final ValueChanged<RankBy> onBy;
@@ -841,14 +855,7 @@ class _RankSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
-    final rows = rankUsage(
-      data.buckets,
-      defaultPriceTable,
-      by,
-      range.start,
-      range.end,
-      providers: filterProviders(filter),
-    );
+    final rows = summary?.rows ?? const <UsageRow>[];
     final top = rows.take(shown).toList();
     final rest = rows.skip(shown).toList();
     final maxTokens = rows.isEmpty ? 1 : math.max(1, rows.first.tokens.total);
@@ -881,7 +888,7 @@ class _RankSection extends StatelessWidget {
         ],
       ),
       child: rows.isEmpty
-          ? _Empty(data.loaded ? '이 기간에 쓴 기록이 없어요' : '기록을 읽는 중이에요')
+          ? _Empty(emptyText(data, '이 기간에 쓴 기록이 없어요'))
           : _Reveal(
               builder: (t) => Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -928,18 +935,12 @@ class _BarRow extends StatelessWidget {
       overflow: TextOverflow.ellipsis,
       style: _bodyStyle(palette),
     );
-    final detail = row.detail;
     final noPrice = row.cost.hasUnpriced && row.cost.usd == 0;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
-          SizedBox(
-            width: 132,
-            child: detail != null && detail.isNotEmpty
-                ? Tooltip(message: detail, child: label)
-                : label,
-          ),
+          SizedBox(width: 132, child: label),
           const SizedBox(width: 8),
           Expanded(
             child: ClipRRect(
@@ -965,13 +966,12 @@ class _BarRow extends StatelessWidget {
             style: _bodyStyle(palette),
           ),
           const SizedBox(width: 10),
-          SizedBox(
-            width: 76,
+          ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 76),
             child: Text(
               costText(row.cost),
               textAlign: TextAlign.right,
               maxLines: 1,
-              overflow: TextOverflow.fade,
               softWrap: false,
               style: noPrice ? _mutedStyle(palette) : _bodyStyle(palette),
             ),
@@ -988,24 +988,20 @@ class _BarRow extends StatelessWidget {
 class _PatternSection extends StatelessWidget {
   const _PatternSection({
     required this.data,
-    required this.now,
+    required this.summary,
     required this.filter,
   });
 
   final StatsData data;
-  final DateTime now;
+  final StatsSummary? summary;
   final RankFilter filter;
 
   @override
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
     final scaler = MediaQuery.textScalerOf(context);
-    final grid = hourlyPattern(
-      data.buckets,
-      now,
-      providers: filterProviders(filter),
-    );
-    final empty = grid.every((r) => r.every((v) => v == 0));
+    final grid = summary?.pattern;
+    final empty = grid == null || grid.every((r) => r.every((v) => v == 0));
     return _Card(
       title: '사용 시간대 패턴',
       trailing: Text(
@@ -1013,7 +1009,7 @@ class _PatternSection extends StatelessWidget {
         style: _mutedStyle(palette),
       ),
       child: empty
-          ? _Empty(data.loaded ? '최근 4주에 쓴 기록이 없어요' : '기록을 읽는 중이에요')
+          ? _Empty(emptyText(data, '최근 4주에 쓴 기록이 없어요'))
           : Semantics(
               label: '요일과 시간대별 토큰 사용량. 색이 진할수록 많이 썼어요.',
               child: _Reveal(

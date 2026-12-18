@@ -39,7 +39,12 @@ Future<void> main(List<String> args) async {
   await MoriSprites.load(rootBundle);
   runApp(
     ProviderScope(
-      overrides: [sharedPrefsProvider.overrideWithValue(prefs)],
+      overrides: [
+        sharedPrefsProvider.overrideWithValue(prefs),
+        statsDirProvider.overrideWithValue(
+          defaultStatsDir(Platform.environment['USERPROFILE'] ?? ''),
+        ),
+      ],
       child: TokmoriApp(desktop: true, launchArgs: args),
     ),
   );
@@ -274,6 +279,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     // No new collections start; one already running is abandoned (the
     // collectors bound their own child processes with deadlines).
     ref.read(pollerProvider).stop();
+    await ref.read(statsProvider.notifier).stop();
     try {
       await _window?.flushBounds();
       await _alerts?.flush();
@@ -762,9 +768,15 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         _updateTray();
         _evaluateAlerts();
         final snaps = next.value;
-        if (snaps != null && ref.read(settingsProvider).statsEnabled) {
+        // The recorder writes only while statistics are on.
+        if (snaps != null) {
           unawaited(ref.read(usageRecorderProvider).record(snaps.values));
         }
+      });
+      ref.listen(settingsProvider.select((s) => s.statsEnabled), (_, on) {
+        ref
+            .read(usageRecorderProvider)
+            .setEnabled(on, ref.read(snapshotsProvider).value?.values ?? []);
       });
       ref.listen(settingsProvider, (prev, next) {
         if (prev?.widgetPin != next.widgetPin) {
