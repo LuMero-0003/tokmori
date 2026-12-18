@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../models.dart';
 import 'collector.dart';
+import 'http_get.dart';
 import 'parse_utils.dart';
 import 'process_runner.dart';
 
@@ -20,7 +21,26 @@ const _rpcStdin =
     '{"jsonrpc":"2.0","method":"initialized"}\n'
     '{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read"}\n';
 
+/// Cheap pre-filter before decoding a stdout line as JSON.
 final _id2 = RegExp(r'"id"\s*:\s*2(?![0-9])');
+
+/// The decoded JSON-RPC response to request 2 (top-level `id == 2` with a
+/// `result` or `error`), or null. Notifications that merely contain an
+/// `"id":2` somewhere inside are not responses.
+Map<String, dynamic>? _rpcResponse2(String line) {
+  if (!_id2.hasMatch(line)) return null;
+  final Map<String, dynamic>? msg;
+  try {
+    msg = asMap(jsonDecode(line));
+  } on FormatException {
+    return null;
+  }
+  if (msg == null || msg['id'] != 2) return null;
+  if (!msg.containsKey('result') && !msg.containsKey('error')) return null;
+  return msg;
+}
+
+bool _isRpcResponse2(String line) => _rpcResponse2(line) != null;
 
 const _msgNotInstalled = 'Codex CLI를 설치하고 로그인해 주세요';
 const _msgRunCli = 'Codex를 한 번 실행해 주세요';
@@ -32,11 +52,15 @@ class CodexCollector implements UsageCollector {
   final String homeDir;
   final DateTime Function() _clock;
 
+  /// Limit for the wham request; the request is aborted when it is hit.
+  final Duration httpTimeout;
+
   CodexCollector({
     required this.client,
     required this.run,
     required this.homeDir,
     DateTime Function()? clock,
+    this.httpTimeout = _httpTimeout,
   }) : _clock = clock ?? DateTime.now;
 
   @override
@@ -73,26 +97,11 @@ class CodexCollector implements UsageCollector {
           : staleFrom(id, previous, SnapshotStatus.stale, _msgFailed, now);
     }
 
-    final http.Response res;
-    try {
-      res = await client
-          .get(
-            Uri.parse(_whamUrl),
-            headers: {
-              'Authorization': 'Bearer ${auth.token}',
-              if (auth.accountId != null) 'ChatGPT-Account-Id': auth.accountId!,
-              'User-Agent': 'codex-cli',
-            },
-          )
-          .timeout(_httpTimeout);
-    } on TimeoutException {
-      return staleFrom(id, previous, SnapshotStatus.stale, _msgFailed, now);
-    } on http.ClientException {
-      return staleFrom(id, previous, SnapshotStatus.stale, _msgFailed, now);
-    } on SocketException {
-      return staleFrom(id, previous, SnapshotStatus.stale, _msgFailed, now);
-    }
-
+    final res = await boundedGet(client, Uri.parse(_whamUrl), {
+      'Authorization': 'Bearer ${auth.token}',
+      if (auth.accountId != null) 'ChatGPT-Account-Id': auth.accountId!,
+      'User-Agent': 'codex-cli',
+    }, httpTimeout);
     if (res.statusCode == 401) {
       return staleFrom(
         id,
@@ -102,12 +111,13 @@ class CodexCollector implements UsageCollector {
         now,
       );
     }
-    if (res.statusCode != 200) {
+    // Anything but 200 (including an unfollowed 3xx) is a failed fetch.
+    if (res.statusCode != 200 || res.body == null) {
       return staleFrom(id, previous, SnapshotStatus.stale, _msgFailed, now);
     }
     final Map<String, dynamic>? json;
     try {
-      json = asMap(jsonDecode(res.body));
+      json = asMap(jsonDecode(res.body!));
     } on FormatException {
       return staleFrom(id, previous, SnapshotStatus.stale, _msgFailed, now);
     }
@@ -141,7 +151,7 @@ class CodexCollector implements UsageCollector {
           const ['app-server'],
           timeout: _rpcTimeout,
           stdin: _rpcStdin,
-          stopWhen: _id2.hasMatch,
+          stopWhen: _isRpcResponse2,
         );
       } on ExecutableNotFound {
         continue;
@@ -150,7 +160,12 @@ class CodexCollector implements UsageCollector {
         return const _RpcResult();
       }
       if (out.timedOut || out.exitCode != 0) return const _RpcResult();
-      return _RpcResult(snapshot: parseCodexRpc(out.stdout, now));
+      try {
+        return _RpcResult(snapshot: parseCodexRpc(out.stdout, now));
+      } on Object {
+        // An unexpected shape must not cost us the wham fallback.
+        return const _RpcResult();
+      }
     }
     return const _RpcResult(cliMissing: true);
   }
@@ -196,14 +211,8 @@ class _Auth {
 /// reads `result.rateLimits`. Null when absent or no window is readable.
 ProviderSnapshot? parseCodexRpc(String stdout, DateTime now) {
   for (final line in const LineSplitter().convert(stdout)) {
-    if (!_id2.hasMatch(line)) continue;
-    final Map<String, dynamic>? msg;
-    try {
-      msg = asMap(jsonDecode(line));
-    } on FormatException {
-      continue;
-    }
-    if (msg == null || msg['id'] != 2) continue;
+    final msg = _rpcResponse2(line);
+    if (msg == null) continue;
     final limits = asMap(asMap(msg['result'])?['rateLimits']);
     if (limits == null) return null;
     final windows = <UsageWindow>[
@@ -226,7 +235,9 @@ ProviderSnapshot? parseCodexRpc(String stdout, DateTime now) {
 UsageWindow? _rpcWindow(Map<String, dynamic>? m) {
   final pct = asPercent(m?['usedPercent']);
   final mins = m?['windowDurationMins'];
-  if (pct == null || mins is! num || mins <= 0) return null;
+  if (pct == null || mins is! num || !mins.isFinite || mins <= 0) {
+    return null;
+  }
   return _window(pct, (mins * 60).round(), m?['resetsAt']);
 }
 
@@ -238,7 +249,7 @@ List<UsageWindow> parseCodexWham(Map<String, dynamic> json) {
     final m = asMap(rl?[key]);
     final pct = asPercent(m?['used_percent']);
     final secs = m?['limit_window_seconds'];
-    if (pct == null || secs is! num || secs <= 0) continue;
+    if (pct == null || secs is! num || !secs.isFinite || secs <= 0) continue;
     windows.add(_window(pct, secs.round(), m?['reset_at']));
   }
   return windows;
@@ -265,11 +276,6 @@ UsageWindow _window(double pct, int seconds, Object? resetUnix) {
     label: label,
     duration: Duration(seconds: seconds),
     usedPercent: pct,
-    resetAt: resetUnix is num && resetUnix.isFinite
-        ? DateTime.fromMillisecondsSinceEpoch(
-            (resetUnix * 1000).round(),
-            isUtc: true,
-          )
-        : null,
+    resetAt: fromUnixSeconds(resetUnix),
   );
 }

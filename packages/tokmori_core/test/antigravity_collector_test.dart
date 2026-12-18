@@ -7,6 +7,7 @@ import 'package:tokmori_core/tokmori_core.dart';
 import 'support/helpers.dart';
 
 void main() {
+  expectNoForbiddenCalls();
   final now = DateTime.utc(2026, 12, 18, 12);
   final previous = ProviderSnapshot(
     provider: ProviderId.antigravity,
@@ -91,6 +92,54 @@ void main() {
           90.0,
           const Duration(days: 7),
         ),
+      ]);
+    });
+
+    test('review #9: remaining fraction outside 0..1 is skipped', () {
+      expect(
+        parseAgyUsage({
+          'groups': [
+            {
+              'name': 'A',
+              'buckets': [
+                {'window': 'weekly', 'remaining_fraction': 97},
+                {'window': '5h', 'remaining_fraction': -0.5},
+                {'window': '24h', 'remaining_fraction': 0},
+              ],
+            },
+          ],
+        }).map((w) => (w.id, w.usedPercent)),
+        [('24h', 100.0)],
+      );
+    });
+
+    test('review #13: an empty first group does not scope the real one', () {
+      final ws = parseAgyUsage({
+        'groups': [
+          {'name': 'Empty', 'buckets': []},
+          {
+            'name': 'Unreadable',
+            'buckets': [
+              {'window': 'monthly', 'remaining_fraction': 0.5},
+            ],
+          },
+          {
+            'name': 'Gemini Models',
+            'buckets': [
+              {'window': 'weekly', 'remaining_fraction': 0.5},
+            ],
+          },
+          {
+            'name': 'Claude Models',
+            'buckets': [
+              {'window': 'weekly', 'remaining_fraction': 0.25},
+            ],
+          },
+        ],
+      });
+      expect(ws.map((w) => (w.id, w.label)), [
+        ('weekly', '주간'),
+        ('weekly:claude-models', '주간 · Claude Models'),
       ]);
     });
 
@@ -203,6 +252,72 @@ void main() {
       expect(s.status, SnapshotStatus.notInstalled);
       expect(s.message, 'Antigravity CLI(agy)를 설치해 주세요');
     });
+
+    test(
+      'review #8: truncated JSON from the first command -> second command',
+      () async {
+        for (final broken in [
+          'Checking...\n{"command":',
+          'x } y {',
+          '{',
+          '}{',
+        ]) {
+          final calls = <RunCall>[];
+          final run = fakeRunner(calls, (c) async {
+            if (c.args.first == 'usage') return out(broken);
+            return out(fixture('agy_usage.json'));
+          });
+          final s = await collector(run).collect();
+          expect(s.status, SnapshotStatus.ok, reason: broken);
+          expect(calls.length, 2, reason: broken);
+        }
+      },
+    );
+
+    test(
+      'review #6: a failing second command is never taken as usage',
+      () async {
+        final calls = <RunCall>[];
+        final run = fakeRunner(calls, (c) async {
+          if (c.args.first == 'usage') return out('boom', exitCode: 2);
+          return out(fixture('agy_usage.json'), exitCode: 1);
+        });
+        final s = await collector(run).collect(previous: previous);
+        expect(calls.length, 2);
+        expect(s.status, SnapshotStatus.stale);
+        expect(s.windows, previous.windows);
+      },
+    );
+
+    test(
+      'review #9: out-of-range remaining_fraction -> error, keeps previous',
+      () async {
+        final prev87 = ProviderSnapshot(
+          provider: ProviderId.antigravity,
+          windows: [UsageWindow(id: 'weekly', label: '주간', usedPercent: 87)],
+          fetchedAt: DateTime.utc(2026, 12, 18, 11),
+          status: SnapshotStatus.ok,
+        );
+        final run = fakeRunner(
+          [],
+          (c) async => out(
+            jsonEncode({
+              'groups': [
+                {
+                  'name': 'A',
+                  'buckets': [
+                    {'window': 'weekly', 'remaining_fraction': 97},
+                  ],
+                },
+              ],
+            }),
+          ),
+        );
+        final s = await collector(run).collect(previous: prev87);
+        expect(s.status, SnapshotStatus.error);
+        expect(s.windows, prev87.windows);
+      },
+    );
 
     test('no candidates at all -> notInstalled', () async {
       final s = await collector(neverRun, candidates: const []).collect();

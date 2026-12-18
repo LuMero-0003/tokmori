@@ -20,6 +20,7 @@ String rpcStdout() => [
 void main() {
   final now = DateTime.utc(2026, 12, 18, 12);
   late Directory home;
+  expectNoForbiddenCalls();
 
   void writeAuth({String? accountId = 'acct-FAKE'}) {
     final dir = Directory(p.join(home.path, '.codex'))
@@ -34,15 +35,17 @@ void main() {
   setUp(() => home = Directory.systemTemp.createTempSync('tokmori_codex_'));
   tearDown(() => home.deleteSync(recursive: true));
 
-  CodexCollector collector(http.Client client, ProcessRunner run) =>
-      CodexCollector(
-        client: client,
-        run: run,
-        homeDir: home.path,
-        clock: () => now,
-      );
-
-  final noHttp = MockClient((_) async => fail('http must not be called'));
+  CodexCollector collector(
+    http.Client client,
+    ProcessRunner run, {
+    Duration httpTimeout = const Duration(seconds: 15),
+  }) => CodexCollector(
+    client: client,
+    run: run,
+    homeDir: home.path,
+    clock: () => now,
+    httpTimeout: httpTimeout,
+  );
 
   final previous = ProviderSnapshot(
     provider: ProviderId.codex,
@@ -107,6 +110,68 @@ void main() {
       expect(s.windows.first.resetAt, isNull);
     });
 
+    test('review #12: an unrepresentable reset time only drops resetAt', () {
+      final json = jsonDecode(
+        fixture('codex_rpc_rate_limits.json'),
+      ) as Map<String, dynamic>;
+      ((json['result'] as Map)['rateLimits'] as Map)['primary']['resetsAt'] =
+          10000000000000;
+      final s = parseCodexRpc(jsonEncode(json), now)!;
+      expect(s.windows.map((w) => (w.id, w.resetAt == null)), [
+        ('5h', true),
+        ('7d', false),
+      ]);
+      expect(
+        parseCodexWham({
+          'rate_limit': {
+            'primary_window': {
+              'used_percent': 3,
+              'limit_window_seconds': 18000,
+              'reset_at': -1e20,
+            },
+          },
+        }).map((w) => (w.id, w.resetAt)),
+        [('5h', null)],
+      );
+    });
+
+    test('review #9: out-of-range used percents are skipped', () {
+      expect(
+        parseCodexWham({
+          'rate_limit': {
+            'primary_window': {
+              'used_percent': 120,
+              'limit_window_seconds': 18000,
+            },
+            'secondary_window': {
+              'used_percent': -3,
+              'limit_window_seconds': 604800,
+            },
+          },
+        }),
+        isEmpty,
+      );
+      expect(
+        parseCodexRpc(
+          '{"id":2,"result":{"rateLimits":{"primary":'
+          '{"usedPercent":101,"windowDurationMins":300}}}}',
+          now,
+        ),
+        isNull,
+      );
+    });
+
+    test(
+      'review #7: a notification with a nested id 2 is not the response',
+      () {
+        final stdout = [
+          '{"method":"codex/event","params":{"id":2}}',
+          fixture('codex_rpc_rate_limits.json').trim(),
+        ].join('\n');
+        expect(parseCodexRpc(stdout, now)!.windows.length, 2);
+      },
+    );
+
     test('parseCodexWham fixture', () {
       final json =
           jsonDecode(fixture('codex_wham_usage.json')) as Map<String, dynamic>;
@@ -168,7 +233,7 @@ void main() {
         return out(rpcStdout());
       }
 
-      final s = await collector(noHttp, run).collect();
+      final s = await collector(noHttp(), run).collect();
       final stopWhen = seen;
       expect(s.status, SnapshotStatus.ok);
       expect(s.plan, 'plus');
@@ -187,6 +252,42 @@ void main() {
       expect(stopWhen!(fixture('codex_rpc_rate_limits.json').trim()), isTrue);
       expect(stopWhen('{"id":1,"result":{}}'), isFalse);
       expect(stopWhen('{"id":22,"result":{}}'), isFalse);
+      // review #7: only a top-level response with result or error counts.
+      expect(stopWhen('{"method":"codex/event","params":{"id":2}}'), isFalse);
+      expect(stopWhen('{"id":2}'), isFalse);
+      expect(stopWhen('{"id":2,"error":{"code":-1}}'), isTrue);
+      expect(stopWhen('{"id":2,"res'), isFalse);
+      expect(stopWhen('not json "id":2'), isFalse);
+    });
+
+    test('review #7: notification and response in separate chunks', () async {
+      // Feeds stdout line by line to stopWhen and stops at the first match,
+      // like the real runner does.
+      final lines = [
+        '{"jsonrpc":"2.0","method":"codex/event","params":{"id":2}}',
+        '{"id":1,"result":{"userAgent":"codex"}}',
+        fixture('codex_rpc_rate_limits.json').trim(),
+      ];
+      Future<ProcessOutput> run(
+        String executable,
+        List<String> args, {
+        Duration timeout = const Duration(seconds: 30),
+        Map<String, String>? environment,
+        String? stdin,
+        String? workingDirectory,
+        bool Function(String line)? stopWhen,
+      }) async {
+        final seen = <String>[];
+        for (final l in lines) {
+          seen.add(l);
+          if (stopWhen != null && stopWhen(l)) break;
+        }
+        return out(seen.join('\n'));
+      }
+
+      final s = await collector(noHttp(), run).collect();
+      expect(s.status, SnapshotStatus.ok);
+      expect(s.windows.length, 2);
     });
 
     test('RPC exit code 1 -> wham used -> ok', () async {
@@ -206,8 +307,11 @@ void main() {
       expect(req.headers['Authorization'], 'Bearer $secret');
       expect(req.headers['ChatGPT-Account-Id'], 'acct-FAKE');
       expect(req.headers['User-Agent'], 'codex-cli');
-      expect(jsonEncode(s.toJson()), isNot(contains(secret)));
-      expect(jsonEncode(s.toJson()), isNot(contains('example.com')));
+      final text = jsonEncode(s.toJson());
+      expect(text, isNot(contains(secret)));
+      expect(text, isNot(contains('example.com')));
+      expect(text, isNot(contains('acct-FAKE')));
+      expect(text, isNot(contains('user-FAKE')));
     });
 
     test('wham without account id omits the header', () async {
@@ -251,7 +355,7 @@ void main() {
           [],
           (c) async => throw ExecutableNotFound('codex'),
         );
-        final s = await collector(noHttp, run).collect();
+        final s = await collector(noHttp(), run).collect();
         expect(s.status, SnapshotStatus.notInstalled);
         expect(s.message, 'Codex CLI를 설치하고 로그인해 주세요');
       },
@@ -285,7 +389,7 @@ void main() {
       Directory(p.join(home.path, '.codex')).createSync();
       File(p.join(home.path, '.codex', 'auth.json')).writeAsStringSync('nope');
       final run = fakeRunner([], (c) async => out('', exitCode: 1));
-      final s = await collector(noHttp, run).collect(previous: previous);
+      final s = await collector(noHttp(), run).collect(previous: previous);
       expect(s.status, SnapshotStatus.stale);
       expect(s.windows, previous.windows);
     });
@@ -298,6 +402,62 @@ void main() {
       expect(s.status, SnapshotStatus.error);
       expect(s.windows, previous.windows);
     });
+
+    test('review #1: wham redirects are not followed; 302 -> stale', () async {
+      writeAuth();
+      final requests = <http.BaseRequest>[];
+      final client = MockClient((req) async {
+        requests.add(req);
+        return http.Response(
+          '',
+          302,
+          headers: {'location': 'https://evil.example/usage'},
+        );
+      });
+      final run = fakeRunner([], (c) async => out('', exitCode: 1));
+      final s = await collector(client, run).collect(previous: previous);
+      expect(requests.single.followRedirects, isFalse);
+      expect(requests.single.headers['ChatGPT-Account-Id'], 'acct-FAKE');
+      expect(s.status, SnapshotStatus.stale);
+      expect(s.windows, previous.windows);
+    });
+
+    test(
+      'review #11: a hanging wham request is aborted at the timeout',
+      () async {
+        writeAuth();
+        final hang = HangingClient(sendHeaders: true);
+        final run = fakeRunner([], (c) async => out('', exitCode: 1));
+        final s = await collector(
+          hang,
+          run,
+          httpTimeout: const Duration(milliseconds: 50),
+        ).collect(previous: previous);
+        expect(s.status, SnapshotStatus.stale);
+        expect(s.windows, previous.windows);
+        expect(hang.aborted, 1);
+      },
+    );
+
+    test(
+      'review #12: unreadable RPC output still falls back to wham',
+      () async {
+        writeAuth();
+        final client = MockClient(
+          (_) async => http.Response(fixture('codex_wham_usage.json'), 200),
+        );
+        final run = fakeRunner(
+          [],
+          (c) async => out(
+            '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":1,'
+            '"windowDurationMins":1e400}}}}',
+          ),
+        );
+        final s = await collector(client, run).collect();
+        expect(s.status, SnapshotStatus.ok);
+        expect(s.windows.map((w) => w.id), ['5h', '7d']);
+      },
+    );
 
     test('network error -> stale, never throws', () async {
       writeAuth();

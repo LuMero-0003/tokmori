@@ -15,6 +15,7 @@ const token2 = 'sk-ant-oat01-SECOND-SECRET-TOKEN';
 void main() {
   final now = DateTime.utc(2026, 12, 18, 12);
   late Directory home;
+  expectNoForbiddenCalls();
 
   void writeCreds(String token, {String plan = 'pro'}) {
     final dir = Directory(p.join(home.path, '.claude'))
@@ -29,13 +30,57 @@ void main() {
   setUp(() => home = Directory.systemTemp.createTempSync('tokmori_claude_'));
   tearDown(() => home.deleteSync(recursive: true));
 
-  ClaudeCollector collector(http.Client client, ProcessRunner run) =>
-      ClaudeCollector(
-        client: client,
-        run: run,
-        homeDir: home.path,
-        clock: () => now,
-      );
+  ClaudeCollector collector(
+    http.Client client,
+    ProcessRunner run, {
+    Duration httpTimeout = const Duration(seconds: 15),
+  }) => ClaudeCollector(
+    client: client,
+    run: run,
+    homeDir: home.path,
+    clock: () => now,
+    httpTimeout: httpTimeout,
+  );
+
+  final previous = ProviderSnapshot(
+    provider: ProviderId.claude,
+    plan: 'pro',
+    windows: [UsageWindow(id: '5h', label: '5시간', usedPercent: 40)],
+    fetchedAt: DateTime.utc(2026, 12, 18, 11),
+    status: SnapshotStatus.ok,
+  );
+
+  /// 401 for token1, [retry] for token2; the CLI writes token2.
+  Future<ProviderSnapshot> refreshFlow(
+    http.Client Function() retryClient, {
+    ProcessOutput? cli,
+    Duration httpTimeout = const Duration(seconds: 15),
+    ProviderSnapshot? prev,
+  }) async {
+    writeCreds(token1);
+    final calls = <RunCall>[];
+    final run = fakeRunner(calls, (c) async {
+      writeCreds(token2);
+      return cli ?? out(fixture('claude_cli_usage.json'));
+    });
+    final retry = retryClient();
+    final client = _SwitchClient(
+      (req) => req.headers['Authorization'] == 'Bearer $token1'
+          ? MockClient((_) async => http.Response('', 401))
+          : retry,
+    );
+    final s = await collector(
+      client,
+      run,
+      httpTimeout: httpTimeout,
+    ).collect(previous: prev);
+    expect(calls.length, 1);
+    expect(client.tokens, ['Bearer $token1', 'Bearer $token2']);
+    final text = jsonEncode(s.toJson());
+    expect(text, isNot(contains(token1)));
+    expect(text, isNot(contains(token2)));
+    return s;
+  }
 
   void expectNoToken(ProviderSnapshot s) {
     final text = jsonEncode(s.toJson());
@@ -91,6 +136,26 @@ void main() {
       );
       expect(parseClaudeUsage({'limits': 'nope', 'five_hour': []}), isEmpty);
     });
+  });
+
+  test('review #9: out-of-range percents are skipped, not clamped', () {
+    expect(
+      parseClaudeUsage({
+        'five_hour': {'utilization': -1, 'resets_at': '2026-12-18T18:20:00Z'},
+        'seven_day': {'utilization': 150},
+        'limits': [
+          {'kind': 'weekly_scoped', 'percent': 101, 'scope_key': 'fable'},
+          {'kind': 'weekly_scoped', 'percent': 100, 'scope_key': 'max'},
+        ],
+      }).map((w) => (w.id, w.usedPercent)),
+      [('7d:max', 100.0)],
+    );
+    expect(
+      parseClaudeCliUsage(
+        'Current session: 250% used\nCurrent week (all models): 0% used',
+      ).map((w) => (w.id, w.usedPercent)),
+      [('7d', 0.0)],
+    );
   });
 
   group('parseClaudeCliUsage', () {
@@ -184,10 +249,7 @@ void main() {
     });
 
     test('missing credentials -> needsLogin (Review Focus 1)', () async {
-      final s = await collector(
-        MockClient((_) async => fail('no request expected')),
-        neverRun,
-      ).collect();
+      final s = await collector(noHttp(), neverRun).collect();
       expect(s.status, SnapshotStatus.needsLogin);
       expect(s.message, 'Claude Code에 로그인해 주세요');
       expect(s.windows, isEmpty);
@@ -197,10 +259,7 @@ void main() {
       final dir = Directory(p.join(home.path, '.claude'))..createSync();
       final f = File(p.join(dir.path, '.credentials.json'))
         ..writeAsStringSync('{{{');
-      final c = collector(
-        MockClient((_) async => fail('no request expected')),
-        neverRun,
-      );
+      final c = collector(noHttp(), neverRun);
       expect((await c.collect()).status, SnapshotStatus.needsLogin);
       f.writeAsStringSync('{"claudeAiOauth":{"accessToken":null}}');
       expect((await c.collect()).status, SnapshotStatus.needsLogin);
@@ -253,6 +312,19 @@ void main() {
       expect(s.windows, previous.windows);
       expect(s.fetchedAt, previous.fetchedAt);
     });
+
+    test(
+      'review #9: 200 with only invalid percents -> error, keeps previous',
+      () async {
+        writeCreds(token1);
+        final client = MockClient(
+          (_) async => http.Response('{"five_hour":{"utilization":-1}}', 200),
+        );
+        final s = await collector(client, neverRun).collect(previous: previous);
+        expect(s.status, SnapshotStatus.error);
+        expect(s.windows, previous.windows);
+      },
+    );
 
     test('network exception -> stale', () async {
       writeCreds(token1);
@@ -323,6 +395,146 @@ void main() {
       expect(s.windows, previous.windows);
     });
 
+    group('review #5: 401, CLI ok, retry fails -> windows from CLI', () {
+      void expectCliWindows(ProviderSnapshot s) {
+        expect(s.status, SnapshotStatus.ok);
+        expect(s.plan, 'pro');
+        expect(s.windows.map((w) => (w.id, w.usedPercent, w.resetAt)), [
+          ('5h', 2.0, null),
+          ('7d', 27.0, null),
+          ('7d:fable', 5.0, null),
+        ]);
+      }
+
+      test('retry 500', () async {
+        expectCliWindows(
+          await refreshFlow(
+            () => MockClient((_) async => http.Response('', 500)),
+          ),
+        );
+      });
+
+      test('retry times out', () async {
+        final hang = HangingClient();
+        expectCliWindows(
+          await refreshFlow(
+            () => hang,
+            httpTimeout: const Duration(milliseconds: 50),
+          ),
+        );
+        expect(hang.aborted, 1);
+      });
+
+      test('retry 200 with invalid JSON', () async {
+        expectCliWindows(
+          await refreshFlow(
+            () => MockClient((_) async => http.Response('not json', 200)),
+          ),
+        );
+      });
+
+      test('retry 200 without readable windows', () async {
+        expectCliWindows(
+          await refreshFlow(
+            () => MockClient(
+              (_) async => http.Response('{"five_hour":null}', 200),
+            ),
+          ),
+        );
+      });
+
+      test(
+        'retry 500 and unusable CLI output -> stale keeping previous',
+        () async {
+          final s = await refreshFlow(
+            () => MockClient((_) async => http.Response('', 500)),
+            cli: out('{"result":"nothing here"}'),
+            prev: previous,
+          );
+          expect(s.status, SnapshotStatus.stale);
+          expect(s.windows, previous.windows);
+          expect(s.message, 'Claude 사용량을 가져오지 못했어요');
+        },
+      );
+    });
+
+    group('review #6: failed CLI output is never used as usage', () {
+      for (final (name, cli) in [
+        (
+          'exit 1 with is_error',
+          out(
+            '{"is_error":true,"result":"Current session: 0% used"}',
+            exitCode: 1,
+          ),
+        ),
+        (
+          'exit 0 with is_error',
+          out('{"is_error":true,"result":"Current session: 0% used"}'),
+        ),
+        (
+          'exit 1 with readable text',
+          out(fixture('claude_cli_usage.json'), exitCode: 1),
+        ),
+      ]) {
+        test(name, () async {
+          final s = await refreshFlow(
+            () => MockClient((_) async => http.Response('', 401)),
+            cli: cli,
+            prev: previous,
+          );
+          expect(s.status, SnapshotStatus.stale);
+          expect(s.windows, previous.windows);
+          expect(s.message, 'Claude Code를 한 번 실행해 주세요');
+        });
+      }
+    });
+
+    test('review #1: redirects are not followed; 302 -> stale', () async {
+      writeCreds(token1);
+      final requests = <http.BaseRequest>[];
+      final client = MockClient((req) async {
+        requests.add(req);
+        return http.Response(
+          '',
+          302,
+          headers: {'location': 'https://evil.example/usage'},
+        );
+      });
+      final s = await collector(client, neverRun).collect(previous: previous);
+      expect(requests.single.followRedirects, isFalse);
+      expect(s.status, SnapshotStatus.stale);
+      expect(s.windows, previous.windows);
+    });
+
+    test('review #11: a hanging request is aborted at the timeout', () async {
+      writeCreds(token1);
+      final hang = HangingClient();
+      final s = await collector(
+        hang,
+        neverRun,
+        httpTimeout: const Duration(milliseconds: 50),
+      ).collect(previous: previous);
+      expect(s.status, SnapshotStatus.stale);
+      expect(s.windows, previous.windows);
+      expect(hang.requests.single, isA<http.Abortable>());
+      expect(hang.aborted, 1);
+    });
+
+    test(
+      'review #11: a body that never ends is aborted at the timeout',
+      () async {
+        writeCreds(token1);
+        final hang = HangingClient(sendHeaders: true);
+        final s = await collector(
+          hang,
+          neverRun,
+          httpTimeout: const Duration(milliseconds: 50),
+        ).collect(previous: previous);
+        expect(s.status, SnapshotStatus.stale);
+        expect(hang.aborted, 1);
+      },
+    );
+
     test('runner throwing anything else never escapes', () async {
       writeCreds(token1);
       final run = fakeRunner([], (c) async => throw StateError('boom'));
@@ -331,4 +543,18 @@ void main() {
       expect(s.status, isNot(SnapshotStatus.ok));
     });
   });
+}
+
+/// Routes each request to a client chosen per request and records the
+/// Authorization header of every request.
+class _SwitchClient extends http.BaseClient {
+  final http.Client Function(http.BaseRequest req) pick;
+  final tokens = <String?>[];
+  _SwitchClient(this.pick);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    tokens.add(request.headers['Authorization']);
+    return pick(request).send(request);
+  }
 }

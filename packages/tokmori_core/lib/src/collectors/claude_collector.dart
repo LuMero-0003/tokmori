@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../models.dart';
 import 'collector.dart';
+import 'http_get.dart';
 import 'parse_utils.dart';
 import 'process_runner.dart';
 
@@ -28,11 +29,15 @@ class ClaudeCollector implements UsageCollector {
   final String homeDir;
   final DateTime Function() _clock;
 
+  /// Limit for each usage request; the request is aborted when it is hit.
+  final Duration httpTimeout;
+
   ClaudeCollector({
     required this.client,
     required this.run,
     required this.homeDir,
     DateTime Function()? clock,
+    this.httpTimeout = _httpTimeout,
   }) : _clock = clock ?? DateTime.now;
 
   @override
@@ -53,67 +58,70 @@ class ClaudeCollector implements UsageCollector {
     ProviderSnapshot? previous,
     DateTime now,
   ) async {
-    final creds = await _readCredentials();
-    if (creds == null) {
-      return staleFrom(id, previous, SnapshotStatus.needsLogin, _msgLogin, now);
-    }
-
-    var result = await _fetch(creds.token);
-    if (result.statusCode == 401) {
-      final cli = await _runCli();
-      if (cli.notFound) {
-        return staleFrom(
-          id,
-          previous,
-          previous == null ? SnapshotStatus.needsLogin : SnapshotStatus.stale,
-          _msgRunCli,
-          now,
+    ProviderSnapshot ok(String? plan, List<UsageWindow> windows) =>
+        ProviderSnapshot(
+          provider: id,
+          plan: plan,
+          windows: windows,
+          fetchedAt: now,
+          status: SnapshotStatus.ok,
         );
-      }
-      final refreshed = await _readCredentials();
-      if (refreshed != null) result = await _fetch(refreshed.token);
-      if (result.statusCode == 401 || refreshed == null) {
-        final fromCli = cli.resultText == null
-            ? const <UsageWindow>[]
-            : parseClaudeCliUsage(cli.resultText!);
-        if (fromCli.isNotEmpty) {
-          return ProviderSnapshot(
-            provider: id,
-            plan: refreshed?.plan ?? creds.plan,
-            windows: fromCli,
-            fetchedAt: now,
-            status: SnapshotStatus.ok,
-          );
-        }
-        return staleFrom(id, previous, SnapshotStatus.stale, _msgRunCli, now);
-      }
-      creds.plan = refreshed.plan ?? creds.plan;
-    }
+    ProviderSnapshot fail(SnapshotStatus status, String message) =>
+        staleFrom(id, previous, status, message, now);
 
-    if (result.statusCode != 200 || result.body == null) {
-      return staleFrom(id, previous, SnapshotStatus.stale, _msgFailed, now);
+    final creds = await _readCredentials();
+    if (creds == null) return fail(SnapshotStatus.needsLogin, _msgLogin);
+
+    final first = await _fetchUsage(creds.token);
+    if (first.windows != null) return ok(creds.plan, first.windows!);
+    if (first.statusCode != 401) return fail(first.failStatus, _msgFailed);
+
+    // 401: let the CLI refresh its own token, then retry once.
+    final cli = await _runCli();
+    if (cli.notFound) {
+      return fail(
+        previous == null ? SnapshotStatus.needsLogin : SnapshotStatus.stale,
+        _msgRunCli,
+      );
     }
-    final Object? decoded;
+    final refreshed = await _readCredentials();
+    final plan = refreshed?.plan ?? creds.plan;
+    _UsageResult? retry;
+    if (refreshed != null) {
+      retry = await _fetchUsage(refreshed.token);
+      if (retry.windows != null) return ok(plan, retry.windows!);
+    }
+    // The retry gave nothing usable: fall back to the CLI's own report.
+    final fromCli = cli.resultText == null
+        ? const <UsageWindow>[]
+        : parseClaudeCliUsage(cli.resultText!);
+    if (fromCli.isNotEmpty) return ok(plan, fromCli);
+    if (retry == null || retry.statusCode == 401) {
+      return fail(SnapshotStatus.stale, _msgRunCli);
+    }
+    return fail(retry.failStatus, _msgFailed);
+  }
+
+  /// GET the usage endpoint and parse it. [_UsageResult.windows] is set only
+  /// when at least one window was readable.
+  Future<_UsageResult> _fetchUsage(String token) async {
+    final res = await boundedGet(client, Uri.parse(_usageUrl), {
+      'Authorization': 'Bearer $token',
+      'anthropic-beta': 'oauth-2025-04-20',
+    }, httpTimeout);
+    if (res.statusCode != 200 || res.body == null) {
+      return _UsageResult(res.statusCode);
+    }
+    final Map<String, dynamic>? map;
     try {
-      decoded = jsonDecode(result.body!);
+      map = asMap(jsonDecode(res.body!));
     } on FormatException {
-      return staleFrom(id, previous, SnapshotStatus.stale, _msgFailed, now);
+      return const _UsageResult(200);
     }
-    final map = asMap(decoded);
-    if (map == null) {
-      return staleFrom(id, previous, SnapshotStatus.stale, _msgFailed, now);
-    }
+    if (map == null) return const _UsageResult(200);
     final windows = parseClaudeUsage(map);
-    if (windows.isEmpty) {
-      return staleFrom(id, previous, SnapshotStatus.error, _msgFailed, now);
-    }
-    return ProviderSnapshot(
-      provider: id,
-      plan: creds.plan,
-      windows: windows,
-      fetchedAt: now,
-      status: SnapshotStatus.ok,
-    );
+    if (windows.isEmpty) return const _UsageResult(200, noWindows: true);
+    return _UsageResult(200, windows: windows);
   }
 
   /// Read-only. Returns null when the file is missing, unreadable, not JSON
@@ -137,30 +145,6 @@ class ClaudeCollector implements UsageCollector {
     if (token is! String || token.isEmpty) return null;
     final plan = oauth?['subscriptionType'];
     return _Credentials(token, plan is String && plan.isNotEmpty ? plan : null);
-  }
-
-  Future<_FetchResult> _fetch(String token) async {
-    try {
-      final res = await client
-          .get(
-            Uri.parse(_usageUrl),
-            headers: {
-              'Authorization': 'Bearer $token',
-              'anthropic-beta': 'oauth-2025-04-20',
-            },
-          )
-          .timeout(_httpTimeout);
-      return _FetchResult(
-        res.statusCode,
-        res.statusCode == 200 ? res.body : null,
-      );
-    } on TimeoutException {
-      return const _FetchResult(null, null);
-    } on http.ClientException {
-      return const _FetchResult(null, null);
-    } on SocketException {
-      return const _FetchResult(null, null);
-    }
   }
 
   /// Runs `claude -p /usage` so the CLI refreshes its own token.
@@ -190,15 +174,20 @@ class ClaudeCollector implements UsageCollector {
         // and retry, the outcome is decided by the retry.
         return const _CliResult();
       }
-      if (out.timedOut) return const _CliResult();
+      // A failed run still may have refreshed the token, but its output is
+      // never taken as usage.
+      if (out.timedOut || out.exitCode != 0) return const _CliResult();
       return _CliResult(resultText: _resultText(out.stdout));
     }
     return const _CliResult(notFound: true);
   }
 
+  /// The `result` text of a successful run; null for `is_error: true`.
   static String? _resultText(String stdout) {
     try {
-      final r = asMap(jsonDecode(stdout.trim()))?['result'];
+      final json = asMap(jsonDecode(stdout.trim()));
+      if (json == null || json['is_error'] == true) return null;
+      final r = json['result'];
       return r is String ? r : null;
     } on FormatException {
       return null;
@@ -212,10 +201,20 @@ class _Credentials {
   _Credentials(this.token, this.plan);
 }
 
-class _FetchResult {
+class _UsageResult {
+  /// Null when the request failed or timed out.
   final int? statusCode;
-  final String? body;
-  const _FetchResult(this.statusCode, this.body);
+
+  /// Non-empty when usable.
+  final List<UsageWindow>? windows;
+
+  /// 200 and valid JSON, but no readable window.
+  final bool noWindows;
+
+  const _UsageResult(this.statusCode, {this.windows, this.noWindows = false});
+
+  SnapshotStatus get failStatus =>
+      noWindows ? SnapshotStatus.error : SnapshotStatus.stale;
 }
 
 class _CliResult {
@@ -283,38 +282,31 @@ final _weekScoped = RegExp(r'Current week \(([^)]+)\): (\d+)% used');
 List<UsageWindow> parseClaudeCliUsage(String resultText) {
   final windows = <UsageWindow>[];
   final s = _session.firstMatch(resultText);
-  if (s != null) {
+  final sPct = asPercent(double.tryParse(s?.group(1) ?? ''));
+  if (sPct != null) {
     windows.add(
-      UsageWindow(
-        id: '5h',
-        label: '5시간',
-        duration: _h5,
-        usedPercent: double.parse(s.group(1)!),
-      ),
+      UsageWindow(id: '5h', label: '5시간', duration: _h5, usedPercent: sPct),
     );
   }
   final w = _weekAll.firstMatch(resultText);
-  if (w != null) {
+  final wPct = asPercent(double.tryParse(w?.group(1) ?? ''));
+  if (wPct != null) {
     windows.add(
-      UsageWindow(
-        id: '7d',
-        label: '주간',
-        duration: _d7,
-        usedPercent: double.parse(w.group(1)!),
-      ),
+      UsageWindow(id: '7d', label: '주간', duration: _d7, usedPercent: wPct),
     );
   }
   for (final m in _weekScoped.allMatches(resultText)) {
     final name = m.group(1)!.trim();
     if (name == 'all models') continue;
     final key = _slug(name);
-    if (key.isEmpty) continue;
+    final pct = asPercent(double.tryParse(m.group(2)!));
+    if (key.isEmpty || pct == null) continue;
     windows.add(
       UsageWindow(
         id: '7d:$key',
         label: '주간 · $name',
         duration: _d7,
-        usedPercent: double.parse(m.group(2)!),
+        usedPercent: pct,
       ),
     );
   }

@@ -96,7 +96,8 @@ class AntigravityCollector implements UsageCollector {
         workingDirectory: Directory.systemTemp.path,
       );
       if (output.timedOut) return fail(SnapshotStatus.stale, _msgFailed);
-      json = _decode(output.stdout);
+      // A failed run's output is only used for the login hint below.
+      json = output.exitCode == 0 ? _decode(output.stdout) : null;
     }
 
     if (json == null || !_hasGroups(json)) {
@@ -157,10 +158,11 @@ List<String> defaultAgyCandidates() {
 /// Decodes a JSON object from CLI stdout, tolerating text around it.
 Map<String, dynamic>? _decode(String stdout) {
   final text = stdout.trim();
+  final start = text.indexOf('{');
+  final end = text.lastIndexOf('}');
   for (final candidate in [
     text,
-    if (text.contains('{'))
-      text.substring(text.indexOf('{'), text.lastIndexOf('}') + 1),
+    if (start >= 0 && end > start) text.substring(start, end + 1),
   ]) {
     if (candidate.isEmpty) continue;
     try {
@@ -193,34 +195,45 @@ const _windows = {
 List<UsageWindow> parseAgyUsage(Map<String, dynamic> json) {
   final groups = _groups(json) ?? const [];
   final windows = <UsageWindow>[];
-  // Counts readable groups only, so a broken first entry does not turn the
-  // real first group into a scoped one.
+  // Counts groups with at least one readable window only, so an empty or
+  // broken first entry does not turn the real first group into a scoped one.
   var i = -1;
   for (final rawGroup in groups) {
     final group = asMap(rawGroup);
     final buckets = group?['buckets'];
     if (group == null || buckets is! List) continue;
+    final readable = <(String, String, Duration, double, DateTime?)>[];
+    for (final raw in buckets) {
+      final b = asMap(raw);
+      final spec = _windows[b?['window']];
+      final remaining = asFraction(
+        b?['remaining_fraction'] ?? b?['remainingFraction'],
+      );
+      if (spec == null || remaining == null) continue;
+      final (baseId, baseLabel, duration) = spec;
+      readable.add((
+        baseId,
+        baseLabel,
+        duration,
+        (1 - remaining) * 100,
+        asDateTime(b?['reset_time'] ?? b?['resetTime']),
+      ));
+    }
+    if (readable.isEmpty) continue;
     i++;
     final rawName = group['name'];
     final name = rawName is String && rawName.trim().isNotEmpty
         ? rawName.trim()
         : '${i + 1}';
-    for (final raw in buckets) {
-      final b = asMap(raw);
-      final spec = _windows[b?['window']];
-      final remaining = asPercent(
-        b?['remaining_fraction'] ?? b?['remainingFraction'],
-      );
-      if (spec == null || remaining == null) continue;
-      final (baseId, baseLabel, duration) = spec;
-      final scoped = i > 0;
+    final scoped = i > 0;
+    for (final (baseId, baseLabel, duration, used, resetAt) in readable) {
       windows.add(
         UsageWindow(
           id: scoped ? '$baseId:${_slug(name)}' : baseId,
           label: scoped ? '$baseLabel · $name' : baseLabel,
           duration: duration,
-          usedPercent: (1 - remaining) * 100,
-          resetAt: asDateTime(b?['reset_time'] ?? b?['resetTime']),
+          usedPercent: used,
+          resetAt: resetAt,
         ),
       );
     }
