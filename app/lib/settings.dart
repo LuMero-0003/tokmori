@@ -259,7 +259,43 @@ bool autostartAllowedFor(String exePath, {required Iterable<String> tempDirs}) {
   for (final t in tempDirs.map(norm)) {
     if (t.isNotEmpty && path.startsWith('$t\\')) return false;
   }
-  return !path.split(r'\').any((p) => p.startsWith('verify'));
+  return !path
+      .split(r'\')
+      .any((p) => p.startsWith('verify') || p.startsWith('preview'));
+}
+
+/// The Run command for [exe]: `"C:\...\tokmori.exe" --autostart`.
+String startupCommand(String exe) => '"$exe" $autostartArg';
+
+enum AutostartAction {
+  none,
+
+  /// Write the command; Windows' own on/off switch is left as it is.
+  write,
+
+  /// Write the command and switch it on in Windows too (the user turned
+  /// the app's setting on).
+  writeApproved,
+  remove,
+}
+
+/// What to do with the Windows startup entry. At launch ([userChanged]
+/// false) the entry is only created (fresh install) or its path updated
+/// (moved install): a startup entry the user turned off in Task Manager
+/// ([approved] false) stays off. Only turning the setting on in the app
+/// switches it on again.
+AutostartAction autostartAction({
+  required bool enabled,
+  required bool userChanged,
+  required String? current,
+  required bool? approved,
+  required String wanted,
+}) {
+  if (!enabled) {
+    return current == null ? AutostartAction.none : AutostartAction.remove;
+  }
+  if (userChanged) return AutostartAction.writeApproved;
+  return current == wanted ? AutostartAction.none : AutostartAction.write;
 }
 
 bool _listEq<T>(List<T> a, List<T> b) {

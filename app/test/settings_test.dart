@@ -113,6 +113,65 @@ void main() {
         ok(r'C:\1. Proj\tokmori\dist\verify-0.1.0\app\tokmori.exe'),
         isFalse,
       );
+      expect(ok(r'C:\1. Proj\tokmori\dist\preview\tokmori.exe'), isFalse);
+    });
+  });
+
+  group('autostartAction', () {
+    const exe = r'C:\Apps\Tokenmori\tokmori.exe';
+    final want = startupCommand(exe);
+    test('the command quotes the path and marks the launch', () {
+      expect(want, '"C:\\Apps\\Tokenmori\\tokmori.exe" --autostart');
+    });
+    AutostartAction act({
+      required bool on,
+      bool changed = false,
+      String? current,
+      bool? approved,
+    }) => autostartAction(
+      enabled: on,
+      userChanged: changed,
+      current: current,
+      approved: approved,
+      wanted: want,
+    );
+
+    test('a launch with the setting on', () {
+      // First run of a fresh install: register.
+      expect(act(on: true), AutostartAction.write);
+      // Already registered: nothing.
+      expect(act(on: true, current: want), AutostartAction.none);
+      // Turned off in Task Manager: left off and untouched.
+      expect(
+        act(on: true, current: want, approved: false),
+        AutostartAction.none,
+      );
+      // Moved install: the path is updated, Windows' switch kept as is.
+      expect(
+        act(on: true, current: r'"D:\Old\tokmori.exe" --autostart'),
+        AutostartAction.write,
+      );
+      expect(
+        act(on: true, current: r'D:\Old\tokmori.exe', approved: false),
+        AutostartAction.write,
+      );
+    });
+
+    test('the user turns the setting on in the app', () {
+      expect(
+        act(on: true, changed: true, current: want, approved: false),
+        AutostartAction.writeApproved,
+      );
+      expect(act(on: true, changed: true), AutostartAction.writeApproved);
+    });
+
+    test('the setting off', () {
+      expect(act(on: false, current: want), AutostartAction.remove);
+      expect(
+        act(on: false, changed: true, current: want),
+        AutostartAction.remove,
+      );
+      expect(act(on: false), AutostartAction.none);
     });
   });
 
