@@ -1,8 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+import '../settings.dart';
 import '../shared/provider_meta.dart';
 import '../shared/usage_ring.dart';
 
@@ -43,9 +45,11 @@ class AlertService {
   final NotificationSink send;
   final DateTime Function() _clock;
   AlertState _state;
+  Future<void> _saving = Future.value();
+  bool _unsaved = false;
 
   static AlertState _load(SharedPreferences prefs) {
-    final raw = prefs.getString(alertsKey);
+    final raw = readStringPref(prefs, alertsKey);
     if (raw == null) return AlertState();
     try {
       final json = jsonDecode(raw);
@@ -68,12 +72,30 @@ class AlertService {
     final now = _clock().toUtc();
     final events = evaluator.evaluate(snaps, now);
     _state = evaluator.state;
-    prefs.setString(alertsKey, jsonEncode(_state.toJson()));
+    _unsaved = true;
+    _saving = _saving.then((_) => _persist());
     if (notify) {
       for (final e in events) {
         send(alertTitle(e), alertBody(e, now));
       }
     }
     return events;
+  }
+
+  /// Waits until the latest state is on disk (retrying a failed write once).
+  Future<void> flush() {
+    if (!_unsaved) return _saving;
+    return _saving = _saving.then((_) => _persist());
+  }
+
+  Future<void> _persist() async {
+    if (!_unsaved) return;
+    _unsaved = false;
+    final ok = await prefs.setString(alertsKey, jsonEncode(_state.toJson()));
+    if (!ok) {
+      // Kept for the next evaluation or flush.
+      _unsaved = true;
+      stderr.writeln('alerts: state could not be saved');
+    }
   }
 }

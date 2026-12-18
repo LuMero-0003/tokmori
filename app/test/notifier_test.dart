@@ -49,19 +49,47 @@ void main() {
       notify: false,
     );
     expect(sent, isEmpty);
+    await service.flush();
     expect(prefs.getString(alertsKey), isNotNull);
 
-    // A new service reads the persisted state: 80 already fired.
+    // A new service (the app after a restart) reads the persisted state:
+    // the same 85% must not alert again, because 80 already fired. Without
+    // the restored state this would send the 80% alert.
     final again = AlertService(
       prefs: prefs,
       send: (title, body) async => sent.add(title),
       clock: () => fixedNow,
     );
     again.onSnapshots(
+      {ProviderId.codex: codexSnap(fiveHour: 85)},
+      thresholds: const [80, 95],
+      notify: true,
+    );
+    expect(sent, isEmpty);
+    again.onSnapshots(
       {ProviderId.codex: codexSnap(fiveHour: 96)},
       thresholds: const [80, 95],
       notify: true,
     );
     expect(sent, ['Codex 5시간 한도 95% 도달']);
+  });
+
+  test('a damaged alerts value of the wrong type is reset', () async {
+    SharedPreferences.setMockInitialValues({alertsKey: 42});
+    final prefs = await SharedPreferences.getInstance();
+    final sent = <String>[];
+    final service = AlertService(
+      prefs: prefs,
+      send: (title, body) async => sent.add(title),
+      clock: () => fixedNow,
+    );
+    service.onSnapshots(
+      {ProviderId.codex: codexSnap(fiveHour: 85)},
+      thresholds: const [80, 95],
+      notify: true,
+    );
+    expect(sent, ['Codex 5시간 한도 80% 도달']);
+    await service.flush();
+    expect(prefs.get(alertsKey), isA<String>());
   });
 }

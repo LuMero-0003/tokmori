@@ -73,4 +73,22 @@ void main() {
     await writeSettings(prefs, s);
     expect(readSettings(prefs), s);
   });
+
+  test(
+    'a settings value of the wrong type gives defaults and is removed',
+    () async {
+      for (final bad in <Object>[
+        42,
+        true,
+        1.5,
+        <String>['x'],
+      ]) {
+        SharedPreferences.setMockInitialValues({settingsKey: bad});
+        final prefs = await SharedPreferences.getInstance();
+        expect(readSettings(prefs), const Settings(), reason: '$bad');
+        await Future<void>.delayed(Duration.zero);
+        expect(prefs.get(settingsKey), isNull, reason: '$bad');
+      }
+    },
+  );
 }

@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -224,9 +226,18 @@ bool _boundsEq(Map<String, List<double>> a, Map<String, List<double>> b) {
   return true;
 }
 
+/// Reads [key] as a string. A value of another type (an old or damaged
+/// file) is removed so the key recovers on the next write; null then.
+String? readStringPref(SharedPreferences prefs, String key) {
+  final raw = prefs.get(key);
+  if (raw == null || raw is String) return raw as String?;
+  unawaited(prefs.remove(key));
+  return null;
+}
+
 /// Saved settings, or defaults when missing or unreadable.
 Settings readSettings(SharedPreferences prefs) {
-  final raw = prefs.getString(settingsKey);
+  final raw = readStringPref(prefs, settingsKey);
   if (raw == null) return const Settings();
   try {
     final json = jsonDecode(raw);
@@ -238,7 +249,8 @@ Settings readSettings(SharedPreferences prefs) {
   }
 }
 
-Future<void> writeSettings(SharedPreferences prefs, Settings s) =>
+/// False when the platform reported that the file could not be written.
+Future<bool> writeSettings(SharedPreferences prefs, Settings s) =>
     prefs.setString(settingsKey, jsonEncode(s.toJson()));
 
 /// Overridden in `main` with the loaded instance.
@@ -247,18 +259,39 @@ final sharedPrefsProvider = Provider<SharedPreferences>(
 );
 
 class SettingsNotifier extends Notifier<Settings> {
+  Future<void> _saving = Future.value();
+  bool _unsaved = false;
+
   @override
   Settings build() => readSettings(ref.watch(sharedPrefsProvider));
 
-  /// Replaces the settings and persists them.
-  Future<void> set(Settings next) async {
-    if (next == state) return;
+  /// Replaces the settings and persists them. Writes run one after another;
+  /// a failed write is retried by the next write or by [flush].
+  Future<void> set(Settings next) {
+    if (next == state) return _saving;
     state = next;
-    await writeSettings(ref.read(sharedPrefsProvider), next);
+    _unsaved = true;
+    return _saving = _saving.then((_) => _persist());
   }
 
   Future<void> update(Settings Function(Settings s) change) =>
       set(change(state));
+
+  /// Waits for pending writes and retries one that failed.
+  Future<void> flush() {
+    if (!_unsaved) return _saving;
+    return _saving = _saving.then((_) => _persist());
+  }
+
+  Future<void> _persist() async {
+    if (!_unsaved) return;
+    _unsaved = false;
+    final ok = await writeSettings(ref.read(sharedPrefsProvider), state);
+    if (!ok) {
+      _unsaved = true;
+      stderr.writeln('settings: could not be saved');
+    }
+  }
 }
 
 final settingsProvider = NotifierProvider<SettingsNotifier, Settings>(
