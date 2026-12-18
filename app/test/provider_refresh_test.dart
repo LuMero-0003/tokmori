@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart' show kSecondaryButton;
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -207,15 +208,27 @@ void main() {
             as BoxDecoration;
     expect(deco.color, TokPalette.light.card);
     expect(deco.borderRadius, BorderRadius.circular(12));
+    // The app's text style (no fallback underline), no row lit on open.
+    final label = t.renderObject<RenderParagraph>(find.text('Codex 새로고침'));
+    expect(label.text.style?.decoration, isNot(TextDecoration.underline));
+    final rows = find.descendant(
+      of: menu,
+      matching: find.byType(AnimatedContainer),
+    );
+    final row = t.widget<AnimatedContainer>(rows.first);
+    expect((row.decoration! as BoxDecoration).color!.a, 0);
     // Escape closes it without a refresh.
     await t.sendKeyEvent(LogicalKeyboardKey.escape);
     await t.pumpAndSettle();
     expect(menu, findsNothing);
     expect(codex.calls, 0);
 
+    // From the keyboard: Tab to the row, Enter.
     await t.tapAt(at, buttons: kSecondaryButton);
     await t.pumpAndSettle();
-    await t.tap(find.text('Codex 새로고침'));
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pumpAndSettle();
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
     await t.pump(const Duration(seconds: 1));
     expect(codex.calls, 1);
     expect(claude.calls, 0);

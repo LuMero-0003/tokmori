@@ -128,28 +128,36 @@ class TokMenu<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final palette = TokPalette.of(context);
-    return Semantics(
-      container: true,
-      explicitChildNodes: true,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 190),
-        child: DecoratedBox(
-          decoration: menuDecoration(palette, dark: dark),
-          child: Padding(
-            padding: const EdgeInsets.all(6),
-            child: IntrinsicWidth(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var i = 0; i < items.length; i++)
-                    _TokMenuTile(
-                      item: items[i],
-                      autofocus: i == 0,
-                      dark: dark,
-                      onTap: () => onSelected(items[i].value),
-                    ),
-                ],
+    // Material: the text styles of the app (a route has no Material of its
+    // own). The menu takes the keyboard focus without lighting an item;
+    // Tab or the arrows move into the items, Escape closes it.
+    return Material(
+      type: MaterialType.transparency,
+      child: Semantics(
+        container: true,
+        explicitChildNodes: true,
+        child: FocusScope(
+          autofocus: true,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 190),
+            child: DecoratedBox(
+              decoration: menuDecoration(palette, dark: dark),
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: IntrinsicWidth(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final item in items)
+                        _TokMenuTile(
+                          item: item,
+                          dark: dark,
+                          onTap: () => onSelected(item.value),
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -162,13 +170,11 @@ class TokMenu<T> extends StatelessWidget {
 class _TokMenuTile<T> extends StatefulWidget {
   const _TokMenuTile({
     required this.item,
-    required this.autofocus,
     required this.dark,
     required this.onTap,
   });
 
   final TokMenuItem<T> item;
-  final bool autofocus;
   final bool dark;
   final VoidCallback onTap;
 
@@ -189,7 +195,6 @@ class _TokMenuTileState<T> extends State<_TokMenuTile<T>> {
       label: widget.item.label,
       excludeSemantics: true,
       child: FocusableActionDetector(
-        autofocus: widget.autofocus,
         mouseCursor: SystemMouseCursors.click,
         onShowHoverHighlight: (v) => setState(() => _hover = v),
         onShowFocusHighlight: (v) => setState(() => _focus = v),
