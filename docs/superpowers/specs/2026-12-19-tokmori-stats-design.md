@@ -126,3 +126,41 @@
 - 자정·시간대(로컬 시간 기준 집계, 서머타임 없음이 아닌 지역).
 - 수 GB 기록의 첫 훑기 중 UI 응답성과 메모리.
 - 알 수 없는 모델 이름, 음수·비정상 토큰 값.
+
+## 9. 실측 결과 (2026-12-19, 이 PC)
+
+읽기 전용으로 항목 이름과 숫자 합계만 확인했다(내용·ID·경로는 출력하지 않음). 측정 스크립트는 저장소 밖(세션 임시 폴더)에 두었다.
+
+### Claude Code (`~/.claude/projects`, 파일 99개, 약 1.0GB)
+- 기록은 `projects/<프로젝트>/<세션>.jsonl`(24개)과 `projects/<프로젝트>/<세션>/subagents/*.jsonl`(75개). **하위 폴더까지 재귀로 읽어야 한다**(서브에이전트 호출 8,987줄이 여기 있다, `isSidechain: true`).
+- 사용량은 `type: "assistant"` 줄의 `message.usage`: `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, 그리고 `cache_creation.ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens`(쓰기 단가가 다르다). `usage.speed`(이 PC는 모두 `standard`), `inference_geo`(모두 `global`).
+- **중복:** 사용량 줄 23,695개 중 고유 `(message.id, requestId)`는 9,359개. 같은 파일 안 반복 11,242줄(응답 블록마다 한 줄), 다른 파일 반복 3,094줄(이어하기·포크 세션이 이전 기록을 복사). 반복 줄의 usage는 모두 같다 → **`(message.id, requestId)`로 전체에서 한 번만 센다.** 중복 제거 전후 출력 토큰 30.8M → 10.4M.
+- **CLI 값과 대조:** 일부 세션 끝에 `type: "cost-state"` 줄이 있고 `modelUsage`(모델별 토큰)와 `costUSD`가 들어 있다. 서브에이전트 없는 세션 하나는 중복 제거 합계가 이 값과 정확히 같았고, 아래 단가로 계산한 금액 $0.564755도 CLI의 `costUSD` 0.5647546과 같았다. 다른 세션은 CLI 값이 더 크다(제목 생성 같은 보조 호출, 웹 검색, 재시작 시 0부터 다시 세는 카운터 등 기록에 없는 호출 포함). 따라서 **로그 합계는 하한값**이다.
+- 모델: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-2`.
+
+### Codex (`~/.codex/sessions`, 파일 56개, 약 2.6GB; `archived_sessions` 없음)
+- `event_msg` 중 `payload.type: "token_count"`의 `info.last_token_usage`/`total_token_usage`(`input_tokens`, `cached_input_tokens`, `cache_write_input_tokens`, `output_tokens`, `reasoning_output_tokens`, `total_tokens`).
+- **증분 규칙:** 같은 `total_token_usage`가 연달아 다시 기록되는 이벤트가 109개 있다(이것까지 더하면 이중 계산). **총합이 바뀐 이벤트의 `last_token_usage`만 더하면** 세션 50개 중 49개에서 마지막 `total_token_usage`와 정확히 같다. 나머지 하나는 부모 스레드의 합계를 이어받아 시작하는 하위 스레드(`parent_thread_id`)로, 증분만 더하는 쪽이 맞다(부모 몫을 다시 세지 않음). `info: null`인 이벤트는 건너뛴다.
+- `cached_input_tokens`는 `input_tokens`에 **포함**된다(모든 이벤트에서 cached ≤ input). `total = input + output`이고 `reasoning_output_tokens`는 `output_tokens`에 포함된다. `cache_write_input_tokens`는 이 PC에서 모두 0.
+- 모델·작업 폴더: 각 턴 앞의 `turn_context` 줄의 `payload.model`, `payload.cwd`(세션 시작은 `session_meta.payload.cwd`). 시각은 줄 맨 앞 `timestamp`.
+- 새 형식 `token_usage_record` 줄도 있으나 오래된 파일에서는 합계가 `total_token_usage`와 맞지 않아 쓰지 않는다.
+- 모델: `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6-sol`, `gpt-5.6-sol`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.3-astra`, `codex-auto-review`.
+- 응답 본문 줄이 매우 크다(수 MB). 줄 앞부분만 보고 필요한 종류(`token_count`, `turn_context`, `session_meta`)인지 판단하고, 아니면 해석하지 않고 건너뛴다.
+
+### Antigravity
+- `~/.gemini/antigravity*`의 JSON 기록에는 토큰 항목이 없다. 대화별 SQLite(`conversations/*.db`)의 `gen_metadata`는 문서화되지 않은 이진 데이터이고, 앱은 SQLite 읽기 수단도 없다(새 패키지 금지). `agy` 명령은 PATH에 없다. **토큰·비용에서 제외하고 한도 추이에만 보여준다.**
+
+### 단가 (100만 토큰당 USD, 기준일 2026-12-19)
+- Anthropic: https://platform.claude.com/docs/en/about-claude/pricing (Model pricing 표, 5m/1h 캐시 쓰기, 캐시 읽기)
+  - Opus 5.5: 입력 4, 5m 쓰기 5, 1h 쓰기 8, 읽기 0.20, 출력 20 · 빠른 모드 입력 8 / 출력 40(캐시 배율 동일 적용)
+  - Sonnet 5.5: 2 / 2.50 / 4 / 0.10 / 10
+  - Haiku 5.5: 요청 프롬프트(입력+캐시 읽기+캐시 쓰기)가 100,000 이하면 0.10 / 0.125 / 0.20 / 0.01 / 0.50, 넘으면 0.50 / 0.625 / 1 / 0.05 / 2.50
+  - Fable 5.2: 8 / 10 / 16 / 0.20 / 40 · 빠른 모드 입력 16 / 출력 80
+- OpenAI: https://developers.openai.com/api/docs/pricing (`.md` 판의 "Standard pricing data" 표). 요청 입력(캐시 포함)이 272,000을 넘으면 그 요청 전체에 Long 단가.
+  - gpt-6.3-astra, gpt-6.2-astra: Short 입력 8, 캐시 입력 0.40, 30m 쓰기 10, 출력 40 / Long 16, 0.80, 20, 60
+  - gpt-6-astra: 10, 1.00, 12.50, 50 / 20, 2.00, 25, 75
+  - gpt-6.2-sol, gpt-6.1-sol: 2, 0.10, 2.50, 10 / 4, 0.20, 5, 15
+  - gpt-6-sol: 2, 0.20, 2.50, 10 / 4, 0.40, 5, 15
+  - gpt-5.6-sol: 5, 0.50, 6.25, 30 / 10, 1.00, 12.50, 45
+- **단가 없음:** `codex-auto-review`(가격표에 없음).
+- 반영하지 않은 것: 웹 검색 요청 요금($10/1,000회), `inference_geo: "us"` 1.1배(이 PC는 모두 global), Codex의 빠른 처리 등급(기록에 등급이 없음, 표준 단가로 계산), OpenAI 캐시 쓰기 30m/12h 구분(기록에 구분이 없어 30m 단가로 계산; 이 PC는 0).
