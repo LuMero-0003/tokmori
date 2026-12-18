@@ -117,17 +117,22 @@ void deleteWorkDir(String dir, {required String tempRoot}) {
 /// the backup name and the staged folder to the install name, then starts
 /// the new exe. If either rename fails the old folder is put back, a
 /// failure marker is written and the old exe is started again.
+///
+/// External tools are called by their full System32 path: a `find` or
+/// `ping` from Git, Cygwin or MSYS earlier on PATH would otherwise make the
+/// wait loop think the app had already exited.
 const updateScript = r'''@echo off
 setlocal EnableExtensions DisableDelayedExpansion
 rem Tokenmori self-update. Inputs: TM_PID TM_INSTALL TM_NEW TM_OLD TM_EXE
 rem TM_FAILED TM_VERSION TM_WORK TM_TRIES (see updater.dart).
+set "SYS=%SystemRoot%\System32"
 set /a WAITED=0
 :wait
-tasklist /FI "PID eq %TM_PID%" /NH 2>NUL | find " %TM_PID% " >NUL
+"%SYS%\tasklist.exe" /FI "PID eq %TM_PID%" /NH 2>NUL | "%SYS%\find.exe" " %TM_PID% " >NUL
 if errorlevel 1 goto gone
 set /a WAITED+=1
 if %WAITED% GEQ 120 goto abandon
-ping -n 2 127.0.0.1 >NUL
+"%SYS%\PING.EXE" -n 2 127.0.0.1 >NUL
 goto wait
 :gone
 if not exist "%TM_NEW%\%TM_EXE%" goto untouched
@@ -139,7 +144,7 @@ move "%TM_INSTALL%" "%TM_OLD%" >NUL 2>&1
 if not errorlevel 1 goto install
 set /a N+=1
 if %N% GEQ %TM_TRIES% goto untouched
-ping -n 2 127.0.0.1 >NUL
+"%SYS%\PING.EXE" -n 2 127.0.0.1 >NUL
 goto backup
 :install
 move "%TM_NEW%" "%TM_INSTALL%" >NUL 2>&1
@@ -152,7 +157,7 @@ move "%TM_OLD%" "%TM_INSTALL%" >NUL 2>&1
 if not errorlevel 1 goto untouched
 set /a N+=1
 if %N% GEQ 30 goto failed
-ping -n 2 127.0.0.1 >NUL
+"%SYS%\PING.EXE" -n 2 127.0.0.1 >NUL
 goto restore_try
 :untouched
 if exist "%TM_NEW%" rmdir /s /q "%TM_NEW%"

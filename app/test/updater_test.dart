@@ -405,10 +405,25 @@ void main() {
         pid: app.pid,
         renameTries: 2,
         launch: (script, env, cwd) async {
+          // Decoys first on PATH, like Git's or MSYS's `find` and `ping`
+          // for a user (or a test run from Git Bash): the script must
+          // still use the Windows tools.
+          final decoys = Directory(p.join(fake.root.path, 'decoys'))
+            ..createSync();
+          for (final tool in ['find', 'tasklist', 'ping']) {
+            File(
+              p.join(decoys.path, '$tool.bat'),
+            ).writeAsStringSync('@exit /b 1\r\n');
+          }
+          final path = Platform.environment['PATH'] ?? '';
           final proc = await Process.start(
             'cmd.exe',
             ['/d', '/c', script],
-            environment: {...env, 'TM_STARTLOG': fake.startLog},
+            environment: {
+              ...env,
+              'TM_STARTLOG': fake.startLog,
+              'PATH': '${decoys.path};$path',
+            },
             workingDirectory: cwd,
           );
           proc.stdout.listen(scriptOutput.addAll);
