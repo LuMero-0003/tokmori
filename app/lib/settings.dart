@@ -50,6 +50,10 @@ class Settings {
   /// Closing the dashboard switches to the widget; off, it quits the app.
   final bool closeToWidget;
 
+  /// Usage statistics: limit usage is recorded and local logs are read
+  /// (only while the statistics page is open).
+  final bool statsEnabled;
+
   const Settings({
     this.pollMinutes = 5,
     this.thresholds = const [80, 95],
@@ -71,6 +75,7 @@ class Settings {
     this.updatePolicy = UpdatePolicy.auto,
     this.skippedVersion,
     this.closeToWidget = true,
+    this.statsEnabled = true,
   });
 
   Settings copyWith({
@@ -90,6 +95,7 @@ class Settings {
     UpdatePolicy? updatePolicy,
     Object? skippedVersion = _unset,
     bool? closeToWidget,
+    bool? statsEnabled,
   }) => Settings(
     pollMinutes: pollMinutes ?? this.pollMinutes,
     thresholds: thresholds ?? this.thresholds,
@@ -109,6 +115,7 @@ class Settings {
         ? this.skippedVersion
         : skippedVersion as String?,
     closeToWidget: closeToWidget ?? this.closeToWidget,
+    statsEnabled: statsEnabled ?? this.statsEnabled,
   );
 
   /// Providers to show, in the fixed display order.
@@ -134,6 +141,7 @@ class Settings {
     'updatePolicy': updatePolicy.name,
     if (skippedVersion != null) 'skippedVersion': skippedVersion,
     'closeToWidget': closeToWidget,
+    'statsEnabled': statsEnabled,
   };
 
   factory Settings.fromJson(Map<String, dynamic> json) {
@@ -198,6 +206,7 @@ class Settings {
       ),
       skippedVersion: skipped is String ? skipped : null,
       closeToWidget: flag(json['closeToWidget'], d.closeToWidget),
+      statsEnabled: flag(json['statsEnabled'], d.statsEnabled),
     );
   }
 
@@ -220,7 +229,8 @@ class Settings {
       _boundsEq(other.bounds, bounds) &&
       other.updatePolicy == updatePolicy &&
       other.skippedVersion == skippedVersion &&
-      other.closeToWidget == closeToWidget;
+      other.closeToWidget == closeToWidget &&
+      other.statsEnabled == statsEnabled;
 
   @override
   int get hashCode => Object.hash(
@@ -242,6 +252,7 @@ class Settings {
     updatePolicy,
     skippedVersion,
     closeToWidget,
+    statsEnabled,
   );
 }
 

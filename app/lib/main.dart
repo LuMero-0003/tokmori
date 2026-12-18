@@ -15,6 +15,7 @@ import 'desktop/dashboard_page.dart';
 import 'desktop/native_shell.dart';
 import 'desktop/notifier.dart';
 import 'desktop/settings_page.dart';
+import 'desktop/stats_page.dart';
 import 'desktop/tray_controller.dart';
 import 'desktop/update_controller.dart';
 import 'desktop/updater.dart';
@@ -30,6 +31,7 @@ import 'shared/motion.dart';
 import 'shared/summary.dart';
 import 'shared/theme.dart';
 import 'shared/usage_lines.dart';
+import 'stats_state.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -84,6 +86,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
   int _sayIds = 0;
   Timer? _idleTimer;
   bool _settingsOpen = false;
+  Route<void>? _statsRoute;
+  bool _statsOpen = false;
   final _shell = NativeShell();
   WindowController? _window;
   Timer? _windowRetry;
@@ -318,13 +322,16 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     // Leave the settings page without its pop animation (hidden anyway),
     // and close a menu or other popup the old mode left open (a
     // card's menu), so it never sits over the other mode.
-    final route = _settingsRoute;
-    if (route != null && route.isActive) {
-      _navigatorKey.currentState?.removeRoute(route);
+    for (final route in [_settingsRoute, _statsRoute]) {
+      if (route != null && route.isActive) {
+        _navigatorKey.currentState?.removeRoute(route);
+      }
     }
     _settingsRoute = null;
+    _statsRoute = null;
     _navigatorKey.currentState?.popUntil((r) => r.isFirst);
     _settingsOpen = false;
+    _statsOpen = false;
     await w.place(m);
     if (!mounted) return;
     setState(() => _renderMode = m);
@@ -385,6 +392,13 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     if (_settingsOpen) {
       return (height: kToolbarHeight, left: 56, right: captionButtonsWidth);
     }
+    if (_statsOpen) {
+      return (
+        height: kToolbarHeight,
+        left: 56,
+        right: captionButtonsWidth + statsActionsWidth,
+      );
+    }
     final view = WidgetsBinding.instance.platformDispatcher.implicitView;
     final size = view == null
         ? dashboardSize
@@ -393,8 +407,12 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     return (
       height: compact ? 52 : 64,
       left: 0,
-      // Refresh and settings buttons (48 each) left of the window buttons.
-      right: captionButtonsWidth + 2 * 48 + 4,
+      // Statistics, refresh and settings buttons (48 each) left of the
+      // window buttons.
+      right:
+          captionButtonsWidth +
+          (ref.read(settingsProvider).statsEnabled ? 3 : 2) * 48 +
+          4,
     );
   }
 
@@ -528,6 +546,53 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         _settingsRoute = null;
         setState(() => _settingsOpen = false);
       }),
+    );
+  }
+
+  /// The statistics page, in the same window; back (or Esc) returns.
+  void _openStats() {
+    final nav = _navigatorKey.currentState;
+    if (nav == null || (_statsRoute?.isActive ?? false)) return;
+    final route = settingsRoute(
+      reduced: Motion.reduced(nav.context),
+      // Built again whenever the app rebuilds (the navigator passes that
+      // on), so Mori follows the same state as on the dashboard.
+      builder: (_) => StatsPage(
+        bottom: ref.read(settingsProvider).showMori ? _mori : null,
+        captionRightInset: _captionShown ? captionButtonsWidth : 0,
+      ),
+    );
+    _statsRoute = route;
+    setState(() => _statsOpen = true);
+    unawaited(
+      nav.push(route).whenComplete(() {
+        if (!mounted || !identical(_statsRoute, route)) return;
+        _statsRoute = null;
+        setState(() => _statsOpen = false);
+      }),
+    );
+  }
+
+  /// Mori on the statistics page.
+  Widget _mori(double height) {
+    final s = ref.read(settingsProvider);
+    final snaps = ref.read(snapshotsProvider).value ?? const {};
+    final shown = {
+      for (final id in s.visibleProviders)
+        if (snaps[id] != null) id: snaps[id]!,
+    };
+    return Mori(
+      stage: moriStageFor(shown.values),
+      summary: moriSummary(
+        shown,
+        ref.read(nowProvider).toUtc(),
+        showRemaining: s.showRemaining,
+      ),
+      height: math.min(72, height),
+      lookUpKey: latestFetch(shown.values),
+      reaction: _reaction,
+      say: _say,
+      pokeLine: _chatter.pokeLine,
     );
   }
 
@@ -693,9 +758,13 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     });
 
     if (widget.desktop) {
-      ref.listen(snapshotsProvider, (_, _) {
+      ref.listen(snapshotsProvider, (_, next) {
         _updateTray();
         _evaluateAlerts();
+        final snaps = next.value;
+        if (snaps != null && ref.read(settingsProvider).statsEnabled) {
+          unawaited(ref.read(usageRecorderProvider).record(snaps.values));
+        }
       });
       ref.listen(settingsProvider, (prev, next) {
         if (prev?.widgetPin != next.widgetPin) {
@@ -810,6 +879,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
             banner: const UpdateBanner(),
             bannerShown: bannerShown(ref.watch(updateProvider)),
             onOpenSettings: _openSettings,
+            onOpenStats: settings.statsEnabled ? _openStats : null,
           );
 
     return TickerMode(

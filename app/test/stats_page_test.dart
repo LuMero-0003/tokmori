@@ -1,0 +1,348 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tokmori/app_state.dart';
+import 'package:tokmori/desktop/settings_page.dart';
+import 'package:tokmori/desktop/stats_page.dart';
+import 'package:tokmori/main.dart';
+import 'package:tokmori/settings.dart';
+import 'package:tokmori/shared/theme.dart';
+import 'package:tokmori/stats_state.dart';
+import 'package:tokmori_core/tokmori_core.dart';
+
+import 'support/fixtures.dart';
+
+/// A home folder with synthetic Claude and Codex logs (no real content).
+void writeLogs(String home) {
+  final claude = Directory(p.join(home, '.claude', 'projects', 'p1'))
+    ..createSync(recursive: true);
+  String line(String id, int input, int output, String cwd, String model) =>
+      jsonEncode({
+        'type': 'assistant',
+        'timestamp': fixedNow
+            .subtract(const Duration(hours: 3))
+            .toIso8601String(),
+        'cwd': cwd,
+        'requestId': 'r$id',
+        'message': {
+          'id': 'm$id',
+          'model': model,
+          'usage': {'input_tokens': input, 'output_tokens': output},
+        },
+      });
+  File(p.join(claude.path, 's.jsonl')).writeAsStringSync(
+    '${[line('1', 1000000, 0, r'C:\work\alpha', 'claude-opus-5-5'), line('1', 1000000, 0, r'C:\work\alpha', 'claude-opus-5-5'), line('2', 0, 100000, r'C:\work\beta', 'claude-sonnet-5-5')].join('\n')}\n',
+  );
+  final codex = Directory(p.join(home, '.codex', 'sessions', '2026'))
+    ..createSync(recursive: true);
+  File(p.join(codex.path, 'r.jsonl')).writeAsStringSync(
+    '${[
+      jsonEncode({
+        'type': 'turn_context',
+        'payload': {'model': 'codex-auto-review', 'cwd': r'C:\work\gamma'},
+      }),
+      jsonEncode({
+        'timestamp': fixedNow.subtract(const Duration(hours: 2)).toIso8601String(),
+        'type': 'event_msg',
+        'payload': {
+          'type': 'token_count',
+          'info': {
+            'total_token_usage': {'input_tokens': 5000},
+            'last_token_usage': {'input_tokens': 5000},
+          },
+        },
+      }),
+    ].join('\n')}\n',
+  );
+}
+
+void writeHistory(String dir) {
+  final h = UsageHistory(dir);
+  for (var i = 0; i < 6; i++) {
+    h.record(
+      ProviderSnapshot(
+        provider: ProviderId.claude,
+        windows: [
+          UsageWindow(
+            id: '5h',
+            label: '5시간',
+            usedPercent: 40.0 + i * 10,
+            resetAt: fixedNow.add(const Duration(hours: 4)),
+          ),
+        ],
+        fetchedAt: fixedNow,
+        status: SnapshotStatus.ok,
+      ),
+      fixedNow.subtract(Duration(minutes: 50 - i * 10)),
+    );
+  }
+}
+
+void main() {
+  late Directory tmp;
+  late String home;
+  late String dir;
+
+  setUp(() {
+    tmp = Directory.systemTemp.createTempSync('tokmori_statspage_');
+    home = p.join(tmp.path, 'home');
+    dir = p.join(tmp.path, 'stats');
+  });
+  tearDown(() => tmp.deleteSync(recursive: true));
+
+  Future<ProviderContainer> pump(
+    WidgetTester t, {
+    Size size = const Size(900, 700),
+    Brightness brightness = Brightness.light,
+    double textScale = 1,
+    Settings settings = const Settings(),
+    Widget page = const StatsPage(),
+  }) async {
+    t.view.physicalSize = size;
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    await writeSettings(prefs, settings);
+    final container = ProviderContainer(
+      overrides: [
+        sharedPrefsProvider.overrideWithValue(prefs),
+        homeDirProvider.overrideWithValue(home),
+        statsDirProvider.overrideWithValue(dir),
+        clockProvider.overrideWithValue(() => fixedNow),
+      ],
+    );
+    addTearDown(container.dispose);
+    await t.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: tokTheme(brightness),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(textScale)),
+            child: child!,
+          ),
+          home: page,
+        ),
+      ),
+    );
+    return container;
+  }
+
+  /// Lets the background scan finish (real isolates run outside fake time).
+  Future<void> settle(WidgetTester t, ProviderContainer c) async {
+    await t.runAsync(() async {
+      for (var i = 0; i < 500; i++) {
+        final s = c.read(statsProvider);
+        if (s.loaded && !s.scanning) return;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      fail('scan did not finish');
+    });
+    await t.pumpAndSettle();
+  }
+
+  testWidgets('shows the three sections from local logs', (t) async {
+    writeLogs(home);
+    writeHistory(dir);
+    final c = await pump(t);
+    await settle(t, c);
+    expect(t.takeException(), isNull);
+    expect(find.text('한도 여유 추이'), findsOneWidget);
+    expect(find.text('프로젝트·모델별 사용량'), findsOneWidget);
+    expect(find.text('사용 시간대 패턴'), findsOneWidget);
+    // The repeated Claude line counts once: 1M input at $4 + 0.1M output
+    // at $10 = $5.00.
+    expect(find.text(r'이 기간 환산 $5.00'), findsOneWidget);
+    expect(find.text('alpha'), findsOneWidget);
+    expect(find.text('1.0M 토큰'), findsOneWidget);
+    expect(find.text('단가 없음'), findsOneWidget);
+    expect(find.text('단가 없는 모델은 환산 금액에서 빠졌어요.'), findsOneWidget);
+    expect(find.textContaining('최고 90%'), findsOneWidget);
+    expect(find.textContaining('지금 속도면 리셋 전에 한도에 닿아요'), findsOneWidget);
+    expect(find.byType(CustomPaint), findsWidgets);
+    // The store is in the injected folder, not the user's.
+    expect(File(p.join(dir, tokenStoreFile)).existsSync(), isTrue);
+  });
+
+  testWidgets('empty: no history, no logs', (t) async {
+    final c = await pump(t);
+    await settle(t, c);
+    expect(find.textContaining('기록을 모으는 중이에요'), findsOneWidget);
+    expect(find.text('이 기간에 쓴 기록이 없어요'), findsOneWidget);
+    expect(find.text('최근 4주에 쓴 기록이 없어요'), findsOneWidget);
+  });
+
+  testWidgets('model view and provider filter', (t) async {
+    writeLogs(home);
+    final c = await pump(t);
+    await settle(t, c);
+    await t.tap(find.text('모델'));
+    await t.pumpAndSettle();
+    expect(find.text('claude-opus-5-5'), findsOneWidget);
+    expect(find.text('codex-auto-review'), findsOneWidget);
+    await t.tap(find.text('Claude + Codex').first);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Codex').last);
+    await t.pumpAndSettle();
+    expect(find.text('claude-opus-5-5'), findsNothing);
+    expect(find.text('codex-auto-review'), findsOneWidget);
+  });
+
+  for (final b in Brightness.values) {
+    for (final (size, scale) in [
+      (const Size(640, 420), 1.0),
+      (const Size(640, 420), 1.5),
+      (const Size(1600, 1000), 1.0),
+    ]) {
+      testWidgets('renders ${b.name} at $size x$scale', (t) async {
+        writeLogs(home);
+        writeHistory(dir);
+        final c = await pump(t, size: size, brightness: b, textScale: scale);
+        await settle(t, c);
+        expect(t.takeException(), isNull);
+        await t.drag(find.byType(ListView), const Offset(0, -2000));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+      });
+    }
+  }
+
+  testWidgets('turned off: says so and reads nothing', (t) async {
+    writeLogs(home);
+    final c = await pump(
+      t,
+      settings: const Settings().copyWith(statsEnabled: false),
+    );
+    await t.pump();
+    expect(find.textContaining('통계가 꺼져 있어요'), findsOneWidget);
+    expect(c.read(statsProvider).scanning, isFalse);
+    expect(Directory(dir).existsSync(), isFalse);
+  });
+
+  testWidgets('settings: clearing asks first, then removes the files', (
+    t,
+  ) async {
+    writeHistory(dir);
+    File(p.join(dir, tokenStoreFile)).writeAsStringSync('{}');
+    File(p.join(dir, 'unrelated.txt')).writeAsStringSync('keep');
+    await pump(t, page: const SettingsPage());
+    // Built lazily: scroll until it exists, then fully into view.
+    await t.scrollUntilVisible(
+      find.text('통계 기록 지우기'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await t.ensureVisible(find.text('통계 기록 지우기'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('통계 기록 지우기'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('취소'));
+    await t.pumpAndSettle();
+    expect(File(p.join(dir, UsageHistory.fileName)).existsSync(), isTrue);
+    await t.tap(find.text('통계 기록 지우기'));
+    await t.pumpAndSettle();
+    await t.runAsync(() async {
+      await t.tap(find.text('지우기'));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await t.pumpAndSettle();
+    expect(File(p.join(dir, UsageHistory.fileName)).existsSync(), isFalse);
+    expect(File(p.join(dir, tokenStoreFile)).existsSync(), isFalse);
+    expect(File(p.join(dir, 'unrelated.txt')).existsSync(), isTrue);
+  });
+
+  Future<void> pumpApp(WidgetTester t, Settings settings) async {
+    t.view.physicalSize = const Size(900, 640);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    await writeSettings(prefs, settings);
+    final snaps = allSnaps();
+    final poller = UsagePoller(
+      collectors: [for (final s in snaps.values) FakeCollector(s)],
+      initial: snaps,
+    );
+    addTearDown(poller.dispose);
+    await t.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
+          pollerProvider.overrideWithValue(poller),
+          snapshotsProvider.overrideWith((ref) => Stream.value(snaps)),
+          clockProvider.overrideWithValue(() => fixedNow),
+          homeDirProvider.overrideWithValue(home),
+          statsDirProvider.overrideWithValue(dir),
+        ],
+        child: const TokmoriApp(),
+      ),
+    );
+    await t.pump();
+  }
+
+  testWidgets('the dashboard opens the page in place; back returns', (t) async {
+    await pumpApp(t, const Settings());
+    await t.tap(find.byTooltip('통계'));
+    // Mori and the scan keep animating: step time instead of settling.
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text('한도 여유 추이'), findsOneWidget);
+    expect(find.byType(StatsPage), findsOneWidget);
+    await t.pageBack();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text('한도 여유 추이'), findsNothing);
+    expect(find.text('토큰모리'), findsOneWidget);
+  });
+
+  testWidgets('no statistics button when turned off', (t) async {
+    await pumpApp(t, const Settings().copyWith(statsEnabled: false));
+    expect(find.byTooltip('통계'), findsNothing);
+  });
+
+  test('recorder writes each fresh successful poll once', () async {
+    final r = UsageRecorder(dir);
+    final s = claudeSnap();
+    await r.record([s]);
+    await r.record([s]);
+    await r.record([claudeSnap(status: SnapshotStatus.error)]);
+    final lines = UsageHistory(dir).readAll();
+    expect(lines.map((x) => x.window).toSet(), {'5h', '7d', '7d:fable'});
+    expect(lines.length, 3);
+    expect(lines.first.time, s.fetchedAt);
+  });
+
+  group('formatting', () {
+    test('tokens', () {
+      expect(formatTokens(950), '950');
+      expect(formatTokens(12400), '12.4K');
+      expect(formatTokens(41200000), '41.2M');
+      expect(formatTokens(2206073016), '2.2B');
+      expect(formatTokens(123456789), '123M');
+    });
+    test('dollars', () {
+      expect(formatUsd(0), r'$0');
+      expect(formatUsd(0.004), r'<$0.01');
+      expect(formatUsd(88.1), r'$88.10');
+      expect(formatUsd(1234567.891), r'$1,234,567.89');
+    });
+    test('eta', () {
+      expect(formatEta(const Duration(seconds: 20)), '1분 미만');
+      expect(formatEta(const Duration(minutes: 35)), '35분');
+      expect(formatEta(const Duration(minutes: 80)), '1시간 20분');
+      expect(formatEta(const Duration(hours: 2)), '2시간');
+    });
+    test('week axis labels each local day', () {
+      final a = axisFor(StatsPeriod.week, DateTime(2026, 12, 14));
+      expect(a.ticks.map((x) => x.$2), ['월', '화', '수', '목', '금', '토', '일']);
+      expect(a.end, DateTime(2026, 12, 21));
+    });
+  });
+}

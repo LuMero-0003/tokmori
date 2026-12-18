@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +9,7 @@ import '../settings.dart';
 import '../shared/motion.dart';
 import '../shared/provider_meta.dart';
 import '../shared/theme.dart';
+import '../stats_state.dart';
 
 const thresholdChoices = [50, 60, 70, 80, 90, 95, 100];
 
@@ -287,6 +290,30 @@ class SettingsPage extends ConsumerWidget {
               ),
             ),
           ]),
+          section('통계', [
+            toggle(
+              '사용량 통계',
+              s.statsEnabled,
+              (v) => change((s) => s.copyWith(statsEnabled: v)),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                '사용률을 기록하고, 통계 화면을 여는 동안 이 PC의 Claude Code·Codex 기록에서 토큰 양만 읽어요.',
+                style: TextStyle(fontSize: 13, color: palette.mutedText),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton(
+                  onPressed: () => confirmClearStats(context, ref),
+                  child: const Text('통계 기록 지우기'),
+                ),
+              ),
+            ),
+          ]),
           section('시스템', [
             toggle(
               'Windows 시작 시 자동 실행',
@@ -329,6 +356,42 @@ class SettingsPage extends ConsumerWidget {
           ]),
         ],
       ),
+    );
+  }
+}
+
+/// Asks, then removes the statistics files (the logs of the tools are
+/// never touched).
+Future<void> confirmClearStats(BuildContext context, WidgetRef ref) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('통계 기록을 지울까요?'),
+      content: const Text(
+        '모아 둔 사용률 기록과 토큰 집계를 지워요. 되돌릴 수 없어요.\n'
+        'Claude Code·Codex의 기록 파일은 그대로 두고, 토큰 집계는 다음에 통계를 열 때 다시 읽어요.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('취소'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('지우기'),
+        ),
+      ],
+    ),
+  );
+  if (ok != true || !context.mounted) return;
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  try {
+    await ref.read(statsProvider.notifier).clear();
+    messenger?.showSnackBar(const SnackBar(content: Text('통계 기록을 지웠어요')));
+  } on FileSystemException catch (e) {
+    stderr.writeln('stats: clear failed (${e.osError?.message})');
+    messenger?.showSnackBar(
+      const SnackBar(content: Text('일부 파일을 지우지 못했어요. 잠시 뒤 다시 시도해 주세요')),
     );
   }
 }

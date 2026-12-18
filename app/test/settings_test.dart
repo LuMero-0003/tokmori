@@ -22,6 +22,7 @@ void main() {
     expect(s.bounds, isEmpty);
     expect(s.updatePolicy, UpdatePolicy.auto);
     expect(s.closeToWidget, isTrue);
+    expect(s.statsEnabled, isTrue);
   });
 
   test('round-trips through JSON', () {
@@ -43,9 +44,11 @@ void main() {
       },
       updatePolicy: UpdatePolicy.notifyOnly,
       closeToWidget: false,
+      statsEnabled: false,
     );
     expect(Settings.fromJson(s.toJson()), s);
     expect(s, isNot(s.copyWith(closeToWidget: true)));
+    expect(s, isNot(s.copyWith(statsEnabled: true)));
   });
 
   test('a saved choice survives the new defaults', () {
@@ -61,6 +64,7 @@ void main() {
     expect(old.widgetLocked, isFalse);
     // Existing users keep closing the dashboard into the widget.
     expect(old.closeToWidget, isTrue);
+    expect(old.statsEnabled, isTrue);
   });
 
   test('closing: the dashboard follows the setting, the widget never quits', () {

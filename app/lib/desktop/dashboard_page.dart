@@ -60,6 +60,7 @@ class DashboardPage extends ConsumerWidget {
   const DashboardPage({
     super.key,
     this.onOpenSettings,
+    this.onOpenStats,
     this.providers = ProviderId.values,
     this.showRemaining = false,
     this.bottom,
@@ -70,6 +71,9 @@ class DashboardPage extends ConsumerWidget {
   });
 
   final VoidCallback? onOpenSettings;
+
+  /// Opens the statistics page; null hides its button.
+  final VoidCallback? onOpenStats;
 
   /// Click on a provider's card.
   final ValueChanged<ProviderId>? onCardTap;
@@ -112,6 +116,7 @@ class DashboardPage extends ConsumerWidget {
               compact: compact,
               rightInset: captionRightInset,
               onOpenSettings: onOpenSettings,
+              onOpenStats: onOpenStats,
               onRefresh: () => ref.read(refreshingProvider.notifier).run(),
             ),
             ?banner,
@@ -201,12 +206,14 @@ class _Header extends ConsumerWidget {
     required this.rightInset,
     required this.onRefresh,
     required this.onOpenSettings,
+    required this.onOpenStats,
   });
 
   final bool compact;
   final double rightInset;
   final VoidCallback onRefresh;
   final VoidCallback? onOpenSettings;
+  final VoidCallback? onOpenStats;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -242,6 +249,12 @@ class _Header extends ConsumerWidget {
               ),
             ),
             const Spacer(),
+            if (onOpenStats != null)
+              IconButton(
+                tooltip: '통계',
+                onPressed: onOpenStats,
+                icon: Icon(Icons.insights_rounded, color: palette.text),
+              ),
             IconButton(
               tooltip: busy ? '갱신 중' : '새로고침',
               onPressed: onRefresh,
