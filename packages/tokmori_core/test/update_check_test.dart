@@ -28,12 +28,15 @@ void main() {
     'assets': [
       {
         'name': 'tokenmori-1.2.0-windows-x64.zip',
-        'browser_download_url': 'https://example.com/z.zip',
+        'browser_download_url':
+            'https://github.com/o/r/releases/download/v1.2.0/'
+            'tokenmori-1.2.0-windows-x64.zip',
         'size': 1234,
       },
       {
         'name': 'SHA256SUMS.txt',
-        'browser_download_url': 'https://example.com/SHA256SUMS.txt',
+        'browser_download_url':
+            'https://github.com/o/r/releases/download/v1.2.0/SHA256SUMS.txt',
         'size': 80,
       },
       {'name': 'broken'},
@@ -55,7 +58,13 @@ void main() {
     expect(r!.version, '1.2.0');
     expect(r.notes, '고친 것들');
     expect(r.assets.length, 2);
-    expect(r.assets.first.url, Uri.parse('https://example.com/z.zip'));
+    expect(
+      r.assets.first.url,
+      Uri.parse(
+        'https://github.com/o/r/releases/download/v1.2.0/'
+        'tokenmori-1.2.0-windows-x64.zip',
+      ),
+    );
     expect(r.assets.first.size, 1234);
   });
 
@@ -73,15 +82,15 @@ void main() {
     },
   );
 
-  test('pickAsset finds the zip by suffix', () {
+  test('assetNamed matches the whole name only', () {
     final r = ReleaseInfo(
       version: '1.2.0',
       notes: '',
       assets: [
         ReleaseAsset(
-          name: 'SHA256SUMS.txt',
-          url: Uri.parse('https://x/s'),
-          size: 1,
+          name: 'evil-tokenmori-1.2.0-windows-x64.zip',
+          url: Uri.parse('https://x/e'),
+          size: 2,
         ),
         ReleaseAsset(
           name: 'tokenmori-1.2.0-windows-x64.zip',
@@ -91,18 +100,262 @@ void main() {
       ],
     );
     expect(
-      pickAsset(r, suffix: '-windows-x64.zip')!.name,
-      'tokenmori-1.2.0-windows-x64.zip',
+      assetNamed(r, 'tokenmori-1.2.0-windows-x64.zip')!.url,
+      Uri.parse('https://x/z'),
     );
-    expect(pickAsset(r, suffix: '.apk'), isNull);
+    expect(assetNamed(r, 'SHA256SUMS.txt'), isNull);
+  });
+
+  group('release validation', () {
+    test('parseReleaseVersion accepts only x.y.z with an optional v', () {
+      expect(parseReleaseVersion('v1.2.3'), '1.2.3');
+      expect(parseReleaseVersion('1.2.3'), '1.2.3');
+      expect(parseReleaseVersion('v01.02.003'), '1.2.3');
+      for (final bad in [
+        '1.2',
+        '1.2.3.4',
+        '1.2.3-beta',
+        '1.2.3+4',
+        ' 1.2.3',
+        r'1.2.3\..\x',
+        '1.2.3&calc',
+        'v1.2.3/..',
+        '',
+      ]) {
+        expect(parseReleaseVersion(bad), isNull, reason: bad);
+      }
+    });
+
+    Future<ReleaseInfo?> fetchWith(Map<String, Object?> json) =>
+        fetchLatestRelease(
+          MockClient(
+            (_) async =>
+                http.Response.bytes(utf8.encode(jsonEncode(json)), 200),
+          ),
+          owner: 'o',
+          repo: 'r',
+        );
+
+    test('a release with a bad tag is ignored', () async {
+      expect(await fetchWith({...releaseJson, 'tag_name': 'v1.2.0&x'}), isNull);
+      expect(await fetchWith({...releaseJson, 'tag_name': '1.2'}), isNull);
+    });
+
+    test('assets outside https://github.com/<owner>/<repo>/ are dropped', () {
+      bool ok(String u) => isAllowedAssetUrl(
+        Uri.parse(u),
+        owner: 'LuMero-0003',
+        repo: 'tokmori',
+      );
+      expect(
+        ok(
+          'https://github.com/LuMero-0003/tokmori/releases/download/v1.0.0/a.zip',
+        ),
+        isTrue,
+      );
+      expect(
+        ok(
+          'https://github.com/lumero-0003/TOKMORI/releases/download/v1.0.0/a.zip',
+        ),
+        isTrue,
+      );
+      for (final bad in [
+        'http://github.com/LuMero-0003/tokmori/releases/download/v1.0.0/a.zip',
+        'https://github.com:8443/LuMero-0003/tokmori/releases/download/v1/a.zip',
+        'https://evil.com/LuMero-0003/tokmori/releases/download/v1.0.0/a.zip',
+        'https://github.com.evil.com/LuMero-0003/tokmori/releases/download/v/a',
+        'https://u:p@github.com/LuMero-0003/tokmori/releases/download/v/a.zip',
+        'https://github.com/other/tokmori/releases/download/v1.0.0/a.zip',
+        'https://github.com/LuMero-0003/tokmori/archive/v1.0.0.zip',
+        'https://api.github.com/repos/LuMero-0003/tokmori/releases/assets/1',
+      ]) {
+        expect(ok(bad), isFalse, reason: bad);
+      }
+    });
+
+    test('fetchLatestRelease keeps only valid assets with a size', () async {
+      final r = await fetchWith({
+        ...releaseJson,
+        'assets': [
+          ...(releaseJson['assets'] as List),
+          {
+            'name': 'x.zip',
+            'browser_download_url': 'https://evil.com/o/r/releases/download/x',
+            'size': 5,
+          },
+          {
+            'name': 'nosize.zip',
+            'browser_download_url':
+                'https://github.com/o/r/releases/download/v1.2.0/nosize.zip',
+          },
+        ],
+      });
+      expect(
+        [for (final a in r!.assets) a.name],
+        ['tokenmori-1.2.0-windows-x64.zip', 'SHA256SUMS.txt'],
+      );
+    });
+
+    test('redirect targets', () {
+      for (final good in [
+        'https://objects.githubusercontent.com/x',
+        'https://release-assets.githubusercontent.com/github-production-release-asset/1',
+        'https://github.com/o/r/releases/download/v1/a',
+      ]) {
+        expect(isAllowedRedirectUrl(Uri.parse(good)), isTrue, reason: good);
+      }
+      for (final bad in [
+        'http://objects.githubusercontent.com/x',
+        'https://evil.githubusercontent.com/x',
+        'https://objects.githubusercontent.com:444/x',
+        'file:///C:/x',
+      ]) {
+        expect(isAllowedRedirectUrl(Uri.parse(bad)), isFalse, reason: bad);
+      }
+    });
+  });
+
+  group('downloadHashed', () {
+    final asset = Uri.parse(
+      'https://github.com/o/r/releases/download/v1/a.zip',
+    );
+    const abc =
+        'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+
+    Future<(String, List<int>)> run(
+      MockClient client, {
+      int maxBytes = 100,
+      int? expectedBytes,
+    }) async {
+      final got = <int>[];
+      final hash = await downloadHashed(
+        client,
+        asset,
+        got.addAll,
+        maxBytes: maxBytes,
+        expectedBytes: expectedBytes,
+      );
+      return (hash, got);
+    }
+
+    test('follows allowed redirects and hashes the body', () async {
+      final seen = <Uri>[];
+      final client = MockClient((req) async {
+        seen.add(req.url);
+        expect(req.followRedirects, isFalse);
+        if (req.url.host == 'github.com') {
+          return http.Response(
+            '',
+            302,
+            headers: {
+              'location':
+                  'https://release-assets.githubusercontent.com/asset/1?sig=x',
+            },
+          );
+        }
+        return http.Response('abc', 200);
+      });
+      final (hash, body) = await run(client, expectedBytes: 3);
+      expect(hash, abc);
+      expect(utf8.decode(body), 'abc');
+      expect(seen.last.host, 'release-assets.githubusercontent.com');
+    });
+
+    test('refuses a redirect to another host', () async {
+      final client = MockClient(
+        (_) async => http.Response(
+          '',
+          302,
+          headers: {'location': 'https://evil.example/a.zip'},
+        ),
+      );
+      await expectLater(
+        run(client),
+        throwsA(
+          isA<DownloadException>().having(
+            (e) => e.kind,
+            'kind',
+            DownloadFailure.redirect,
+          ),
+        ),
+      );
+    });
+
+    test('stops after too many redirects', () async {
+      var n = 0;
+      final client = MockClient((_) async {
+        n++;
+        return http.Response(
+          '',
+          301,
+          headers: {'location': 'https://objects.githubusercontent.com/$n'},
+        );
+      });
+      await expectLater(run(client), throwsA(isA<DownloadException>()));
+      expect(n, 6);
+    });
+
+    test('size limits and declared size', () async {
+      final big = MockClient((_) async => http.Response('x' * 101, 200));
+      await expectLater(
+        run(big),
+        throwsA(
+          isA<DownloadException>().having(
+            (e) => e.kind,
+            'kind',
+            DownloadFailure.tooLarge,
+          ),
+        ),
+      );
+      final short = MockClient((_) async => http.Response('abc', 200));
+      await expectLater(
+        run(short, expectedBytes: 4),
+        throwsA(
+          isA<DownloadException>().having(
+            (e) => e.kind,
+            'kind',
+            DownloadFailure.size,
+          ),
+        ),
+      );
+      await expectLater(
+        run(short, maxBytes: 10, expectedBytes: 11),
+        throwsA(isA<DownloadException>()),
+      );
+    });
+
+    test('non-200 and network errors', () async {
+      await expectLater(
+        run(MockClient((_) async => http.Response('no', 404))),
+        throwsA(
+          isA<DownloadException>()
+              .having((e) => e.kind, 'kind', DownloadFailure.status)
+              .having((e) => e.statusCode, 'code', 404),
+        ),
+      );
+      await expectLater(
+        run(MockClient((_) async => throw http.ClientException('offline'))),
+        throwsA(
+          isA<DownloadException>().having(
+            (e) => e.kind,
+            'kind',
+            DownloadFailure.network,
+          ),
+        ),
+      );
+    });
   });
 
   test('sha256For parses checksum lines', () {
-    const text =
-        'ab12  tokenmori-1.0.0-windows-x64.zip\n'
-        'CD34 *other.zip\r\n';
-    expect(sha256For(text, 'tokenmori-1.0.0-windows-x64.zip'), 'ab12');
-    expect(sha256For(text, 'other.zip'), 'cd34');
+    final a = 'ab' * 32;
+    final c = 'CD' * 32;
+    final text =
+        '$a  tokenmori-1.0.0-windows-x64.zip\n'
+        '$c *other.zip\r\n'
+        'ab12  short.zip\n';
+    expect(sha256For(text, 'tokenmori-1.0.0-windows-x64.zip'), a);
+    expect(sha256For(text, 'other.zip'), c.toLowerCase());
+    expect(sha256For(text, 'short.zip'), isNull);
     expect(sha256For(text, 'missing.zip'), isNull);
   });
 

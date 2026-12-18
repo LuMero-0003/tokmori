@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
@@ -29,6 +30,43 @@ class ReleaseInfo {
     required this.assets,
   });
 }
+
+final _releaseVersion = RegExp(r'^[vV]?(\d{1,9})\.(\d{1,9})\.(\d{1,9})$');
+
+/// `x.y.z` for a tag like `v1.2.3` or `1.2.3`; null for anything else
+/// (pre-releases, extra parts, spaces, path characters).
+String? parseReleaseVersion(String tag) {
+  final m = _releaseVersion.firstMatch(tag);
+  if (m == null) return null;
+  return [for (var i = 1; i <= 3; i++) int.parse(m.group(i)!)].join('.');
+}
+
+/// Hosts a release download may be served from: the asset URL itself
+/// (github.com) and the hosts GitHub redirects asset downloads to.
+const allowedDownloadHosts = {
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+};
+
+bool _plainHttps(Uri u) =>
+    u.scheme == 'https' && u.port == 443 && u.userInfo.isEmpty;
+
+/// An asset URL as the GitHub API gives it for [owner]/[repo]:
+/// `https://github.com/<owner>/<repo>/releases/download/...`.
+bool isAllowedAssetUrl(Uri u, {required String owner, required String repo}) {
+  if (!_plainHttps(u) || u.host != 'github.com') return false;
+  final seg = u.pathSegments;
+  return seg.length >= 5 &&
+      seg[0].toLowerCase() == owner.toLowerCase() &&
+      seg[1].toLowerCase() == repo.toLowerCase() &&
+      seg[2] == 'releases' &&
+      seg[3] == 'download';
+}
+
+/// Where a download may be redirected to.
+bool isAllowedRedirectUrl(Uri u) =>
+    _plainHttps(u) && allowedDownloadHosts.contains(u.host);
 
 String _stripV(String v) {
   final t = v.trim();
@@ -95,7 +133,9 @@ Future<ReleaseInfo?> fetchLatestRelease(
     final json = jsonDecode(utf8.decode(res.bodyBytes));
     if (json is! Map<String, dynamic>) return null;
     final tag = json['tag_name'];
-    if (tag is! String || tag.isEmpty) return null;
+    if (tag is! String) return null;
+    final version = parseReleaseVersion(tag);
+    if (version == null) return null;
     final body = json['body'];
     final rawAssets = json['assets'];
     final assets = <ReleaseAsset>[];
@@ -105,16 +145,18 @@ Future<ReleaseInfo?> fetchLatestRelease(
         final name = a['name'];
         final url = a['browser_download_url'];
         final size = a['size'];
-        if (name is! String || url is! String) continue;
+        if (name is! String || url is! String || size is! int) continue;
+        if (size <= 0) continue;
         final parsed = Uri.tryParse(url);
-        if (parsed == null) continue;
-        assets.add(
-          ReleaseAsset(name: name, url: parsed, size: size is int ? size : 0),
-        );
+        if (parsed == null ||
+            !isAllowedAssetUrl(parsed, owner: owner, repo: repo)) {
+          continue;
+        }
+        assets.add(ReleaseAsset(name: name, url: parsed, size: size));
       }
     }
     return ReleaseInfo(
-      version: _stripV(tag),
+      version: version,
       notes: body is String ? body : '',
       assets: assets,
     );
@@ -127,9 +169,10 @@ Future<ReleaseInfo?> fetchLatestRelease(
   }
 }
 
-ReleaseAsset? pickAsset(ReleaseInfo r, {required String suffix}) {
+/// The asset named exactly [name].
+ReleaseAsset? assetNamed(ReleaseInfo r, String name) {
   for (final a in r.assets) {
-    if (a.name.endsWith(suffix)) return a;
+    if (a.name == name) return a;
   }
   return null;
 }
@@ -139,7 +182,7 @@ ReleaseAsset? pickAsset(ReleaseInfo r, {required String suffix}) {
 String? sha256For(String checksumsText, String fileName) {
   for (final raw in const LineSplitter().convert(checksumsText)) {
     final line = raw.trim();
-    final m = RegExp(r'^([0-9a-fA-F]+)\s+\*?(.+)$').firstMatch(line);
+    final m = RegExp(r'^([0-9a-fA-F]{64})\s+\*?(.+)$').firstMatch(line);
     if (m == null) continue;
     if (m.group(2)!.trim() == fileName) return m.group(1)!.toLowerCase();
   }
@@ -148,3 +191,101 @@ String? sha256For(String checksumsText, String fileName) {
 
 bool verifySha256(List<int> bytes, String expectedHex) =>
     sha256.convert(bytes).toString() == expectedHex.trim().toLowerCase();
+
+enum DownloadFailure { network, timeout, status, redirect, tooLarge, size }
+
+class DownloadException implements Exception {
+  final DownloadFailure kind;
+  final int? statusCode;
+  const DownloadException(this.kind, [this.statusCode]);
+
+  @override
+  String toString() => 'DownloadException(${kind.name}, $statusCode)';
+}
+
+class _DigestSink implements Sink<Digest> {
+  Digest? value;
+  @override
+  void add(Digest data) => value = data;
+  @override
+  void close() {}
+}
+
+/// Downloads [url] and hands every chunk to [onChunk] while hashing it.
+/// Returns the SHA-256 (lower-case hex) of what was received.
+///
+/// Redirects are followed by hand, at most [maxRedirects], and only to
+/// [isAllowedRedirectUrl] targets. More than [maxBytes], or a length other
+/// than [expectedBytes] when given, fails. [idleTimeout] applies to the
+/// response and to each chunk.
+Future<String> downloadHashed(
+  http.Client client,
+  Uri url,
+  FutureOr<void> Function(Uint8List chunk) onChunk, {
+  required int maxBytes,
+  int? expectedBytes,
+  int maxRedirects = 5,
+  Duration idleTimeout = const Duration(seconds: 60),
+}) async {
+  if (expectedBytes != null && expectedBytes > maxBytes) {
+    throw const DownloadException(DownloadFailure.tooLarge);
+  }
+  var current = url;
+  for (var hop = 0; ; hop++) {
+    final req = http.Request('GET', current)
+      ..followRedirects = false
+      ..headers['User-Agent'] = 'tokmori-updater';
+    final http.StreamedResponse res;
+    try {
+      res = await client.send(req).timeout(idleTimeout);
+    } on http.ClientException {
+      throw const DownloadException(DownloadFailure.network);
+    } on TimeoutException {
+      throw const DownloadException(DownloadFailure.timeout);
+    }
+    final code = res.statusCode;
+    if (const {301, 302, 303, 307, 308}.contains(code)) {
+      await res.stream.drain<void>();
+      final location = res.headers['location'];
+      final next = location == null ? null : Uri.tryParse(location);
+      if (next == null || hop >= maxRedirects) {
+        throw DownloadException(DownloadFailure.redirect, code);
+      }
+      current = current.resolveUri(next);
+      if (!isAllowedRedirectUrl(current)) {
+        throw DownloadException(DownloadFailure.redirect, code);
+      }
+      continue;
+    }
+    if (code != 200) {
+      await res.stream.drain<void>();
+      throw DownloadException(DownloadFailure.status, code);
+    }
+    final declared = res.contentLength;
+    if (declared != null && declared > maxBytes) {
+      throw const DownloadException(DownloadFailure.tooLarge);
+    }
+    final digest = _DigestSink();
+    final hasher = sha256.startChunkedConversion(digest);
+    var received = 0;
+    try {
+      await for (final chunk in res.stream.timeout(idleTimeout)) {
+        received += chunk.length;
+        if (received > maxBytes) {
+          throw const DownloadException(DownloadFailure.tooLarge);
+        }
+        hasher.add(chunk);
+        await onChunk(chunk is Uint8List ? chunk : Uint8List.fromList(chunk));
+      }
+    } on http.ClientException {
+      throw const DownloadException(DownloadFailure.network);
+    } on TimeoutException {
+      throw const DownloadException(DownloadFailure.timeout);
+    }
+    hasher.close();
+    if (expectedBytes != null && received != expectedBytes) {
+      throw const DownloadException(DownloadFailure.size);
+    }
+    return digest.value.toString();
+  }
+}
