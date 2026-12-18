@@ -4,7 +4,8 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 /// Status and body of a finished GET. [statusCode] is null when the
-/// request failed or timed out; [body] is only set for 200.
+/// request failed or timed out; [body] is only set for a 200 whose body
+/// decodes.
 class HttpGetResult {
   final int? statusCode;
   final String? body;
@@ -39,10 +40,15 @@ Future<HttpGetResult> boundedGet(
       final streamed = await client.send(request);
       return http.Response.fromStream(streamed);
     }().timeout(timeout);
-    return HttpGetResult(
-      res.statusCode,
-      res.statusCode == 200 ? res.body : null,
-    );
+    if (res.statusCode != 200) return HttpGetResult(res.statusCode, null);
+    final String body;
+    try {
+      body = res.body;
+    } on FormatException {
+      // Bytes that are not text in the declared charset: no usable body.
+      return HttpGetResult(res.statusCode, null);
+    }
+    return HttpGetResult(res.statusCode, body);
   } on TimeoutException {
     abortNow();
     return HttpGetResult.failed;

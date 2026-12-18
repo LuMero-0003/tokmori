@@ -17,7 +17,8 @@ const _usageUrl = 'https://api.anthropic.com/api/oauth/usage';
 /// Account profile, as the Claude Code CLI reads it; the current plan.
 const _profileUrl = 'https://api.anthropic.com/api/oauth/profile';
 
-/// How long a plan read from the profile is reused before asking again.
+/// The profile is asked at most this often per sign-in, whether the last
+/// answer was a plan or a failure.
 const _profileMaxAge = Duration(hours: 1);
 const _httpTimeout = Duration(seconds: 15);
 const _cliTimeout = Duration(seconds: 60);
@@ -50,9 +51,14 @@ class ClaudeCollector implements UsageCollector {
   @override
   ProviderId get id => ProviderId.claude;
 
-  /// Last plan read from the profile, and when.
+  /// Plan read from the profile for the sign-in [_profileKey] (an in-memory
+  /// hash of its access token; never stored or logged), and when the
+  /// profile was last asked for it.
+  int? _profileKey;
   String? _profilePlan;
-  DateTime? _profileAt;
+  DateTime? _profileAskedAt;
+
+  static int _keyOf(String token) => token.hashCode;
 
   @override
   Future<ProviderSnapshot> collect({ProviderSnapshot? previous}) async {
@@ -69,14 +75,18 @@ class ClaudeCollector implements UsageCollector {
     ProviderSnapshot? previous,
     DateTime now,
   ) async {
-    ProviderSnapshot ok(String? plan, List<UsageWindow> windows) =>
-        ProviderSnapshot(
-          provider: id,
-          plan: _profilePlan ?? plan,
-          windows: windows,
-          fetchedAt: now,
-          status: SnapshotStatus.ok,
-        );
+    // The profile's plan only for the sign-in it was read with.
+    ProviderSnapshot ok(
+      String token,
+      String? plan,
+      List<UsageWindow> windows,
+    ) => ProviderSnapshot(
+      provider: id,
+      plan: (_profileKey == _keyOf(token) ? _profilePlan : null) ?? plan,
+      windows: windows,
+      fetchedAt: now,
+      status: SnapshotStatus.ok,
+    );
     ProviderSnapshot fail(SnapshotStatus status, String message) =>
         staleFrom(id, previous, status, message, now);
 
@@ -86,7 +96,7 @@ class ClaudeCollector implements UsageCollector {
     final first = await _fetchUsage(creds.token);
     if (first.windows != null) {
       await _refreshProfile(creds.token, now);
-      return ok(creds.plan, first.windows!);
+      return ok(creds.token, creds.plan, first.windows!);
     }
     if (first.statusCode != 401) return fail(first.failStatus, _msgFailed);
 
@@ -105,14 +115,16 @@ class ClaudeCollector implements UsageCollector {
       retry = await _fetchUsage(refreshed.token);
       if (retry.windows != null) {
         await _refreshProfile(refreshed.token, now);
-        return ok(plan, retry.windows!);
+        return ok(refreshed.token, plan, retry.windows!);
       }
     }
     // The retry gave nothing usable: fall back to the CLI's own report.
     final fromCli = cli.resultText == null
         ? const <UsageWindow>[]
         : parseClaudeCliUsage(cli.resultText!);
-    if (fromCli.isNotEmpty) return ok(plan, fromCli);
+    if (fromCli.isNotEmpty) {
+      return ok(refreshed?.token ?? creds.token, plan, fromCli);
+    }
     if (retry == null || retry.statusCode == 401) {
       return fail(SnapshotStatus.stale, _msgRunCli);
     }
@@ -142,12 +154,22 @@ class ClaudeCollector implements UsageCollector {
   }
 
   /// Reads the current plan from the profile endpoint at most once per
-  /// [_profileMaxAge]. The credentials file keeps the plan from sign-in,
-  /// which goes out of date when the subscription changes. A failed read
-  /// keeps the last profile plan (or the credentials' plan).
+  /// [_profileMaxAge] for each sign-in, failures included. The credentials
+  /// file keeps the plan from sign-in, which goes out of date when the
+  /// subscription changes. A failed read keeps this sign-in's last profile
+  /// plan (or the credentials' plan); it never affects the usage result:
+  /// [boundedGet] and the parsing below do not throw.
   Future<void> _refreshProfile(String token, DateTime now) async {
-    final at = _profileAt;
+    final key = _keyOf(token);
+    if (key != _profileKey) {
+      // Another sign-in (account switch or refreshed token): start over.
+      _profileKey = key;
+      _profilePlan = null;
+      _profileAskedAt = null;
+    }
+    final at = _profileAskedAt;
     if (at != null && now.difference(at) < _profileMaxAge) return;
+    _profileAskedAt = now;
     final res = await boundedGet(client, Uri.parse(_profileUrl), {
       'Authorization': 'Bearer $token',
       'anthropic-beta': 'oauth-2025-04-20',
@@ -162,7 +184,6 @@ class ClaudeCollector implements UsageCollector {
     final plan = map == null ? null : claudePlanFromProfile(map);
     if (plan == null) return;
     _profilePlan = plan;
-    _profileAt = now;
   }
 
   /// Read-only. Returns null when the file is missing, unreadable, not JSON

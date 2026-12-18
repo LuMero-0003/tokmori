@@ -96,8 +96,6 @@ class _ProviderCardState extends State<ProviderCard> {
     final copy = snap == null ? null : statusCopy(snap, now);
     final hasValues = sel.outer != null;
     final plan = planDisplayName(snap?.plan);
-    final change = snap?.planChange;
-    final changeText = change == null ? null : planChangeText(change);
 
     final title = Text.rich(
       TextSpan(
@@ -274,26 +272,7 @@ class _ProviderCardState extends State<ProviderCard> {
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: changeText == null
-                      ? title
-                      : Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            title,
-                            Text(
-                              changeText,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12,
-                                height: 16 / 12,
-                                fontWeight: FontWeight.w600,
-                                color: palette.mutedText,
-                              ),
-                            ),
-                          ],
-                        ),
+                  child: title,
                 ),
               ],
             ),

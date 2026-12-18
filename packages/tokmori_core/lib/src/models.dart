@@ -78,48 +78,6 @@ class UsageWindow {
   String toString() => 'UsageWindow($id, $usedPercent%, resetAt: $resetAt)';
 }
 
-/// A plan change the provider has scheduled, e.g. a downgrade at the next
-/// billing date.
-class PlanChange {
-  /// Plan id as in [ProviderSnapshot.plan] (see `planDisplayName`).
-  final String plan;
-
-  /// UTC; null when the provider does not say when.
-  final DateTime? effectiveAt;
-
-  PlanChange({required this.plan, DateTime? effectiveAt})
-    : effectiveAt = effectiveAt?.toUtc();
-
-  Map<String, dynamic> toJson() => {
-    'plan': plan,
-    if (effectiveAt != null) 'effectiveAt': effectiveAt!.toIso8601String(),
-  };
-
-  /// Null when [json] is not a readable plan change.
-  static PlanChange? tryFromJson(Object? json) {
-    if (json is! Map) return null;
-    final plan = json['plan'];
-    final at = json['effectiveAt'];
-    if (plan is! String || plan.isEmpty) return null;
-    return PlanChange(
-      plan: plan,
-      effectiveAt: at is String ? DateTime.tryParse(at) : null,
-    );
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      other is PlanChange &&
-      other.plan == plan &&
-      other.effectiveAt == effectiveAt;
-
-  @override
-  int get hashCode => Object.hash(plan, effectiveAt);
-
-  @override
-  String toString() => 'PlanChange($plan, $effectiveAt)';
-}
-
 /// The latest known state of one provider.
 class ProviderSnapshot {
   final ProviderId provider;
@@ -127,9 +85,6 @@ class ProviderSnapshot {
   /// Plan id from the provider ("pro", "max_5x", "plus"); see
   /// `planDisplayName`.
   final String? plan;
-
-  /// A scheduled plan change, when the provider reports one.
-  final PlanChange? planChange;
   final List<UsageWindow> windows;
 
   /// UTC, time of the last successful fetch.
@@ -142,7 +97,6 @@ class ProviderSnapshot {
   ProviderSnapshot({
     required this.provider,
     this.plan,
-    this.planChange,
     required List<UsageWindow> windows,
     required DateTime fetchedAt,
     required this.status,
@@ -150,11 +104,10 @@ class ProviderSnapshot {
   }) : windows = List.unmodifiable(windows),
        fetchedAt = fetchedAt.toUtc();
 
-  /// Pass `null` explicitly to clear [plan], [planChange] or [message].
+  /// Pass `null` explicitly to clear [plan] or [message].
   ProviderSnapshot copyWith({
     ProviderId? provider,
     Object? plan = _unset,
-    Object? planChange = _unset,
     List<UsageWindow>? windows,
     DateTime? fetchedAt,
     SnapshotStatus? status,
@@ -162,9 +115,6 @@ class ProviderSnapshot {
   }) => ProviderSnapshot(
     provider: provider ?? this.provider,
     plan: identical(plan, _unset) ? this.plan : plan as String?,
-    planChange: identical(planChange, _unset)
-        ? this.planChange
-        : planChange as PlanChange?,
     windows: windows ?? this.windows,
     fetchedAt: fetchedAt ?? this.fetchedAt,
     status: status ?? this.status,
@@ -174,7 +124,6 @@ class ProviderSnapshot {
   Map<String, dynamic> toJson() => {
     'provider': provider.name,
     if (plan != null) 'plan': plan,
-    if (planChange != null) 'planChange': planChange!.toJson(),
     'windows': [for (final w in windows) w.toJson()],
     'fetchedAt': fetchedAt.toIso8601String(),
     'status': status.name,
@@ -198,7 +147,6 @@ class ProviderSnapshot {
     return ProviderSnapshot(
       provider: provider,
       plan: plan is String ? plan : null,
-      planChange: PlanChange.tryFromJson(json['planChange']),
       windows: [
         for (final w in windows)
           if (w is Map<String, dynamic>)
@@ -217,7 +165,6 @@ class ProviderSnapshot {
       other is ProviderSnapshot &&
       other.provider == provider &&
       other.plan == plan &&
-      other.planChange == planChange &&
       _listEquals(other.windows, windows) &&
       other.fetchedAt == fetchedAt &&
       other.status == status &&
@@ -227,7 +174,6 @@ class ProviderSnapshot {
   int get hashCode => Object.hash(
     provider,
     plan,
-    planChange,
     Object.hashAll(windows),
     fetchedAt,
     status,

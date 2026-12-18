@@ -236,7 +236,6 @@ void main() {
       expect(s.plan, 'max_5x');
       expect(planDisplayName(s.plan), 'Max 5x');
       expect(urls, ['/api/oauth/usage', '/api/oauth/profile']);
-      expect(s.planChange, isNull);
       expectNoToken(s);
 
       clock = now.add(const Duration(minutes: 30));
@@ -258,6 +257,80 @@ void main() {
       });
       final s = await collector(client, neverRun).collect();
       expect(s.status, SnapshotStatus.ok);
+      expect(s.plan, 'pro');
+    });
+
+    test('another account: the old profile plan is dropped', () async {
+      writeCreds(token1);
+      var profileFails = false;
+      final client = MockClient((req) async {
+        if (req.url.path == '/api/oauth/profile') {
+          if (profileFails) return http.Response('', 500);
+          return http.Response(
+            jsonEncode({
+              'organization': {
+                'organization_type': 'claude_max',
+                'rate_limit_tier': 'default_claude_max_20x',
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response(fixture('claude_usage.json'), 200);
+      });
+      final c = collector(client, neverRun);
+      expect((await c.collect()).plan, 'max_20x');
+      // Signed in to a Pro account ten minutes later; its profile fails.
+      writeCreds(token2, plan: 'pro');
+      profileFails = true;
+      final s = await c.collect();
+      expect(s.status, SnapshotStatus.ok);
+      expect(s.plan, 'pro');
+      expectNoToken(s);
+    });
+
+    test('a failing profile is asked at most hourly', () async {
+      writeCreds(token1);
+      var clock = now;
+      var profileCalls = 0;
+      final client = MockClient((req) async {
+        if (req.url.path == '/api/oauth/profile') {
+          profileCalls++;
+          return http.Response('', 403);
+        }
+        return http.Response(fixture('claude_usage.json'), 200);
+      });
+      final c = ClaudeCollector(
+        client: client,
+        run: neverRun,
+        homeDir: home.path,
+        clock: () => clock,
+      );
+      for (var i = 0; i < 5; i++) {
+        clock = now.add(Duration(minutes: i));
+        expect((await c.collect()).status, SnapshotStatus.ok);
+      }
+      expect(profileCalls, 1);
+      clock = now.add(const Duration(hours: 1, minutes: 1));
+      await c.collect();
+      expect(profileCalls, 2);
+    });
+
+    test('a profile body that is not UTF-8 keeps the usage', () async {
+      writeCreds(token1);
+      final client = MockClient((req) async {
+        if (req.url.path == '/api/oauth/profile') {
+          return http.Response.bytes(
+            [0x7b, 0xff, 0xfe, 0x7d],
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response(fixture('claude_usage.json'), 200);
+      });
+      final s = await collector(client, neverRun).collect();
+      expect(s.status, SnapshotStatus.ok);
+      expect(s.windows, isNotEmpty);
       expect(s.plan, 'pro');
     });
 

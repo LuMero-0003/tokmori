@@ -1,5 +1,3 @@
-import 'models.dart';
-
 /// Display names of the plan ids the collectors report. Claude ids come
 /// from [claudePlanFromProfile] / [claudePlanFromCredentials]; Codex sends
 /// ChatGPT's `planType` as is.
@@ -31,18 +29,6 @@ String? planDisplayName(String? plan) {
   return _planNames[plan.trim().toLowerCase()];
 }
 
-/// "3월 2일부터 Pro로 변경돼요" (local date), "Pro로 변경될 예정이에요"
-/// without a date; null when the target plan has no known name.
-String? planChangeText(PlanChange change) {
-  final name = planDisplayName(change.plan);
-  if (name == null) return null;
-  // Of the names above only "Team" (팀) ends in a consonant other than ㄹ.
-  final particle = name == 'Team' ? '으로' : '로';
-  final at = change.effectiveAt?.toLocal();
-  if (at == null) return '$name$particle 변경될 예정이에요';
-  return '${at.month}월 ${at.day}일부터 $name$particle 변경돼요';
-}
-
 /// Claude's current plan from `GET /api/oauth/profile`:
 /// `organization.organization_type` ("claude_max", "claude_pro", …) and
 /// `organization.rate_limit_tier` ("default_claude_max_5x", …), else the
@@ -71,14 +57,18 @@ String? claudePlanFromProfile(Map<String, dynamic> profile) {
 String? claudePlanFromCredentials(String? subscriptionType, String? tier) =>
     _claudePlan(subscriptionType, tier);
 
+/// Only exact, known values count: an unknown type is hidden (null) even
+/// when its tier looks like Max, and the multiplier comes only from the
+/// known Max tiers.
 String? _claudePlan(String? type, String? tier) {
   final t = type?.trim().toLowerCase().replaceFirst('claude_', '') ?? '';
   final r = tier?.trim().toLowerCase() ?? '';
-  final isMax = t == 'max' || r.contains('claude_max');
-  if (isMax) {
-    if (r.endsWith('_20x')) return 'max_20x';
-    if (r.endsWith('_5x')) return 'max_5x';
-    return 'max';
+  if (t == 'max') {
+    return switch (r) {
+      'default_claude_max_20x' => 'max_20x',
+      'default_claude_max_5x' => 'max_5x',
+      _ => 'max',
+    };
   }
   return switch (t) {
     'pro' => 'pro',

@@ -20,7 +20,6 @@ ProviderSnapshot staleFrom(
   return ProviderSnapshot(
     provider: id,
     plan: previous?.plan,
-    planChange: previous?.planChange,
     windows: previous?.windows ?? const [],
     fetchedAt: previous?.fetchedAt ?? now,
     status: status,

@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:test/test.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
@@ -50,6 +48,31 @@ void main() {
       expect(claudePlanFromProfile(p('claude_enterprise', null)), 'enterprise');
     });
 
+    test('profile: only known values, never a guess', () {
+      Map<String, dynamic> p(String? type, String? tier) => {
+        'organization': {'organization_type': type, 'rate_limit_tier': tier},
+      };
+      // An unknown type is hidden even when the tier mentions Max.
+      expect(
+        claudePlanFromProfile(
+          p('experimental', 'experimental_claude_max_preview_5x'),
+        ),
+        isNull,
+      );
+      expect(claudePlanFromProfile(p(null, 'default_claude_max_5x')), isNull);
+      // A known type wins over a tier that disagrees with it.
+      expect(
+        claudePlanFromProfile(p('claude_pro', 'default_claude_max_20x')),
+        'pro',
+      );
+      // Max with a tier that is not one of the known multipliers: just Max.
+      expect(
+        claudePlanFromProfile(p('claude_max', 'preview_claude_max_5x')),
+        'max',
+      );
+      expect(claudePlanFromCredentials(null, 'default_claude_max_5x'), isNull);
+    });
+
     test('profile: account flags when the organization says nothing', () {
       expect(
         claudePlanFromProfile({
@@ -76,58 +99,6 @@ void main() {
       expect(claudePlanFromCredentials('max', null), 'max');
       expect(claudePlanFromCredentials(null, null), isNull);
       expect(claudePlanFromCredentials('weird', null), isNull);
-    });
-  });
-
-  group('plan change', () {
-    test('text with a date', () {
-      final c = PlanChange(plan: 'pro', effectiveAt: DateTime(2027, 3, 2, 9));
-      expect(planChangeText(c), '3월 2일부터 Pro로 변경돼요');
-      expect(
-        planChangeText(
-          PlanChange(plan: 'team', effectiveAt: DateTime(2027, 1, 5)),
-        ),
-        '1월 5일부터 Team으로 변경돼요',
-      );
-    });
-
-    test('text without a date, unknown plan', () {
-      expect(planChangeText(PlanChange(plan: 'free')), 'Free로 변경될 예정이에요');
-      expect(planChangeText(PlanChange(plan: 'mystery')), isNull);
-    });
-
-    test('snapshot JSON: optional and additive', () {
-      final s = ProviderSnapshot(
-        provider: ProviderId.claude,
-        plan: 'max_5x',
-        planChange: PlanChange(
-          plan: 'pro',
-          effectiveAt: DateTime.utc(2027, 3, 2),
-        ),
-        windows: const [],
-        fetchedAt: DateTime.utc(2026, 12, 19),
-        status: SnapshotStatus.ok,
-      );
-      final back = ProviderSnapshot.fromJson(
-        jsonDecode(jsonEncode(s.toJson())) as Map<String, dynamic>,
-      );
-      expect(back, s);
-      expect(back.planChange!.plan, 'pro');
-
-      final old = ProviderSnapshot.fromJson({
-        'provider': 'codex',
-        'plan': 'plus',
-        'windows': const [],
-        'fetchedAt': '2026-12-19T00:00:00.000Z',
-        'status': 'ok',
-      });
-      expect(old.planChange, isNull);
-      expect(old.toJson().containsKey('planChange'), isFalse);
-      expect(
-        ProviderSnapshot.fromJson({...old.toJson(), 'planChange': 42})
-            .planChange,
-        isNull,
-      );
     });
   });
 }
