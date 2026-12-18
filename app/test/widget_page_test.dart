@@ -226,6 +226,18 @@ void main() {
         expect(r.right, lessThanOrEqualTo(clock.right + 0.5), reason: text);
         expect(r.bottom, lessThan(size.height), reason: text);
       }
+      // Top to bottom: the agent's name, the clock, the time.
+      final icon = t.getRect(find.byType(RefreshGlyph));
+      final name = t.getRect(find.text('Codex'));
+      final time = t.getRect(find.text('35분'));
+      expect(name.bottom, lessThanOrEqualTo(icon.top + 0.5));
+      expect(time.top, greaterThanOrEqualTo(icon.bottom - 0.5));
+      // At least 10 px (at 320x120, scaled with the widget) between the
+      // time and the card's bottom edge (the card sits 4 px inside).
+      final scale = size.height / 120;
+      final cardBottom = size.height - 4 * scale;
+      expect(cardBottom - time.bottom, greaterThanOrEqualTo(10 * scale));
+      expect(name.top - 4 * scale, greaterThanOrEqualTo(10 * scale));
     });
   }
 

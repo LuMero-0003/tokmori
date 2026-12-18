@@ -63,8 +63,10 @@ abstract final class WidgetLayout {
   /// Height of a ring's letter row (2 gap + 14 text).
   static const labelBelow = 16.0;
 
-  /// Under the reset clock: 2 gap, the time (15) and its provider (13).
-  static const clockBelow = 30.0;
+  /// Above the reset clock its provider (13) and 4 gap; below it 2 gap and
+  /// the time (15): the same height, so the clock sits on the centre line
+  /// like the ring circles and the block keeps 16 px from the card's edges.
+  static const clockLabel = 17.0;
 }
 
 /// The small always-visible desktop widget (320x120).
@@ -164,15 +166,20 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
             ),
           );
 
-    // Like a ring cell: the clock where a circle's centre is, the time and
-    // its provider below (empty space above balances them).
+    // Like a ring cell: the clock where a circle's centre is, the provider
+    // whose reset it is above it and the time below.
     final clock = SizedBox(
       key: const ValueKey('widget-reset'),
       width: WidgetLayout.clock,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const SizedBox(height: WidgetLayout.clockBelow),
+          // Fixed lines, so nothing moves when the text changes or goes.
+          fitLine(
+            reset == null ? '' : providerName(reset.owner.provider),
+            smallStyle,
+          ),
+          const SizedBox(height: WidgetLayout.clockLabel - 13),
           SizedBox.square(
             dimension: WidgetLayout.ring,
             child: Stack(
@@ -198,15 +205,10 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
               ],
             ),
           ),
-          const SizedBox(height: 2),
-          // Fixed lines, so nothing moves when the text changes or goes.
+          const SizedBox(height: WidgetLayout.clockLabel - 15),
           fitLine(
             reset == null ? '' : formatCountdown(reset.at, now),
             textStyle.copyWith(height: 15 / 12),
-          ),
-          fitLine(
-            reset == null ? '' : providerName(reset.owner.provider),
-            smallStyle,
           ),
         ],
       ),
