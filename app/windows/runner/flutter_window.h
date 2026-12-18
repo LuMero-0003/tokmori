@@ -40,6 +40,9 @@ class FlutterWindow : public Win32Window {
 
   // Set once Dart asked to quit (or Windows is ending the session).
   bool close_allowed_ = false;
+
+  // Last "animation effects off" value reported to Dart.
+  bool reduce_motion_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

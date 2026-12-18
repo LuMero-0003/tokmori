@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:tokmori_core/tokmori_core.dart';
@@ -65,13 +66,40 @@ void applySettingsToPoller(UsagePoller poller, Settings? prev, Settings next) {
   }
 }
 
-/// False while the window is hidden; animations pause.
+/// False while the window is hidden (tray), minimized, or the app lifecycle
+/// is hidden or paused; animations, timers and the clock pause. Losing focus
+/// alone keeps it true. Collection and alerts go on regardless.
 class AppVisible extends Notifier<bool> {
+  bool _window = true;
+  bool _lifecycle = true;
+
   @override
   bool build() => true;
 
-  void set(bool visible) => state = visible;
+  /// The window was shown (true) or hidden or minimized (false).
+  void set(bool visible) {
+    _window = visible;
+    state = _window && _lifecycle;
+  }
+
+  void setLifecycle(AppLifecycleState s) {
+    _lifecycle = s != AppLifecycleState.hidden && s != AppLifecycleState.paused;
+    state = _window && _lifecycle;
+  }
 }
+
+/// Windows "animation effects" off, as read by the runner. Combined with
+/// [MediaQueryData.disableAnimations] at the app root.
+class ReduceMotion extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void set(bool reduce) => state = reduce;
+}
+
+final reduceMotionProvider = NotifierProvider<ReduceMotion, bool>(
+  ReduceMotion.new,
+);
 
 final appVisibleProvider = NotifierProvider<AppVisible, bool>(AppVisible.new);
 
@@ -111,3 +139,28 @@ final snapshotsProvider = StreamProvider<Map<ProviderId, ProviderSnapshot>>((
   });
   return out.stream;
 });
+
+/// The one manual refresh in flight, shared by the header button, the tray
+/// and the widget menu (motion spec §5). True from the request until the
+/// later of the refresh finishing and [minShown]; repeats are ignored.
+class Refreshing extends Notifier<bool> {
+  static const minShown = Duration(milliseconds: 400);
+
+  @override
+  bool build() => false;
+
+  Future<void> run() async {
+    if (state) return;
+    state = true;
+    try {
+      await Future.wait([
+        ref.read(pollerProvider).refreshNow(),
+        Future<void>.delayed(minShown),
+      ]);
+    } finally {
+      state = false;
+    }
+  }
+}
+
+final refreshingProvider = NotifierProvider<Refreshing, bool>(Refreshing.new);

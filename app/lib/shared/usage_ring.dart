@@ -3,7 +3,9 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+import 'motion.dart';
 import 'theme.dart';
+import 'usage_motion.dart';
 
 /// Ring colour for a window: green/yellow/red by used percent, grey if stale.
 /// Also used by legend dots and asserted directly in tests.
@@ -17,7 +19,9 @@ String percentText(double usedPercent, {bool showRemaining = false}) {
 }
 
 /// Layered ring: outer = shortest window, optional inner = longest.
-/// Rings start at 12 o'clock and fill clockwise with the used share.
+/// Rings start at 12 o'clock and fill clockwise with the displayed share
+/// (used, or remaining). Values come from the enclosing [UsageScope] (a
+/// card's [UsageAnimator]); without one the ring animates on its own.
 class UsageRing extends StatelessWidget {
   const UsageRing({
     super.key,
@@ -26,6 +30,8 @@ class UsageRing extends StatelessWidget {
     this.showRemaining = false,
     this.size = 120,
     this.showCenter = true,
+    this.loading = false,
+    this.stroke,
   });
 
   final RingSelection selection;
@@ -36,88 +42,182 @@ class UsageRing extends StatelessWidget {
   /// The widget mode's mini rings draw their own label.
   final bool showCenter;
 
+  /// No data yet: a dashed track and "—" instead of a 0 %.
+  final bool loading;
+
+  /// Outer stroke; by default 14 at 180 px, scaled with [size].
+  final double? stroke;
+
   @override
   Widget build(BuildContext context) {
-    final palette = TokPalette.of(context);
-    final outer = selection.outer;
-    final inner = selection.inner;
-    return SizedBox.square(
-      dimension: size,
-      child: CustomPaint(
-        painter: _RingPainter(
-          outer: outer?.usedPercent,
-          inner: inner?.usedPercent,
-          stale: stale,
-          track: palette.track,
-          showRemaining: showRemaining,
-        ),
-        child: !showCenter || outer == null
-            ? null
-            : Center(
-                child: Padding(
-                  padding: EdgeInsets.all(size * 0.2),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          percentText(
-                            outer.usedPercent,
-                            showRemaining: showRemaining,
-                          ),
-                          style: TextStyle(
-                            fontSize: size * 0.2,
-                            fontWeight: FontWeight.w800,
-                            color: stale ? palette.mutedText : palette.text,
-                            height: 1.1,
-                          ),
-                        ),
-                        Text(
-                          showRemaining ? '${outer.label} 남음' : outer.label,
-                          style: TextStyle(
-                            fontSize: size * 0.085,
-                            color: palette.mutedText,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+    final view = _RingView(ring: this);
+    if (UsageScope.maybeOf(context) != null) return view;
+    return UsageAnimator(
+      targets: usageTargets(
+        [?selection.outer, ?selection.inner],
+        stale: stale,
+        showRemaining: showRemaining,
       ),
+      showRemaining: showRemaining,
+      innerId: selection.inner?.id,
+      cachedOnly: stale,
+      child: view,
     );
   }
 }
 
+class _RingView extends StatelessWidget {
+  const _RingView({required this.ring});
+  final UsageRing ring;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = TokPalette.of(context);
+    final scope = UsageScope.maybeOf(context)!;
+    final outer = ring.selection.outer;
+    final inner = ring.selection.inner;
+    final size = ring.size;
+    final big = size >= 140;
+    final label = outer == null
+        ? ''
+        : ring.showRemaining
+        ? '${outer.label} 남음'
+        : outer.label;
+    final muted = ring.stale || ring.loading;
+
+    Widget? center;
+    if (ring.showCenter && (outer != null || ring.loading)) {
+      center = Center(
+        child: Padding(
+          padding: EdgeInsets.all(size * 0.16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              outer == null
+                  ? Text('—', style: _numberStyle(big, palette.mutedText))
+                  : UsagePercent(
+                      outer.id,
+                      style: _numberStyle(
+                        big,
+                        muted ? palette.mutedText : palette.text,
+                      ),
+                    ),
+              if (label.isNotEmpty)
+                AnimatedSwitcher(
+                  duration: Motion.of(context, Motion.fast),
+                  switchInCurve: Motion.blend,
+                  switchOutCurve: Motion.blend,
+                  child: Text(
+                    label,
+                    key: ValueKey(label),
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    style: TextStyle(
+                      fontSize: big ? 14 : 12,
+                      height: big ? 18 / 14 : 16 / 12,
+                      fontWeight: FontWeight.w600,
+                      color: palette.mutedText,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Semantics(
+      label: outer == null
+          ? (ring.loading ? '불러오는 중' : null)
+          : '$label ${percentText(outer.usedPercent, showRemaining: ring.showRemaining)}'
+                '${ring.showRemaining ? '' : ' 사용'}${ring.stale ? ', 이전 값' : ''}',
+      excludeSemantics: true,
+      child: RepaintBoundary(
+        child: SizedBox.square(
+          dimension: size,
+          child: CustomPaint(
+            painter: _RingPainter(
+              timeline: scope.timeline,
+              repaint: scope.ticks,
+              outerId: outer?.id,
+              innerId: inner?.id,
+              track: palette.track,
+              dash: palette.mutedText.withValues(alpha: 0.45),
+              loading: ring.loading,
+              outerStroke: ring.stroke ?? size * 14 / 180,
+              innerStroke: (ring.stroke ?? size * 14 / 180) * 11 / 14,
+              gap: (ring.stroke ?? size * 14 / 180) * 7 / 14,
+            ),
+            child: center,
+          ),
+        ),
+      ),
+    );
+  }
+
+  static TextStyle _numberStyle(bool big, Color color) => TextStyle(
+    fontSize: big ? 32 : 22,
+    height: big ? 36 / 32 : 26 / 22,
+    fontWeight: FontWeight.w800,
+    color: color,
+    fontFeatures: const [FontFeature.tabularFigures()],
+  );
+}
+
 class _RingPainter extends CustomPainter {
   _RingPainter({
-    required this.outer,
-    required this.inner,
-    required this.stale,
+    required this.timeline,
+    required Listenable repaint,
+    required this.outerId,
+    required this.innerId,
     required this.track,
-    required this.showRemaining,
-  });
+    required this.dash,
+    required this.loading,
+    required this.outerStroke,
+    required this.innerStroke,
+    required this.gap,
+  }) : super(repaint: repaint);
 
-  final double? outer;
-  final double? inner;
-  final bool stale;
+  final UsageTimeline timeline;
+  final String? outerId;
+  final String? innerId;
   final Color track;
-  final bool showRemaining;
+  final Color dash;
+  final bool loading;
+  final double outerStroke;
+  final double innerStroke;
+  final double gap;
 
   @override
   void paint(Canvas canvas, Size size) {
     final side = math.min(size.width, size.height);
     final center = size.center(Offset.zero);
-    final outerStroke = side * 0.075;
-    final innerStroke = side * 0.06;
-    final gap = side * 0.035;
     final outerRadius = side / 2 - outerStroke / 2;
     final innerRadius = outerRadius - outerStroke / 2 - gap - innerStroke / 2;
 
-    _ring(canvas, center, outerRadius, outerStroke, outer);
-    if (inner != null) {
-      _ring(canvas, center, innerRadius, innerStroke, inner);
+    if (loading) {
+      _dashes(canvas, center, outerRadius, math.min(3, outerStroke));
+      return;
+    }
+    _ring(canvas, center, outerRadius, outerStroke, outerId);
+    if (innerId != null) {
+      _ring(canvas, center, innerRadius, innerStroke, innerId);
+    }
+  }
+
+  /// 12 dashes of 18° with 12° gaps: "no data yet", never a 0 % ring.
+  void _dashes(Canvas canvas, Offset center, double radius, double stroke) {
+    final rect = Rect.fromCircle(center: center, radius: radius);
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke
+      ..strokeCap = StrokeCap.round
+      ..color = dash;
+    const seg = math.pi / 10; // 18°
+    const step = math.pi / 6; // 30°
+    for (var i = 0; i < 12; i++) {
+      canvas.drawArc(rect, -math.pi / 2 + i * step + 6 * math.pi / 180, seg,
+          false, paint);
     }
   }
 
@@ -126,31 +226,45 @@ class _RingPainter extends CustomPainter {
     Offset center,
     double radius,
     double stroke,
-    double? used,
+    String? id,
   ) {
-    final rect = Rect.fromCircle(center: center, radius: radius);
     final trackPaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = stroke
       ..color = track;
     canvas.drawCircle(center, radius, trackPaint);
-    if (used == null) return;
-    final shown = showRemaining ? 100 - used : used;
-    if (shown <= 0) return;
-    final sweep = 2 * math.pi * (shown.clamp(0, 100) / 100);
+    if (id == null) return;
+    final v = timeline.value(id);
+    final color = timeline.color(id);
+    if (v == null || color == null || v <= 0) return;
     final arcPaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = stroke
       ..strokeCap = StrokeCap.round
-      ..color = ringColorFor(used, stale: stale);
-    canvas.drawArc(rect, -math.pi / 2, sweep, false, arcPaint);
+      ..color = color;
+    if (v >= 100) {
+      canvas.drawCircle(center, radius, arcPaint);
+      return;
+    }
+    final sweep = 2 * math.pi * (v / 100);
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius),
+      -math.pi / 2,
+      sweep,
+      false,
+      arcPaint,
+    );
   }
 
   @override
   bool shouldRepaint(_RingPainter old) =>
-      old.outer != outer ||
-      old.inner != inner ||
-      old.stale != stale ||
+      old.timeline != timeline ||
+      old.outerId != outerId ||
+      old.innerId != innerId ||
       old.track != track ||
-      old.showRemaining != showRemaining;
+      old.dash != dash ||
+      old.loading != loading ||
+      old.outerStroke != outerStroke ||
+      old.innerStroke != innerStroke ||
+      old.gap != gap;
 }

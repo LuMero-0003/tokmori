@@ -23,6 +23,7 @@ void main() {
         home: Scaffold(body: UsageRing(selection: sel, stale: false)),
       ),
     );
+    await t.pump(const Duration(seconds: 1));
     expect(find.text('42%'), findsOneWidget);
     expect(find.text('5시간'), findsOneWidget);
   });
@@ -37,6 +38,7 @@ void main() {
         ),
       ),
     );
+    await t.pump(const Duration(seconds: 1));
     expect(find.text('58%'), findsOneWidget);
     expect(find.text('5시간 남음'), findsOneWidget);
   });

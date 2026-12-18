@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -24,6 +25,7 @@ import 'desktop/window_controller.dart';
 import 'settings.dart';
 import 'shared/mori.dart';
 import 'shared/mori_sprites.dart';
+import 'shared/motion.dart';
 import 'shared/summary.dart';
 import 'shared/theme.dart';
 
@@ -50,8 +52,16 @@ class TokmoriApp extends ConsumerStatefulWidget {
   ConsumerState<TokmoriApp> createState() => _TokmoriAppState();
 }
 
-class _TokmoriAppState extends ConsumerState<TokmoriApp> {
+class _TokmoriAppState extends ConsumerState<TokmoriApp>
+    with WidgetsBindingObserver {
   final _navigatorKey = GlobalKey<NavigatorState>();
+  Route<void>? _settingsRoute;
+
+  /// The mode the UI is built for. Separate from the saved `lastMode`,
+  /// which is written only once that mode is really on screen.
+  WindowMode _renderMode = WindowMode.dashboard;
+  WindowMode? _pendingMode;
+  bool _switching = false;
   final _shell = NativeShell();
   WindowController? _window;
   Timer? _windowRetry;
@@ -65,6 +75,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.desktop) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _initDesktop());
     }
@@ -78,11 +89,18 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
         if (_window != null) await _switchMode(WindowMode.widget);
       },
       onShowDashboard: () => _switchMode(WindowMode.dashboard),
+      onReduceMotionChanged: (v) => ref.read(reduceMotionProvider.notifier).set(v),
     );
+    final reduce = await _shell.reduceMotion();
+    if (!mounted) return;
+    ref.read(reduceMotionProvider.notifier).set(reduce);
     _hwnd = await _shell.windowHandle();
     if (!mounted) return;
     if (!await _attachWindow()) {
       logNoWindow();
+      // The runner keeps its window hidden for Dart; show the plain
+      // dashboard rather than nothing.
+      await _shell.show();
       // Keep trying in the background; until then the UI stays a plain
       // dashboard (see build) instead of a widget inside a big window.
       _windowRetry = Timer.periodic(const Duration(seconds: 3), (t) async {
@@ -138,8 +156,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
       writeSettings: (s) => ref.read(settingsProvider.notifier).set(s),
       onVisibilityChanged: (v) => ref.read(appVisibleProvider.notifier).set(v),
     )..onCloseToWidget = () => _switchMode(WindowMode.widget);
-    setState(() => _window = c);
-    await c.setMode(ref.read(settingsProvider).lastMode);
+    _window = c;
+    await _switchMode(ref.read(settingsProvider).lastMode);
     return true;
   }
 
@@ -174,7 +192,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
 
   void _maybeAutoUpdate() => ref.read(updateProvider.notifier).maybeProceed();
 
-  void _refresh() => unawaited(ref.read(pollerProvider).refreshNow());
+  void _refresh() => unawaited(ref.read(refreshingProvider.notifier).run());
 
   /// The only real exit (tray "종료", widget menu "종료", update restart).
   /// Stops new work, writes what is pending, then closes the window,
@@ -201,13 +219,116 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
     await _shell.quit();
   }
 
+  /// Switches between dashboard and widget. Requests are serialised; while
+  /// one runs, further ones collapse into the last destination.
   Future<void> _switchMode(WindowMode m) async {
     if (_quitting) return;
-    _navigatorKey.currentState?.popUntil((r) => r.isFirst);
+    _pendingMode = m;
+    if (_switching) return;
+    _switching = true;
+    try {
+      while (_pendingMode != null && !_quitting && mounted) {
+        final next = _pendingMode!;
+        _pendingMode = null;
+        await _applyMode(next);
+      }
+    } finally {
+      _switching = false;
+    }
+  }
+
+  /// One switch: hide, re-frame, build the target page at the new size,
+  /// wait until that frame is drawn, then show. Only then is the mode saved.
+  Future<void> _applyMode(WindowMode m) async {
+    final w = _window;
+    if (w == null) {
+      await _saveMode(m);
+      return;
+    }
+    if (w.mode == m && _renderMode == m) {
+      w.show();
+      await _saveMode(m);
+      return;
+    }
+    // Leave the settings page without its pop animation (hidden anyway).
+    final route = _settingsRoute;
+    if (route != null && route.isActive) {
+      _navigatorKey.currentState?.removeRoute(route);
+    }
+    _settingsRoute = null;
+    w.dashboardBackground = _background();
+    await w.place(m);
+    if (!mounted) return;
+    setState(() => _renderMode = m);
+    await _waitForSize(w);
+    if (!await _shell.waitForFrame()) {
+      stderr.writeln('window: frame not confirmed, showing anyway');
+    }
+    if (!mounted || _quitting) return;
+    w.show();
+    await _saveMode(m);
+  }
+
+  /// Waits (at most 400 ms) until Flutter's view has the window's client
+  /// size and a frame at that size has been built.
+  Future<void> _waitForSize(WindowController w) async {
+    final deadline = DateTime.now().add(const Duration(milliseconds: 400));
+    final view = View.of(context);
+    while (mounted) {
+      await WidgetsBinding.instance.endOfFrame;
+      final now = view.physicalSize / view.devicePixelRatio;
+      final want = w.contentSize;
+      if ((now.width - want.width).abs() <= 1.5 &&
+          (now.height - want.height).abs() <= 1.5) {
+        return;
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        stderr.writeln('window: view size did not settle');
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 16));
+    }
+  }
+
+  Future<void> _saveMode(WindowMode m) async {
+    if (ref.read(settingsProvider).lastMode == m) return;
     await ref
         .read(settingsProvider.notifier)
         .update((s) => s.copyWith(lastMode: m));
-    await _window?.setMode(m);
+  }
+
+  /// The dashboard's background in the current theme (what the native
+  /// window shows before Flutter paints).
+  Color _background() {
+    final mode = ref.read(settingsProvider).themeMode;
+    final dark = switch (mode) {
+      ThemeMode.dark => true,
+      ThemeMode.light => false,
+      ThemeMode.system =>
+        WidgetsBinding.instance.platformDispatcher.platformBrightness ==
+            Brightness.dark,
+    };
+    return (dark ? TokPalette.dark : TokPalette.light).background;
+  }
+
+  void _openSettings() {
+    final nav = _navigatorKey.currentState;
+    if (nav == null || (_settingsRoute?.isActive ?? false)) return;
+    final reduced = Motion.reduced(nav.context);
+    final route = settingsRoute(
+      reduced: reduced,
+      builder: (_) => SettingsPage(
+        onSwitchToWidget: () => _switchMode(WindowMode.widget),
+        extra: const UpdateSettingsTile(),
+      ),
+    );
+    _settingsRoute = route;
+    unawaited(nav.push(route));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    ref.read(appVisibleProvider.notifier).setLifecycle(state);
   }
 
   void _applyAutostart(bool enabled) {
@@ -291,6 +412,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _windowRetry?.cancel();
     _disposeWidgetMenu();
     _tray?.dispose();
@@ -333,11 +455,10 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
     final stage = moriStageFor(shown.values);
     final summary = moriSummary(shown, ref.watch(nowProvider).toUtc());
     final fetched = latestFetch(shown.values);
-    // Without a native window (not found yet) the window cannot become a
-    // widget, so the dashboard is shown whatever the saved mode.
-    final mode = widget.desktop && _window == null
-        ? WindowMode.dashboard
-        : settings.lastMode;
+    // On the desktop the mode on screen is switched by _applyMode (the
+    // dashboard until the native window is found); tests follow the saved
+    // mode directly.
+    final mode = widget.desktop ? _renderMode : settings.lastMode;
     final Widget home = mode == WindowMode.widget
         ? WidgetPage(
             providers: providers,
@@ -359,25 +480,18 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
             providers: providers,
             showRemaining: settings.showRemaining,
             bottom: settings.showMori
-                ? Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 0, 160, 6),
+                ? (h) => Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 160, 0),
                     child: Mori(
                       stage: stage,
                       summary: summary,
-                      height: 72,
+                      height: math.min(72, h),
                       lookUpKey: fetched,
                     ),
                   )
                 : null,
             banner: const UpdateBanner(),
-            onOpenSettings: () => _navigatorKey.currentState?.push(
-              MaterialPageRoute<void>(
-                builder: (_) => SettingsPage(
-                  onSwitchToWidget: () => _switchMode(WindowMode.widget),
-                  extra: const UpdateSettingsTile(),
-                ),
-              ),
-            ),
+            onOpenSettings: _openSettings,
           );
 
     return TickerMode(
@@ -389,6 +503,19 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
         theme: tokTheme(Brightness.light),
         darkTheme: tokTheme(Brightness.dark),
         themeMode: settings.themeMode,
+        // A theme change swaps every colour in one frame (no low-contrast
+        // in-between).
+        themeAnimationDuration: Duration.zero,
+        builder: (context, child) {
+          final mq = MediaQuery.of(context);
+          final reduce = ref.watch(reduceMotionProvider);
+          return MediaQuery(
+            data: mq.copyWith(
+              disableAnimations: mq.disableAnimations || reduce,
+            ),
+            child: child!,
+          );
+        },
         home: home,
       ),
     );

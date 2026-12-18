@@ -111,17 +111,21 @@ class WindowController {
   /// widget mode instead of exiting.
   VoidCallback? onCloseToWidget;
 
-  Future<void> setMode(WindowMode m) async {
-    if (_mode == m) {
-      show();
-      return;
-    }
+  /// Puts the (hidden) window into mode [m]: frame, flags and bounds, but
+  /// does not show it. The app shows it with [show] once the first frame of
+  /// [m] is drawn at the new size, so neither a dashboard squeezed into the
+  /// widget's bounds nor a widget with a title bar is ever on screen.
+  Future<void> place(WindowMode m) async {
+    if (_mode == m) return;
     // Keep a placement the user just made in the mode being left.
     await flushBounds();
     final gen = ++_generation;
     _transitioning = true;
     _transitionEnd?.cancel();
     try {
+      // Hidden for the switch only: not a tray hide, so the app stays
+      // "visible" (no paused UI, no auto-install).
+      if (_window.isVisible) _window.hide();
       final s = readSettings();
       final saved = _savedRect(s, m);
       if (m == WindowMode.widget) {
@@ -141,7 +145,6 @@ class WindowController {
         _window.bounds = (saved ?? _defaultWidgetRect()).toNative();
         _mode = m;
         await applyPin(s.widgetPin);
-        _window.showInactive();
       } else {
         _window.isAlwaysOnBottom = false;
         _window.isAlwaysOnTop = false;
@@ -151,7 +154,7 @@ class WindowController {
         _window.isMaximizable = true;
         _window.isVisibleInTaskbar = true;
         _window.hasShadow = true;
-        _window.backgroundColor = const Color(0xFFFFF8EC).toNative();
+        _window.backgroundColor = _dashboardBackground.toNative();
         if (na.Window.isCornerPreferenceSupported()) {
           _window.setCornerPreference(na.WindowCornerPreference.default_);
         }
@@ -159,10 +162,7 @@ class WindowController {
         _window.bounds = (saved ?? _centered(dashboardSize)).toNative();
         _window.title = '토큰모리';
         _mode = m;
-        _window.show();
-        _window.focus();
       }
-      onVisibilityChanged(true);
     } finally {
       // Moves caused by the switch itself are not user placements.
       _transitionEnd = Timer(const Duration(milliseconds: 600), () {
@@ -170,6 +170,16 @@ class WindowController {
       });
     }
   }
+
+  /// Background behind the dashboard before Flutter paints (light or dark).
+  Color _dashboardBackground = const Color(0xFFFFF8EC);
+  set dashboardBackground(Color c) {
+    _dashboardBackground = c;
+    if (_mode == WindowMode.dashboard) _window.backgroundColor = c.toNative();
+  }
+
+  /// Logical size of the client area Flutter draws into.
+  Size get contentSize => _window.contentSize.toSize();
 
   /// Desktop pin = always on bottom; only applies in widget mode.
   Future<void> applyPin(WidgetPin pin) async {
@@ -189,6 +199,7 @@ class WindowController {
       final pin = readSettings().widgetPin;
       unawaited(applyPin(pin));
     } else {
+      if (_window.isMinimized) _window.restore();
       _window.show();
       _window.focus();
     }
@@ -212,7 +223,7 @@ class WindowController {
         if (cb != null) {
           cb();
         } else {
-          unawaited(setMode(WindowMode.widget));
+          unawaited(place(WindowMode.widget).then((_) => show()));
         }
       case WindowMovedEvent() || WindowResizedEvent():
         _scheduleBoundsSave();

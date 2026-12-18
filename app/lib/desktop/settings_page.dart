@@ -1,12 +1,51 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import '../settings.dart';
+import '../shared/motion.dart';
 import '../shared/provider_meta.dart';
 import '../shared/theme.dart';
 
 const thresholdChoices = [50, 60, 70, 80, 90, 95, 100];
+
+/// The settings page slides in 16 px from the right and fades in; on the way
+/// back it moves 12 px right and fades out. The page behind stays still.
+/// Esc goes back. Reduced motion pushes and pops at once.
+Route<void> settingsRoute({
+  required WidgetBuilder builder,
+  bool reduced = false,
+}) => PageRouteBuilder<void>(
+  transitionDuration: reduced ? Duration.zero : Motion.change,
+  reverseTransitionDuration: reduced ? Duration.zero : Motion.base,
+  pageBuilder: (context, _, _) => CallbackShortcuts(
+    bindings: {
+      const SingleActivator(LogicalKeyboardKey.escape): () =>
+          Navigator.of(context).maybePop(),
+    },
+    child: FocusScope(autofocus: true, child: builder(context)),
+  ),
+  transitionsBuilder: (context, animation, _, child) {
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: Motion.enter,
+      reverseCurve: Motion.exit,
+    );
+    return AnimatedBuilder(
+      animation: curved,
+      child: child,
+      builder: (context, child) {
+        final back = animation.status == AnimationStatus.reverse;
+        final dx = (back ? 12.0 : 16.0) * (1 - curved.value);
+        return Opacity(
+          opacity: curved.value.clamp(0.0, 1.0),
+          child: Transform.translate(offset: Offset(dx, 0), child: child),
+        );
+      },
+    );
+  },
+);
 
 /// Every [Settings] field. Changes are saved immediately; the app root
 /// applies them (poll interval, providers, autostart, pin, theme).

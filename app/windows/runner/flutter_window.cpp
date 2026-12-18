@@ -3,10 +3,31 @@
 #include <flutter/method_result_functions.h>
 #include <flutter/standard_method_codec.h>
 
+#include <memory>
 #include <optional>
+#include <string>
 
 #include "app_ids.h"
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+
+// Shows the window anyway when Dart never took it over (it failed to start),
+// so the app does not run invisibly.
+constexpr UINT_PTR kShowFallbackTimer = 0x70A1;
+constexpr UINT kShowFallbackMs = 10000;
+
+// Windows "Animation effects" off (Settings > Accessibility > Visual effects).
+// The Windows embedder does not pass this on to Flutter's MediaQuery.
+bool ClientAreaAnimationOff() {
+  BOOL on = TRUE;
+  if (!::SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0)) {
+    return false;
+  }
+  return !on;
+}
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -37,26 +58,42 @@ bool FlutterWindow::OnCreate() {
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) {
-        if (call.method_name() == "quit") {
+        const std::string& method = call.method_name();
+        if (method == "quit") {
           result->Success();
           AllowCloseAndClose();
-        } else if (call.method_name() == "hwnd") {
+        } else if (method == "hwnd") {
+          // Dart is up and decides when the window is shown (once its
+          // first frame in the saved mode is drawn).
+          ::KillTimer(GetHandle(), kShowFallbackTimer);
           result->Success(flutter::EncodableValue(
               static_cast<int64_t>(reinterpret_cast<intptr_t>(GetHandle()))));
+        } else if (method == "waitForFrame") {
+          // Answers once the next frame has been drawn, so Dart can show a
+          // hidden window without a half laid out first frame.
+          std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>
+              pending(std::move(result));
+          flutter_controller_->engine()->SetNextFrameCallback(
+              [pending]() { pending->Success(); });
+          flutter_controller_->ForceRedraw();
+        } else if (method == "show") {
+          ::KillTimer(GetHandle(), kShowFallbackTimer);
+          Show();
+          ::SetForegroundWindow(GetHandle());
+          result->Success();
+        } else if (method == "reduceMotion") {
+          reduce_motion_ = ClientAreaAnimationOff();
+          result->Success(flutter::EncodableValue(reduce_motion_));
         } else {
           result->NotImplemented();
         }
       });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
-  flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
-  });
-
-  // Flutter can complete the first frame before the "show window" callback is
-  // registered. The following call ensures a frame is pending to ensure the
-  // window is shown. It is a no-op if the first frame hasn't completed yet.
-  flutter_controller_->ForceRedraw();
+  // The window stays hidden until Dart has drawn the saved mode (widget or
+  // dashboard) at its final size; see NativeShell.waitForFrame.
+  ::SetTimer(GetHandle(), kShowFallbackTimer, kShowFallbackMs, nullptr);
+  reduce_motion_ = ClientAreaAnimationOff();
 
   return true;
 }
@@ -104,6 +141,23 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       channel_->InvokeMethod("showDashboard", nullptr);
     }
     return 0;
+  }
+  if (message == WM_TIMER && wparam == kShowFallbackTimer) {
+    ::KillTimer(hwnd, kShowFallbackTimer);
+    if (!::IsWindowVisible(hwnd)) {
+      Show();
+    }
+    return 0;
+  }
+  if (message == WM_SETTINGCHANGE && wparam == SPI_SETCLIENTAREAANIMATION &&
+      channel_) {
+    const bool reduce = ClientAreaAnimationOff();
+    if (reduce != reduce_motion_) {
+      reduce_motion_ = reduce;
+      channel_->InvokeMethod(
+          "reduceMotionChanged",
+          std::make_unique<flutter::EncodableValue>(reduce));
+    }
   }
   if (message == WM_ENDSESSION && wparam) {
     // Windows is logging off or shutting down: do not block it.

@@ -171,7 +171,9 @@ void main() {
     final poller = container.read(pollerProvider);
     expect(poller.interval, const Duration(minutes: 5));
     expect([for (final c in collectors) c.calls], [1, 1, 1]);
-    expect(find.text('42%'), findsOneWidget);
+    await t.pump(const Duration(seconds: 1));
+    // Centre and legend count to the same value.
+    expect(find.text('42%'), findsNWidgets(2));
 
     await t.tap(find.byTooltip('설정'));
     await t.pumpAndSettle();
@@ -211,12 +213,12 @@ void main() {
       );
       await t.pump();
       expect(find.text('3분 전 갱신'), findsOneWidget);
-      expect(find.text('리셋 35분'), findsOneWidget);
+      expect(find.text('35분'), findsOneWidget);
 
       now = now.add(const Duration(minutes: 10));
       await t.pump(NowTicker.period);
       expect(find.text('13분 전 갱신'), findsOneWidget);
-      expect(find.text('리셋 25분'), findsOneWidget);
+      expect(find.text('25분'), findsOneWidget);
 
       final container = ProviderScope.containerOf(
         t.element(find.byType(DashboardPage)),
@@ -231,7 +233,7 @@ void main() {
       container.read(appVisibleProvider.notifier).set(true);
       await t.pump();
       expect(find.text('23분 전 갱신'), findsOneWidget);
-      expect(find.text('리셋 15분'), findsOneWidget);
+      expect(find.text('15분'), findsOneWidget);
     },
   );
 }

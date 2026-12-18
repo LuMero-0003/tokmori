@@ -1,184 +1,343 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+import 'motion.dart';
 import 'provider_meta.dart';
 import 'theme.dart';
+import 'usage_motion.dart';
 import 'usage_ring.dart';
 
+/// Ring diameter for a card (motion spec §7 P1): at most 180, the card's
+/// inner width, and what the card height [minHeight] leaves after the title,
+/// legend and [extras] rows; at least 140; even.
+double cardRingSize({
+  required double cardWidth,
+  required double minHeight,
+  int extras = 0,
+}) {
+  final fromHeight = (minHeight - 152 - 24 * extras).clamp(140, double.infinity);
+  final d = [180.0, cardWidth - 32, fromHeight.toDouble()].reduce(
+    (a, b) => a < b ? a : b,
+  );
+  final even = (d / 2).floorToDouble() * 2;
+  return even < 72 ? 72 : even;
+}
+
 /// One provider: title, layered ring, legend rows, extras and status line.
-class ProviderCard extends StatelessWidget {
+/// With no [snapshot] yet it shows the loading state in the same frame
+/// (dashed ring, "—", "불러오는 중…"), so the first values fill in place.
+class ProviderCard extends StatefulWidget {
   const ProviderCard({
     super.key,
-    required this.snapshot,
+    this.snapshot,
+    ProviderId? provider,
     this.showRemaining = false,
     this.now,
-    this.ringSize = 132,
-  });
+    this.ringSize = 178,
+    this.compact = false,
+    this.fillDelay = Duration.zero,
+  }) : assert(snapshot != null || provider != null),
+       _provider = provider;
 
-  final ProviderSnapshot snapshot;
+  final ProviderSnapshot? snapshot;
+  final ProviderId? _provider;
   final bool showRemaining;
 
-  /// Diameter of the layered ring. The card itself has no LayoutBuilder so
-  /// it can sit inside an IntrinsicHeight row.
+  /// Diameter of the layered ring. The card has no LayoutBuilder so it can
+  /// sit inside an IntrinsicHeight row; it needs a bounded height (spare
+  /// height goes above and below the ring).
   final double ringSize;
+
+  /// Small window: tighter padding and type.
+  final bool compact;
+
+  /// Delay of the first fill (the card's place in the stagger).
+  final Duration fillDelay;
 
   /// Clock for countdowns; defaults to the current time.
   final DateTime? now;
 
+  ProviderId get provider => snapshot?.provider ?? _provider!;
+
+  @override
+  State<ProviderCard> createState() => _ProviderCardState();
+}
+
+class _ProviderCardState extends State<ProviderCard> {
+  bool _hover = false;
+
   @override
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
-    final now = this.now ?? DateTime.now().toUtc();
-    final stale = snapshot.status != SnapshotStatus.ok;
-    final sel = selectRings(snapshot.windows);
-    final plan = planLabel(snapshot.plan);
-    final title = plan == null
-        ? providerName(snapshot.provider)
-        : '${providerName(snapshot.provider)} · $plan';
+    final snap = widget.snapshot;
+    final now = widget.now ?? DateTime.now().toUtc();
+    final compact = widget.compact;
+    final stale = snap != null && snap.status != SnapshotStatus.ok;
+    final sel = selectRings(snap?.windows ?? const []);
+    final copy = snap == null ? null : statusCopy(snap, now);
+    final hasValues = sel.outer != null;
+    final plan = planLabel(snap?.plan);
 
-    final outer = sel.outer;
-    final inner = sel.inner;
-    final status = snapshot.status == SnapshotStatus.ok
-        ? ''
-        : statusText(snapshot);
+    final title = Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(text: providerName(widget.provider)),
+          if (plan != null)
+            TextSpan(
+              text: ' · $plan',
+              style: TextStyle(
+                fontSize: compact ? 17 : 18,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+        ],
+      ),
+      style: TextStyle(
+        fontSize: compact ? 17 : 20,
+        height: compact ? 24 / 17 : 28 / 20,
+        fontWeight: compact ? FontWeight.w700 : FontWeight.w800,
+        color: palette.text,
+      ),
+    );
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: palette.card,
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: palette.shadow,
-            blurRadius: 16,
-            offset: const Offset(0, 4),
+    // The ring slot keeps its size in every state.
+    final Widget ringSlot;
+    final String slotKey;
+    if (snap == null) {
+      slotKey = 'loading';
+      ringSlot = UsageRing(
+        selection: const RingSelection(),
+        stale: false,
+        loading: true,
+        size: widget.ringSize,
+      );
+    } else if (!hasValues) {
+      slotKey = 'status';
+      ringSlot = SizedBox.square(
+        dimension: widget.ringSize,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(copy!.icon, size: 28, color: palette.mutedText),
+            const SizedBox(height: 8),
+            Text(
+              copy.title,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 14,
+                height: 20 / 14,
+                fontWeight: FontWeight.w700,
+                color: palette.text,
+              ),
+            ),
+          ],
+        ),
+      );
+    } else {
+      slotKey = 'values';
+      ringSlot = UsageRing(
+        selection: sel,
+        stale: stale,
+        showRemaining: widget.showRemaining,
+        size: widget.ringSize,
+      );
+    }
+
+    final rows = <Widget>[];
+    if (snap == null) {
+      rows.add(
+        _StatusLine(
+          icon: Icons.hourglass_empty_rounded,
+          title: '불러오는 중…',
+          detail: '',
+        ),
+      );
+    } else if (!hasValues) {
+      rows.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Text(
+            copy!.detail,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 13,
+              height: 18 / 13,
+              fontWeight: FontWeight.w600,
+              color: palette.mutedText,
+            ),
+          ),
+        ),
+      );
+    } else {
+      final outer = sel.outer!;
+      final inner = sel.inner;
+      rows.add(
+        _LimitRow(
+          key: const ValueKey('legend-outer'),
+          window: outer,
+          stale: stale,
+          showRemaining: widget.showRemaining,
+          now: now,
+        ),
+      );
+      if (inner != null) {
+        rows
+          ..add(Divider(height: 1, thickness: 1, color: palette.divider))
+          ..add(
+            _LimitRow(
+              key: const ValueKey('legend-inner'),
+              window: inner,
+              stale: stale,
+              showRemaining: widget.showRemaining,
+              now: now,
+            ),
+          );
+      } else if (sel.extras.isEmpty) {
+        rows
+          ..add(Divider(height: 1, thickness: 1, color: palette.divider))
+          ..add(
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 6, 0, 6),
+              child: Text(
+                '${outer.label} 한도만 제공',
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 20 / 13,
+                  fontWeight: FontWeight.w600,
+                  color: palette.mutedText,
+                ),
+              ),
+            ),
+          );
+      }
+      for (final w in sel.extras) {
+        rows.add(
+          _LimitRow(
+            key: ValueKey('extra-${w.id}'),
+            window: w,
+            stale: stale,
+            showRemaining: widget.showRemaining,
+            now: now,
+            extra: true,
+          ),
+        );
+      }
+      if (copy != null) {
+        rows.add(
+          _StatusLine(icon: copy.icon, title: copy.title, detail: copy.detail),
+        );
+      }
+    }
+
+    final fast = Motion.of(context, Motion.fast);
+    final body = Padding(
+      padding: compact
+          ? const EdgeInsets.all(12)
+          : const EdgeInsets.fromLTRB(16, 16, 16, 12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(minHeight: compact ? 24 : 28),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: EdgeInsets.only(top: compact ? 1 : 0),
+                  child: Icon(
+                    providerIcon(widget.provider),
+                    color: TokColors.accent,
+                    size: compact ? 22 : 28,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(child: title),
+              ],
+            ),
+          ),
+          SizedBox(height: compact ? 12 : 16),
+          // Free height goes above and below the ring in equal parts.
+          Expanded(
+            child: Center(
+              child: AnimatedSwitcher(
+                duration: fast,
+                switchInCurve: Motion.enter,
+                switchOutCurve: Motion.exit,
+                child: KeyedSubtree(key: ValueKey(slotKey), child: ringSlot),
+              ),
+            ),
+          ),
+          SizedBox(height: compact ? 12 : 16),
+          AnimatedSwitcher(
+            duration: fast,
+            switchInCurve: Motion.enter,
+            switchOutCurve: Motion.exit,
+            layoutBuilder: (current, previous) => Stack(
+              alignment: Alignment.topCenter,
+              children: [...previous, ?current],
+            ),
+            child: Column(
+              key: ValueKey(slotKey),
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: rows,
+            ),
           ),
         ],
       ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  providerIcon(snapshot.provider),
-                  color: TokColors.accent,
-                  size: 22,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800,
-                      color: palette.text,
-                    ),
-                  ),
-                ),
-              ],
+    );
+
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: AnimatedContainer(
+        duration: fast,
+        curve: _hover ? Motion.enter : Motion.exit,
+        decoration: BoxDecoration(
+          color: palette.card,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: _hover
+                ? TokColors.accent.withValues(alpha: 0.40)
+                : palette.cardOutline,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: palette.shadow,
+              blurRadius: 16,
+              offset: const Offset(0, 4),
             ),
-            const SizedBox(height: 12),
-            Center(
-              child: UsageRing(
-                selection: sel,
-                stale: stale,
-                showRemaining: showRemaining,
-                size: ringSize,
-              ),
-            ),
-            const SizedBox(height: 12),
-            if (outer != null)
-              _LegendRow(
-                key: const ValueKey('legend-outer'),
-                window: outer,
-                stale: stale,
-                showRemaining: showRemaining,
-                now: now,
-              ),
-            if (inner != null) ...[
-              Divider(height: 10, thickness: 1, color: palette.divider),
-              _LegendRow(
-                key: const ValueKey('legend-inner'),
-                window: inner,
-                stale: stale,
-                showRemaining: showRemaining,
-                now: now,
-              ),
-            ],
-            if (outer != null && inner == null && sel.extras.isEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 4, left: 18),
-                child: Text(
-                  '${outer.label} 한도만 제공',
-                  style: TextStyle(fontSize: 12, color: palette.mutedText),
-                ),
-              ),
-            for (final w in sel.extras)
-              _ExtraRow(
-                window: w,
-                stale: stale,
-                showRemaining: showRemaining,
-                now: now,
-              ),
-            if (status.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(
-                      snapshot.status == SnapshotStatus.stale
-                          ? Icons.history_rounded
-                          : Icons.info_outline_rounded,
-                      size: 15,
-                      color: palette.mutedText,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        status,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: palette.mutedText,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
           ],
+        ),
+        child: UsageAnimator(
+          targets: usageTargets(
+            snap?.windows ?? const [],
+            stale: stale,
+            showRemaining: widget.showRemaining,
+          ),
+          showRemaining: widget.showRemaining,
+          fillDelay: widget.fillDelay,
+          innerId: sel.inner?.id,
+          cachedOnly: stale,
+          child: body,
         ),
       ),
     );
   }
 }
 
-class _Dot extends StatelessWidget {
-  const _Dot(this.color, {this.size = 9});
-  final Color color;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-  );
-}
-
-/// `● 5시간 42% · 리셋 2시간 10분`
-class _LegendRow extends StatelessWidget {
-  const _LegendRow({
+/// `● 5시간  42%  리셋 2시간 10분`: dot, name and number on one line; the
+/// reset time follows, or wraps under the name when there is no room.
+/// Nothing is cut off.
+class _LimitRow extends StatelessWidget {
+  const _LimitRow({
     super.key,
     required this.window,
     required this.stale,
     required this.showRemaining,
     required this.now,
+    this.extra = false,
   });
 
   final UsageWindow window;
@@ -186,44 +345,78 @@ class _LegendRow extends StatelessWidget {
   final bool showRemaining;
   final DateTime now;
 
+  /// A model-specific limit under the rings: smaller and muted.
+  final bool extra;
+
   @override
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
-    final countdown = formatCountdown(window.resetAt, now);
-    final label = showRemaining ? '${window.label} 남음' : window.label;
+    final time = resetText(window, now, stale: stale);
+    final label = showRemaining && !extra
+        ? '${window.label} 남음'
+        : window.label;
+    final nameStyle = TextStyle(
+      fontSize: extra ? 13 : 14,
+      height: extra ? 18 / 13 : 20 / 14,
+      fontWeight: FontWeight.w600,
+      color: extra ? palette.mutedText : palette.text,
+    );
+    final valueStyle = TextStyle(
+      fontSize: extra ? 13 : 15,
+      height: extra ? 18 / 13 : 20 / 15,
+      fontWeight: extra ? FontWeight.w700 : FontWeight.w800,
+      color: extra ? palette.mutedText : palette.text,
+    );
+    final timeStyle = TextStyle(
+      fontSize: 13,
+      height: extra ? 18 / 13 : 20 / 13,
+      fontWeight: FontWeight.w600,
+      color: palette.mutedText,
+    );
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
+      padding: EdgeInsets.symmetric(vertical: extra ? 3 : 6),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _Dot(ringColorFor(window.usedPercent, stale: stale)),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Text.rich(
-              TextSpan(
-                children: [
-                  TextSpan(
-                    text: '$label ',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  TextSpan(
-                    text: percentText(
-                      window.usedPercent,
-                      showRemaining: showRemaining,
-                    ),
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  if (countdown.isNotEmpty)
-                    TextSpan(
-                      text: countdown == '곧 갱신'
-                          ? ' · 곧 갱신'
-                          : ' · 리셋 $countdown',
-                      style: TextStyle(color: palette.mutedText),
-                    ),
-                ],
+          SizedBox(
+            width: 12,
+            height: extra ? 18 : 20,
+            child: Center(
+              child: UsageDot(
+                window.id,
+                size: extra ? 6 : 10,
+                fallback: ringColorFor(window.usedPercent, stale: stale),
               ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 13.5, color: palette.text),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minWidth: 44),
+                        child: Text(label, style: nameStyle),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(minWidth: 40),
+                      child: UsagePercent(
+                        window.id,
+                        style: valueStyle,
+                        align: TextAlign.right,
+                      ),
+                    ),
+                  ],
+                ),
+                if (time.isNotEmpty) Text(time, style: timeStyle),
+              ],
             ),
           ),
         ],
@@ -232,45 +425,56 @@ class _LegendRow extends StatelessWidget {
   }
 }
 
-/// `· 주간 · Fable 5%` for windows that are not on the rings.
-class _ExtraRow extends StatelessWidget {
-  const _ExtraRow({
-    required this.window,
-    required this.stale,
-    required this.showRemaining,
-    required this.now,
+/// "리셋 2시간 10분", "곧 갱신", "갱신 대기" (a cached value whose reset has
+/// passed) or "" without a reset time. Time never resets a value.
+String resetText(UsageWindow w, DateTime now, {required bool stale}) {
+  final r = w.resetAt;
+  if (r == null) return '';
+  if (stale && !r.isAfter(now)) return '갱신 대기';
+  final left = formatCountdown(r, now);
+  return left == '곧 갱신' ? left : '리셋 $left';
+}
+
+/// A 16 px icon with a line or two of muted text (loading, old values).
+class _StatusLine extends StatelessWidget {
+  const _StatusLine({
+    required this.icon,
+    required this.title,
+    required this.detail,
   });
 
-  final UsageWindow window;
-  final bool stale;
-  final bool showRemaining;
-  final DateTime now;
+  final IconData icon;
+  final String title;
+  final String detail;
 
   @override
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
-    final countdown = formatCountdown(window.resetAt, now);
-    final pct = percentText(window.usedPercent, showRemaining: showRemaining);
+    final style = TextStyle(
+      fontSize: 13,
+      height: 18 / 13,
+      fontWeight: FontWeight.w600,
+      color: palette.mutedText,
+    );
     return Padding(
-      padding: const EdgeInsets.only(top: 4),
+      padding: const EdgeInsets.only(top: 8),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SizedBox(width: 2),
-          _Dot(ringColorFor(window.usedPercent, stale: stale), size: 6),
-          const SizedBox(width: 11),
-          Flexible(
-            child: Text(
-              '${window.label} $pct',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12.5, color: palette.mutedText),
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(icon, size: 16, color: palette.mutedText),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: style),
+                if (detail.isNotEmpty) Text(detail, style: style),
+              ],
             ),
           ),
-          if (countdown.isNotEmpty)
-            Text(
-              ' · $countdown',
-              style: TextStyle(fontSize: 12, color: palette.mutedText),
-            ),
         ],
       ),
     );

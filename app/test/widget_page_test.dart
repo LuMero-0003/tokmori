@@ -29,6 +29,8 @@ Future<void> pumpWidgetPage(
     ),
   );
   await t.pump();
+  // Let the first fill finish.
+  await t.pump(const Duration(seconds: 1));
 }
 
 void main() {
@@ -42,7 +44,8 @@ void main() {
     expect(find.text('42%'), findsOneWidget);
     expect(find.text('87%'), findsOneWidget);
     expect(find.text('20%'), findsOneWidget);
-    expect(find.text('리셋 35분'), findsOneWidget);
+    expect(find.text('리셋'), findsOneWidget);
+    expect(find.text('35분'), findsOneWidget);
   });
 
   testWidgets('a disabled provider is absent', (t) async {
@@ -54,7 +57,7 @@ void main() {
     expect(find.text('X'), findsNothing);
     expect(find.text('87%'), findsNothing);
     // Without Codex the soonest window at 50 %+ is Claude's weekly.
-    expect(find.text('리셋 3일 8시간'), findsOneWidget);
+    expect(find.text('3일 8시간'), findsOneWidget);
   });
 
   test('widgetCountdown falls back to the soonest overall', () {
@@ -63,3 +66,4 @@ void main() {
     expect(widgetCountdown(const [], fixedNow), '');
   });
 }
+

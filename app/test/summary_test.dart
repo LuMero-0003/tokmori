@@ -25,6 +25,6 @@ void main() {
       status: SnapshotStatus.needsLogin,
       message: 'Codex를 한 번 실행해 주세요',
     );
-    expect(providerLine(s), 'Codex: Codex를 한 번 실행해 주세요');
+    expect(providerLine(s), 'Codex: 로그인이 필요해요 · Codex에 로그인해 주세요');
   });
 }

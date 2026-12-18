@@ -6,18 +6,13 @@ import 'package:tokmori_core/tokmori_core.dart';
 
 import '../app_state.dart';
 import '../shared/mori_sprites.dart';
+import '../shared/motion.dart';
 import '../shared/provider_card.dart';
 import '../shared/provider_meta.dart';
+import '../shared/refresh_glyph.dart';
 import '../shared/theme.dart';
 
-/// "방금 갱신", "3분 전 갱신", "2시간 전 갱신", "1일 전 갱신".
-String updatedAgoText(DateTime fetchedAt, DateTime now) {
-  final ago = now.difference(fetchedAt);
-  if (ago < const Duration(minutes: 1)) return '방금 갱신';
-  if (ago < const Duration(hours: 1)) return '${ago.inMinutes}분 전 갱신';
-  if (ago < const Duration(days: 1)) return '${ago.inHours}시간 전 갱신';
-  return '${ago.inDays}일 전 갱신';
-}
+export '../shared/provider_meta.dart' show updatedAgoText;
 
 /// Newest `fetchedAt` among snapshots that are currently fresh.
 DateTime? lastUpdated(Iterable<ProviderSnapshot> snaps) {
@@ -29,7 +24,37 @@ DateTime? lastUpdated(Iterable<ProviderSnapshot> snaps) {
   return best;
 }
 
-class DashboardPage extends ConsumerStatefulWidget {
+/// The bottom line: when the shown providers last succeeded. A failure
+/// time never counts as a success.
+String updatedLine(Iterable<ProviderSnapshot> snaps, DateTime now) {
+  final ok = lastUpdated(snaps);
+  if (ok != null) return updatedAgoText(ok, now);
+  DateTime? cached;
+  for (final s in snaps) {
+    if (s.windows.isEmpty) continue;
+    if (cached == null || s.fetchedAt.isAfter(cached)) cached = s.fetchedAt;
+  }
+  if (cached == null) return '갱신 대기 중';
+  final ago = updatedAgoText(cached, now);
+  return ago == '방금 갱신'
+      ? '마지막 성공 방금 전'
+      : '마지막 성공 ${ago.replaceAll(' 갱신', '')}';
+}
+
+/// Small window layout (motion spec §7 P0): below 720 wide or 480 high.
+bool isCompact(Size window) => window.width < 720 || window.height < 480;
+
+/// Columns of cards for a window [width] and [count] cards.
+int cardColumns(double width, int count) {
+  final max = width >= 720
+      ? 3
+      : width >= 560
+      ? 2
+      : 1;
+  return math.max(1, math.min(max, count));
+}
+
+class DashboardPage extends ConsumerWidget {
   const DashboardPage({
     super.key,
     this.onOpenSettings,
@@ -45,35 +70,22 @@ class DashboardPage extends ConsumerStatefulWidget {
   final List<ProviderId> providers;
   final bool showRemaining;
 
-  /// Content of the bottom strip's left side (Mori lives here).
-  final Widget? bottom;
+  /// Builds the bottom strip's left side (Mori) for a strip of the given
+  /// height; null when Mori is off.
+  final Widget Function(double height)? bottom;
 
   /// Shown under the header (update notice).
   final Widget? banner;
 
   @override
-  ConsumerState<DashboardPage> createState() => _DashboardPageState();
-}
-
-class _DashboardPageState extends ConsumerState<DashboardPage> {
-  bool _refreshing = false;
-
-  Future<void> _refresh() async {
-    if (_refreshing) return;
-    setState(() => _refreshing = true);
-    try {
-      await ref.read(pollerProvider).refreshNow();
-    } finally {
-      if (mounted) setState(() => _refreshing = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = TokPalette.of(context);
-    final now = ref.watch(nowProvider).toUtc();
-    final snaps = ref.watch(snapshotsProvider).value ?? const {};
-    final updated = lastUpdated(snaps.values);
+  Widget build(BuildContext context, WidgetRef ref) {
+    final size = MediaQuery.sizeOf(context);
+    final compact = isCompact(size);
+    final bottomHeight = bottom == null
+        ? 44.0
+        : compact
+        ? 64.0
+        : 88.0;
 
     return Scaffold(
       body: SafeArea(
@@ -81,38 +93,35 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _Header(
-              refreshing: _refreshing,
-              onRefresh: _refresh,
-              onOpenSettings: widget.onOpenSettings,
+              compact: compact,
+              onOpenSettings: onOpenSettings,
+              onRefresh: () => ref.read(refreshingProvider.notifier).run(),
             ),
-            ?widget.banner,
+            ?banner,
             Expanded(
               child: _Cards(
-                providers: widget.providers,
-                snapshots: snaps,
-                showRemaining: widget.showRemaining,
-                now: now,
+                providers: providers,
+                showRemaining: showRemaining,
+                compact: compact,
               ),
             ),
             SizedBox(
-              height: 84,
+              height: bottomHeight,
               child: Stack(
                 children: [
-                  if (widget.bottom != null)
-                    Positioned.fill(child: widget.bottom!),
-                  Positioned(
-                    right: 24,
-                    bottom: 14,
-                    child: Text(
-                      updated == null
-                          ? '갱신 대기 중'
-                          : updatedAgoText(updated, now),
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: palette.mutedText,
-                      ),
+                  if (bottom != null)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      top: 4,
+                      bottom: 4,
+                      child: RepaintBoundary(child: bottom!(bottomHeight - 8)),
                     ),
+                  Positioned(
+                    right: 20,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(child: _UpdatedText(providers: providers)),
                   ),
                 ],
               ),
@@ -124,188 +133,216 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
   }
 }
 
-class _Header extends StatelessWidget {
+/// "3분 전 갱신": swaps at once as time passes; a fresh success shows in
+/// the body colour and fades to the muted colour.
+class _UpdatedText extends ConsumerWidget {
+  const _UpdatedText({required this.providers});
+  final List<ProviderId> providers;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final palette = TokPalette.of(context);
+    final now = ref.watch(nowProvider).toUtc();
+    final snaps = ref.watch(snapshotsProvider).value ?? const {};
+    final shown = [
+      for (final id in providers)
+        if (snaps[id] != null) snaps[id]!,
+    ];
+    final ok = lastUpdated(shown);
+    final style = TextStyle(
+      fontSize: 16,
+      height: 22 / 16,
+      fontWeight: FontWeight.w700,
+      color: palette.mutedText,
+    );
+    return TweenAnimationBuilder<Color?>(
+      key: ValueKey(ok),
+      tween: ColorTween(
+        begin: ok == null ? palette.mutedText : palette.text,
+        end: palette.mutedText,
+      ),
+      duration: Motion.of(context, Motion.base),
+      curve: Motion.enter,
+      builder: (context, color, _) => Text(
+        updatedLine(shown, now),
+        style: style.copyWith(color: color),
+      ),
+    );
+  }
+}
+
+class _Header extends ConsumerWidget {
   const _Header({
-    required this.refreshing,
+    required this.compact,
     required this.onRefresh,
     required this.onOpenSettings,
   });
 
-  final bool refreshing;
+  final bool compact;
   final VoidCallback onRefresh;
   final VoidCallback? onOpenSettings;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final palette = TokPalette.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 14, 16, 6),
-      child: Row(
-        children: [
-          Image.asset(
-            MoriSprites.idle(MoriStage.calm),
-            width: 40,
-            height: 40,
-            filterQuality: FilterQuality.none,
-            isAntiAlias: false,
-            errorBuilder: (_, _, _) => const SizedBox(width: 40),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            '토큰모리',
-            style: TextStyle(
-              fontSize: 24,
-              fontWeight: FontWeight.w900,
-              color: palette.text,
-              letterSpacing: -0.5,
+    final busy = ref.watch(refreshingProvider);
+    final pad = compact ? 16.0 : 20.0;
+    return SizedBox(
+      height: compact ? 52 : 64,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(pad, 0, pad - 8, 0),
+        child: Row(
+          children: [
+            Image.asset(
+              MoriSprites.idle(MoriStage.calm),
+              width: compact ? 32 : 40,
+              height: compact ? 32 : 40,
+              filterQuality: FilterQuality.none,
+              isAntiAlias: false,
+              errorBuilder: (_, _, _) => SizedBox(width: compact ? 32 : 40),
             ),
-          ),
-          const Spacer(),
-          IconButton(
-            tooltip: '새로고침',
-            onPressed: refreshing ? null : onRefresh,
-            icon: refreshing
-                ? const SizedBox.square(
-                    dimension: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2.4),
-                  )
-                : Icon(Icons.refresh_rounded, color: palette.text),
-          ),
-          if (onOpenSettings != null)
+            const SizedBox(width: 8),
+            Text(
+              '토큰모리',
+              style: TextStyle(
+                fontSize: compact ? 22 : 26,
+                height: compact ? 28 / 22 : 32 / 26,
+                fontWeight: FontWeight.w800,
+                color: palette.text,
+              ),
+            ),
+            const Spacer(),
             IconButton(
-              tooltip: '설정',
-              onPressed: onOpenSettings,
-              icon: Icon(Icons.settings_outlined, color: palette.text),
+              tooltip: busy ? '갱신 중' : '새로고침',
+              onPressed: onRefresh,
+              icon: RefreshGlyph(busy: busy, color: palette.text),
             ),
-        ],
+            if (onOpenSettings != null)
+              IconButton(
+                tooltip: '설정',
+                onPressed: onOpenSettings,
+                icon: Icon(Icons.settings_outlined, color: palette.text),
+              ),
+          ],
+        ),
       ),
     );
   }
 }
 
-class _Cards extends StatelessWidget {
+class _Cards extends ConsumerStatefulWidget {
   const _Cards({
     required this.providers,
-    required this.snapshots,
     required this.showRemaining,
-    required this.now,
+    required this.compact,
   });
 
   final List<ProviderId> providers;
-  final Map<ProviderId, ProviderSnapshot> snapshots;
   final bool showRemaining;
-  final DateTime now;
+  final bool compact;
 
-  static const _gap = 14.0;
-  static const _pad = 20.0;
+  @override
+  ConsumerState<_Cards> createState() => _CardsState();
+}
 
-  Widget _card(ProviderId id, double width) {
-    final snap = snapshots[id];
-    final ring = math.max(72.0, math.min(140.0, width * 0.55));
-    if (snap == null) return _LoadingCard(provider: id, ringSize: ring);
-    return ProviderCard(
-      snapshot: snap,
-      showRemaining: showRemaining,
-      now: now,
-      ringSize: ring,
-    );
+class _CardsState extends ConsumerState<_Cards> {
+  final _scroll = ScrollController();
+
+  static const _gap = 12.0;
+  static const _vpad = 8.0;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final palette = TokPalette.of(context);
+    final providers = widget.providers;
     if (providers.isEmpty) {
       return Center(
         child: Text(
-          '표시할 서비스가 없어요. 설정에서 켜 주세요.',
-          style: TextStyle(color: TokPalette.of(context).mutedText),
+          '설정에서 서비스를 켜 주세요',
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: palette.mutedText,
+          ),
         ),
       );
     }
+    final now = ref.watch(nowProvider).toUtc();
+    final snaps = ref.watch(snapshotsProvider).value ?? const {};
+    final compact = widget.compact;
+    final pad = compact ? 16.0 : 20.0;
+
     return LayoutBuilder(
       builder: (context, c) {
-        final inner = c.maxWidth - _pad * 2;
-        if (c.maxWidth >= 720) {
-          final n = providers.length;
-          final w = (inner - _gap * (n - 1)) / n;
-          return SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(_pad, 8, _pad, 4),
-            child: IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var i = 0; i < n; i++) ...[
-                    if (i > 0) const SizedBox(width: _gap),
-                    Expanded(child: _card(providers[i], w)),
+        final n = providers.length;
+        final cols = cardColumns(MediaQuery.sizeOf(context).width, n);
+        final cardW = (c.maxWidth - pad * 2 - _gap * (cols - 1)) / cols;
+        // Every card is at least as tall as the viewport allows.
+        final minHeight = compact ? 0.0 : math.max(0.0, c.maxHeight - _vpad * 2);
+
+        final rows = <Widget>[];
+        for (var start = 0; start < n; start += cols) {
+          final ids = providers.sublist(start, math.min(n, start + cols));
+          final extras = ids
+              .map((id) => selectRings(snaps[id]?.windows ?? const []).extras)
+              .fold(0, (m, e) => math.max(m, e.length));
+          final ring = compact
+              ? 120.0
+              : cardRingSize(
+                  cardWidth: cardW,
+                  minHeight: minHeight,
+                  extras: extras,
+                );
+          if (rows.isNotEmpty) rows.add(const SizedBox(height: _gap));
+          rows.add(
+            ConstrainedBox(
+              constraints: BoxConstraints(minHeight: minHeight),
+              child: IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < ids.length; i++) ...[
+                      if (i > 0) const SizedBox(width: _gap),
+                      SizedBox(
+                        width: cardW,
+                        child: ProviderCard(
+                          key: ValueKey(ids[i]),
+                          provider: ids[i],
+                          snapshot: snaps[ids[i]],
+                          showRemaining: widget.showRemaining,
+                          now: now,
+                          ringSize: ring,
+                          compact: compact,
+                          fillDelay: Motion.step * (start + i),
+                        ),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
           );
         }
-        final cols = c.maxWidth >= 480 ? 2 : 1;
-        final w = (inner - _gap * (cols - 1)) / cols;
-        return SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(_pad, 8, _pad, 4),
-          child: Wrap(
-            spacing: _gap,
-            runSpacing: _gap,
-            children: [
-              for (final id in providers)
-                SizedBox(width: w, child: _card(id, w)),
-            ],
+
+        return Scrollbar(
+          controller: _scroll,
+          thumbVisibility: compact,
+          child: SingleChildScrollView(
+            controller: _scroll,
+            padding: EdgeInsets.fromLTRB(pad, _vpad, pad, _vpad),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: rows,
+            ),
           ),
         );
       },
-    );
-  }
-}
-
-class _LoadingCard extends StatelessWidget {
-  const _LoadingCard({required this.provider, required this.ringSize});
-
-  final ProviderId provider;
-  final double ringSize;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = TokPalette.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: palette.card,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Icon(providerIcon(provider), color: TokColors.accent, size: 22),
-                const SizedBox(width: 8),
-                Text(
-                  providerName(provider),
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: ringSize,
-              child: Center(
-                child: Text(
-                  '불러오는 중…',
-                  style: TextStyle(color: palette.mutedText),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
