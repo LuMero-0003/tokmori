@@ -92,4 +92,28 @@ Future<void> main() async {
     ]);
     expect(list.stdout.toString(), isNot(contains('"$pid"')));
   }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('stopWhen stops reading and terminates the process', () async {
+    final script = File(p.join(tmp.path, 'talk.dart'))
+      ..writeAsStringSync('''
+import 'dart:io';
+Future<void> main() async {
+  stdout.writeln('{"id":1}');
+  stdout.writeln('{"id":2,"result":{}}');
+  await stdout.flush();
+  await Future<void>.delayed(const Duration(minutes: 5));
+}
+''');
+    final sw = Stopwatch()..start();
+    final o = await run(
+      Platform.resolvedExecutable,
+      [script.path],
+      timeout: const Duration(seconds: 40),
+      stopWhen: (l) => l.contains('"id":2'),
+    );
+    expect(o.timedOut, isFalse);
+    expect(o.exitCode, 0);
+    expect(o.stdout, contains('"id":2'));
+    expect(sw.elapsed, lessThan(const Duration(seconds: 30)));
+  }, timeout: const Timeout(Duration(seconds: 60)));
 }

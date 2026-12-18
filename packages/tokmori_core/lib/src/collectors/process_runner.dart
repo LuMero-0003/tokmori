@@ -21,6 +21,10 @@ class ProcessOutput {
 /// Runs a process to completion. Throws [ExecutableNotFound] when
 /// [executable] cannot be resolved. On timeout the process tree is killed and
 /// an output with `timedOut: true` is returned (never throws for a timeout).
+///
+/// [stdin] is written and then stdin is closed. When [stopWhen] returns true
+/// for a complete stdout line, reading stops, the process tree is terminated
+/// and the output so far (including that line) is returned with exit code 0.
 typedef ProcessRunner = Future<ProcessOutput> Function(
   String executable,
   List<String> args, {
@@ -28,6 +32,7 @@ typedef ProcessRunner = Future<ProcessOutput> Function(
   Map<String, String>? environment,
   String? stdin,
   String? workingDirectory,
+  bool Function(String line)? stopWhen,
 });
 
 class ExecutableNotFound implements Exception {
@@ -53,6 +58,7 @@ Future<ProcessOutput> _run(
   Map<String, String>? environment,
   String? stdin,
   String? workingDirectory,
+  bool Function(String line)? stopWhen,
 }) async {
   final resolved = resolveExecutable(executable);
   if (resolved == null) throw ExecutableNotFound(executable);
@@ -76,9 +82,22 @@ Future<ProcessOutput> _run(
 
   final out = StringBuffer();
   final err = StringBuffer();
+  final stopped = Completer<void>();
+  final pending = StringBuffer();
+  void onOut(String chunk) {
+    out.write(chunk);
+    if (stopWhen == null || stopped.isCompleted) return;
+    pending.write(chunk);
+    final lines = pending.toString().split('\n');
+    pending
+      ..clear()
+      ..write(lines.removeLast());
+    if (lines.any((l) => stopWhen(l.trimRight()))) stopped.complete();
+  }
+
   final outDone = process.stdout
       .transform(const Utf8Decoder(allowMalformed: true))
-      .listen(out.write)
+      .listen(onOut)
       .asFuture<void>();
   final errDone = process.stderr
       .transform(const Utf8Decoder(allowMalformed: true))
@@ -95,7 +114,19 @@ Future<ProcessOutput> _run(
   }
 
   try {
-    final code = await process.exitCode.timeout(timeout);
+    final first = await Future.any<int?>([
+      process.exitCode,
+      stopped.future.then((_) => null),
+    ]).timeout(timeout);
+    if (first == null) {
+      await _killTree(process);
+      return ProcessOutput(
+        exitCode: 0,
+        stdout: out.toString(),
+        stderr: err.toString(),
+      );
+    }
+    final code = first;
     // Grandchildren may keep the pipes open; do not wait forever for them.
     await Future.wait([outDone, errDone])
         .timeout(const Duration(seconds: 2), onTimeout: () => const []);
