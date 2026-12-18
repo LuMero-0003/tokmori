@@ -18,6 +18,10 @@
 
 namespace {
 
+// Undocumented messages uxtheme sends to draw a caption and frame.
+constexpr UINT kNcUahDrawCaption = 0x00AE;
+constexpr UINT kNcUahDrawFrame = 0x00AF;
+
 // Shows the window anyway when Dart never took it over (it failed to start),
 // so the app does not run invisibly.
 constexpr UINT_PTR kShowFallbackTimer = 0x70A1;
@@ -475,6 +479,32 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         const LRESULT hit =
             HitTest(POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
         return hit == HTNOWHERE ? def : hit;
+      }
+      case WM_NCACTIVATE:
+        // Widget: DWM does not draw its non-client area (that keeps the
+        // corners transparent), so DefWindowProc would paint a classic
+        // caption over the card whenever activation changes (right-click
+        // menu, drag, focus). lParam -1 updates the state without painting.
+        if (frame_mode_ == FrameMode::kWidget) {
+          return ::DefWindowProcW(hwnd, message, wparam, -1);
+        }
+        break;
+      case WM_NCPAINT:
+      case kNcUahDrawCaption:
+      case kNcUahDrawFrame:
+        // Same: nothing of a frame is ever painted on the widget.
+        if (frame_mode_ == FrameMode::kWidget) return 0;
+        break;
+      case WM_SETTEXT:
+      case WM_SETICON: {
+        // DefWindowProc repaints the caption after changing the title or
+        // icon; hide the style bit it checks while it does.
+        if (frame_mode_ != FrameMode::kWidget) break;
+        const LONG_PTR style = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
+        ::SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~WS_VISIBLE);
+        const LRESULT r = ::DefWindowProcW(hwnd, message, wparam, lparam);
+        ::SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        return r;
       }
       case WM_ERASEBKGND:
         // The Flutter view covers the whole client area. Erasing here
