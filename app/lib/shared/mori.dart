@@ -257,10 +257,17 @@ class _MoriState extends State<Mori> with SingleTickerProviderStateMixin {
         // Mori in its corner here.
         final x = _reduced && widget.stage == MoriStage.asleep
             ? math.max(0, maxX)
-            : m.x;
+            : m.smoothX;
         return Stack(
           clipBehavior: Clip.none,
-          children: [Positioned(left: x * unit, bottom: 0, child: sprite)],
+          children: [
+            // Snapped to whole physical pixels so the sprite stays crisp.
+            Positioned(
+              left: (x * unit * dpr).round() / dpr,
+              bottom: 0,
+              child: sprite,
+            ),
+          ],
         );
       },
     );

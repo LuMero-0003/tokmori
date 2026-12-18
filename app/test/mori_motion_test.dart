@@ -372,4 +372,34 @@ void main() {
       b.map((o) => '${o.clip}${o.frame}${o.x}').join(),
     );
   });
+
+  test('smoothX glides between steps and meets x at frame changes', () {
+    final m = make(seed: 3);
+    var prevX = m.x, prevFrame = m.frameIndex, prevClip = m.clip;
+    var prevSmooth = m.smoothX;
+    var gliding = 0;
+    for (var i = 0; i < 40000; i++) {
+      m.advance(4);
+      final s = m.smoothX;
+      // Never further than one step from the grid position, never past it.
+      expect((s - m.x).abs(), lessThanOrEqualTo(MoriMotion.stepPx));
+      expect(s, inInclusiveRange(0, 300));
+      if (!m.walking) expect(s, m.x.toDouble());
+      final sameFrame = m.clip == prevClip && m.frameIndex == prevFrame;
+      if (m.walking && sameFrame) {
+        // Inside a frame: moves forward only, in small increments.
+        expect((s - prevSmooth) * m.facing, greaterThanOrEqualTo(0));
+        expect((s - prevSmooth).abs(), lessThan(0.5));
+        if (s != prevSmooth) gliding++;
+      } else if (m.walking && prevClip == MoriClips.walk && m.x != prevX) {
+        // Frame change with a step: no jump on screen.
+        expect((s - prevSmooth).abs(), lessThan(0.5));
+      }
+      prevX = m.x;
+      prevFrame = m.frameIndex;
+      prevClip = m.clip;
+      prevSmooth = s;
+    }
+    expect(gliding, greaterThan(500));
+  });
 }

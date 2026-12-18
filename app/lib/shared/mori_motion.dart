@@ -89,8 +89,36 @@ class MoriMotion {
   MoriFrame get frame => manifest.clip(_set, _clip).frames[_i];
   int get x => _x;
 
+  /// Position for drawing, in art pixels: [x] plus the part of the next
+  /// step already covered in the current walk frame, so Mori glides at the
+  /// stride's pace instead of jumping a whole step at each frame change.
+  /// Equals [x] at every frame boundary, so the planted foot still lands
+  /// where the art puts it.
+  double get smoothX {
+    if (_clip != MoriClips.walk) return _x.toDouble();
+    final frames = manifest.clip(_set, _clip).frames;
+    if (_i == frames.length - 1) {
+      // The cycle's last frame only steps when another cycle follows.
+      final frameEnd = _t - _into + frame.ms;
+      final goesOn = _cyclesLeft > 1 &&
+          roam &&
+          !_lookWanted &&
+          _pending == _set &&
+          frameEnd < _nextLookup;
+      if (!goesOn) return _x.toDouble();
+    }
+    return _x + stepPx * facing * (_into / frame.ms).clamp(0.0, 1.0);
+  }
+
   /// 1 = facing right (as drawn), -1 = flipped.
-  int get facing => _dir;
+  ///
+  /// At a box edge the next step turns around, so Mori already faces (and
+  /// glides) the new way during the frame that leads into that step.
+  int get facing {
+    if (_clip != MoriClips.walk) return _dir;
+    final nx = _x + stepPx * _dir;
+    return nx < 0 || nx > _maxX ? -_dir : _dir;
+  }
   bool get walking => _clip == MoriClips.walk;
   double get elapsedMs => _t;
 
@@ -132,7 +160,7 @@ class MoriMotion {
       _nextFrame(_t - _into);
       changed = true;
     }
-    return changed;
+    return changed || walking;
   }
 
   double _pick((num, num) range) =>
