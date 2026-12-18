@@ -27,7 +27,14 @@ class Settings {
   final bool notifications;
   final ThemeMode themeMode;
   final bool launchAtStartup;
+
+  /// A launch at Windows startup opens the widget (only with
+  /// [launchAtStartup]).
+  final bool launchWidgetAtStartup;
   final WidgetPin widgetPin;
+
+  /// The widget cannot be moved or resized.
+  final bool widgetLocked;
   final bool showMori;
   final bool showRemaining;
   final Set<ProviderId> enabled;
@@ -45,8 +52,10 @@ class Settings {
     this.thresholds = const [80, 95],
     this.notifications = true,
     this.themeMode = ThemeMode.system,
-    this.launchAtStartup = false,
+    this.launchAtStartup = true,
+    this.launchWidgetAtStartup = false,
     this.widgetPin = WidgetPin.desktop,
+    this.widgetLocked = false,
     this.showMori = true,
     this.showRemaining = false,
     this.enabled = const {
@@ -66,7 +75,9 @@ class Settings {
     bool? notifications,
     ThemeMode? themeMode,
     bool? launchAtStartup,
+    bool? launchWidgetAtStartup,
     WidgetPin? widgetPin,
+    bool? widgetLocked,
     bool? showMori,
     bool? showRemaining,
     Set<ProviderId>? enabled,
@@ -80,7 +91,9 @@ class Settings {
     notifications: notifications ?? this.notifications,
     themeMode: themeMode ?? this.themeMode,
     launchAtStartup: launchAtStartup ?? this.launchAtStartup,
+    launchWidgetAtStartup: launchWidgetAtStartup ?? this.launchWidgetAtStartup,
     widgetPin: widgetPin ?? this.widgetPin,
+    widgetLocked: widgetLocked ?? this.widgetLocked,
     showMori: showMori ?? this.showMori,
     showRemaining: showRemaining ?? this.showRemaining,
     enabled: enabled ?? this.enabled,
@@ -104,7 +117,9 @@ class Settings {
     'notifications': notifications,
     'themeMode': themeMode.name,
     'launchAtStartup': launchAtStartup,
+    'launchWidgetAtStartup': launchWidgetAtStartup,
     'widgetPin': widgetPin.name,
+    'widgetLocked': widgetLocked,
     'showMori': showMori,
     'showRemaining': showRemaining,
     'enabled': [for (final id in visibleProviders) id.name],
@@ -155,8 +170,15 @@ class Settings {
       thresholds: thresholds.isEmpty ? d.thresholds : thresholds,
       notifications: flag(json['notifications'], d.notifications),
       themeMode: pick(ThemeMode.values, json['themeMode'], d.themeMode),
+      // A saved file always has this key, so the new "on" default only
+      // reaches fresh installs; a saved choice is kept.
       launchAtStartup: flag(json['launchAtStartup'], d.launchAtStartup),
+      launchWidgetAtStartup: flag(
+        json['launchWidgetAtStartup'],
+        d.launchWidgetAtStartup,
+      ),
       widgetPin: pick(WidgetPin.values, json['widgetPin'], d.widgetPin),
+      widgetLocked: flag(json['widgetLocked'], d.widgetLocked),
       showMori: flag(json['showMori'], d.showMori),
       showRemaining: flag(json['showRemaining'], d.showRemaining),
       enabled: enabled,
@@ -179,7 +201,9 @@ class Settings {
       other.notifications == notifications &&
       other.themeMode == themeMode &&
       other.launchAtStartup == launchAtStartup &&
+      other.launchWidgetAtStartup == launchWidgetAtStartup &&
       other.widgetPin == widgetPin &&
+      other.widgetLocked == widgetLocked &&
       other.showMori == showMori &&
       other.showRemaining == showRemaining &&
       other.enabled.length == enabled.length &&
@@ -196,7 +220,9 @@ class Settings {
     notifications,
     themeMode,
     launchAtStartup,
+    launchWidgetAtStartup,
     widgetPin,
+    widgetLocked,
     showMori,
     showRemaining,
     Object.hashAllUnordered(enabled),
@@ -207,6 +233,33 @@ class Settings {
     updatePolicy,
     skippedVersion,
   );
+}
+
+/// Command line argument the Windows startup entry passes, so a launch at
+/// sign-in can be told apart from one by the user.
+const autostartArg = '--autostart';
+
+/// The mode to open in: the widget for a launch at Windows startup when
+/// the user asked for that, otherwise the last mode used.
+WindowMode startupMode(Settings s, List<String> args) =>
+    args.contains(autostartArg) && s.launchAtStartup && s.launchWidgetAtStartup
+    ? WindowMode.widget
+    : s.lastMode;
+
+/// Whether the app at [exePath] may register itself to start with Windows:
+/// not a build output (`build\windows\`), not anywhere under one of the
+/// temp folders [tempDirs], and not in a `verify*` test copy. A copy running from
+/// such a place leaves the startup entry alone (neither adds nor removes
+/// it), so a test run never points Windows at a folder that goes away.
+bool autostartAllowedFor(String exePath, {required Iterable<String> tempDirs}) {
+  String norm(String p) =>
+      p.replaceAll('/', r'\').toLowerCase().replaceAll(RegExp(r'\\+$'), '');
+  final path = norm(exePath);
+  if (path.contains(r'\build\windows\')) return false;
+  for (final t in tempDirs.map(norm)) {
+    if (t.isNotEmpty && path.startsWith('$t\\')) return false;
+  }
+  return !path.split(r'\').any((p) => p.startsWith('verify'));
 }
 
 bool _listEq<T>(List<T> a, List<T> b) {

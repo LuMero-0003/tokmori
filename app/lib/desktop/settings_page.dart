@@ -288,6 +288,23 @@ class SettingsPage extends ConsumerWidget {
               s.launchAtStartup,
               (v) => change((s) => s.copyWith(launchAtStartup: v)),
             ),
+            // Only with auto-start: a launch at sign-in opens the widget.
+            AnimatedSize(
+              duration: Motion.of(context, Motion.base),
+              curve: Motion.blend,
+              alignment: Alignment.topCenter,
+              child: s.launchAtStartup
+                  ? Padding(
+                      padding: const EdgeInsets.only(left: 20),
+                      child: toggle(
+                        '위젯으로 실행하기',
+                        s.launchWidgetAtStartup,
+                        (v) =>
+                            change((s) => s.copyWith(launchWidgetAtStartup: v)),
+                      ),
+                    )
+                  : const SizedBox(width: double.infinity),
+            ),
             row(
               '업데이트',
               SegmentedButton<UpdatePolicy>(
