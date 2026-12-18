@@ -22,11 +22,20 @@ class UsagePoller {
   final DateTime Function() _clock;
   Duration _interval;
 
+  /// Monotonic time for scheduling and backoff, so that setting the system
+  /// clock back does not stall polling. [_clock] is only used for
+  /// `fetchedAt`.
+  final Stopwatch _mono = Stopwatch()..start();
+
   final Map<ProviderId, ProviderSnapshot> _current;
   final Set<ProviderId> _enabled;
   final Map<ProviderId, Future<void>> _inFlight = {};
   final Map<ProviderId, int> _failures = {};
-  final Map<ProviderId, DateTime> _lastDone = {};
+  final Map<ProviderId, Duration> _lastDone = {};
+
+  /// Bumped when a provider is disabled, so a fetch started before that is
+  /// never adopted after it is enabled again.
+  final Map<ProviderId, int> _generation = {};
   final _controller =
       StreamController<Map<ProviderId, ProviderSnapshot>>.broadcast();
   Timer? _timer;
@@ -87,6 +96,10 @@ class UsagePoller {
       if (_running) unawaited(_collectOne(id));
     } else {
       if (!_enabled.remove(id)) return;
+      _generation[id] = (_generation[id] ?? 0) + 1;
+      // The old fetch keeps running but its result is dropped; a later
+      // enable starts a new one instead of sharing it.
+      _inFlight.remove(id);
       _current.remove(id);
       _failures.remove(id);
       _lastDone.remove(id);
@@ -107,15 +120,16 @@ class UsagePoller {
   Future<void> _collectOne(ProviderId id) {
     final existing = _inFlight[id];
     if (existing != null) return existing;
-    final f = _doCollect(id).whenComplete(() {
-      _inFlight.remove(id);
+    late final Future<void> f;
+    f = _doCollect(id, _generation[id] ?? 0).whenComplete(() {
+      if (identical(_inFlight[id], f)) _inFlight.remove(id);
       _schedule();
     });
     _inFlight[id] = f;
     return f;
   }
 
-  Future<void> _doCollect(ProviderId id) async {
+  Future<void> _doCollect(ProviderId id, int generation) async {
     final collector = _collectors[id]!;
     final previous = _current[id];
     ProviderSnapshot snap;
@@ -145,9 +159,12 @@ class UsagePoller {
         _clock().toUtc(),
       );
     }
-    if (!_enabled.contains(id)) return; // disabled while in flight
+    // Disabled while in flight (and maybe enabled again since).
+    if (!_enabled.contains(id) || (_generation[id] ?? 0) != generation) {
+      return;
+    }
     _current[id] = snap;
-    _lastDone[id] = _clock();
+    _lastDone[id] = _mono.elapsed;
     if (snap.status == SnapshotStatus.ok) {
       _failures[id] = 0;
     } else {
@@ -156,41 +173,41 @@ class UsagePoller {
     _emit();
   }
 
-  DateTime? _nextDue(ProviderId id) {
+  /// Monotonic time at which [id] is due; null when it never finished.
+  Duration? _nextDue(ProviderId id) {
     final last = _lastDone[id];
     if (last == null) return null;
-    return last.add(backoffDelay(_interval, _failures[id] ?? 0));
+    return last + backoffDelay(_interval, _failures[id] ?? 0);
   }
 
   void _schedule() {
     _timer?.cancel();
     _timer = null;
     if (!_running) return;
-    DateTime? earliest;
+    final now = _mono.elapsed;
+    Duration? earliest;
     for (final id in _enabledIds()) {
       if (_inFlight.containsKey(id)) continue;
-      final due = _nextDue(id) ?? _clock();
-      if (earliest == null || due.isBefore(earliest)) earliest = due;
+      final due = _nextDue(id) ?? now;
+      if (earliest == null || due < earliest) earliest = due;
     }
     if (earliest == null) return;
-    final delay = earliest.difference(_clock());
+    final delay = earliest - now;
     _timer = Timer(delay.isNegative ? Duration.zero : delay, _tick);
   }
 
   void _tick() {
     _timer = null;
     if (!_running) return;
-    final now = _clock();
-    var started = false;
+    final now = _mono.elapsed;
     for (final id in _enabledIds()) {
       if (_inFlight.containsKey(id)) continue;
       final due = _nextDue(id);
-      if (due == null || !due.isAfter(now)) {
-        unawaited(_collectOne(id));
-        started = true;
-      }
+      if (due == null || due <= now) unawaited(_collectOne(id));
     }
-    if (!started) _schedule();
+    // Providers not started now (or not in flight) get their own timer, so
+    // one slow collector never delays the others.
+    _schedule();
   }
 
   void _emit() {

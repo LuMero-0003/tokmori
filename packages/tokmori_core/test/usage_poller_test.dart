@@ -220,6 +220,128 @@ void main() {
     expect(bad.calls, inInclusiveRange(2, 4));
   });
 
+  test('review #2: a hanging collector does not delay another provider '
+      'due at a different time', () async {
+    final hang = Completer<ProviderSnapshot>();
+    var aCalls = 0;
+    final a = FakeCollector(ProviderId.antigravity, (_) {
+      aCalls++;
+      // First fetch is quick, every later one hangs.
+      return aCalls == 1
+          ? Future.value(okSnap(ProviderId.antigravity, 1))
+          : hang.future;
+    });
+    final b = FakeCollector(ProviderId.claude, (_) async {
+      // Finishes later than `a`, so the two are due at different times.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      return okSnap(ProviderId.claude, 2);
+    });
+    final poller = UsagePoller(
+      collectors: [a, b],
+      interval: const Duration(milliseconds: 60),
+      collectTimeout: const Duration(seconds: 30),
+    );
+    poller.start();
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    poller.stop();
+    expect(a.calls, 2, reason: 'second fetch of a is still hanging');
+    // b: t=0, ~80, ~160, ~240, ~320 -> at least 3 even on a slow machine.
+    expect(b.calls, greaterThanOrEqualTo(3));
+    hang.complete(okSnap(ProviderId.antigravity, 1));
+  });
+
+  test(
+    'refreshNow after the fast provider finished starts only that one',
+    () async {
+      final slow = Completer<ProviderSnapshot>();
+      final fast = FakeCollector(
+        ProviderId.claude,
+        (_) async => okSnap(ProviderId.claude, 1),
+      );
+      final slowC = FakeCollector(ProviderId.codex, (_) => slow.future);
+      final poller = UsagePoller(collectors: [fast, slowC]);
+      final f1 = poller.refreshNow();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(fast.calls, 1);
+      final f2 = poller.refreshNow();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(fast.calls, 2);
+      expect(slowC.calls, 1);
+      slow.complete(okSnap(ProviderId.codex, 2));
+      await Future.wait([f1, f2]);
+      expect(slowC.calls, 1);
+    },
+  );
+
+  test('review #14: a fetch started before disable is not adopted after '
+      're-enable; a new fetch is started', () async {
+    final gates = <Completer<ProviderSnapshot>>[];
+    final c = FakeCollector(ProviderId.codex, (_) {
+      final g = Completer<ProviderSnapshot>();
+      gates.add(g);
+      return g.future;
+    });
+    final poller = UsagePoller(collectors: [c]);
+    poller.start();
+    await Future<void>.delayed(Duration.zero);
+    expect(c.calls, 1);
+    poller.setEnabled(ProviderId.codex, false);
+    poller.setEnabled(ProviderId.codex, true);
+    await Future<void>.delayed(Duration.zero);
+    expect(c.calls, 2, reason: 're-enable starts a fresh fetch');
+
+    gates[0].complete(okSnap(ProviderId.codex, 11)); // old generation
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(poller.current, isEmpty, reason: 'old result is dropped');
+
+    gates[1].complete(okSnap(ProviderId.codex, 22));
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(poller.current[ProviderId.codex]!.windows.single.usedPercent, 22);
+    poller.stop();
+  });
+
+  test('review #14: refreshNow after re-enable while the old fetch is '
+      'in flight does not share the old fetch', () async {
+    final gates = <Completer<ProviderSnapshot>>[];
+    final c = FakeCollector(ProviderId.codex, (_) {
+      final g = Completer<ProviderSnapshot>();
+      gates.add(g);
+      return g.future;
+    });
+    final poller = UsagePoller(collectors: [c]);
+    final f1 = poller.refreshNow();
+    poller.setEnabled(ProviderId.codex, false);
+    poller.setEnabled(ProviderId.codex, true);
+    final f2 = poller.refreshNow();
+    expect(c.calls, 2);
+    gates[1].complete(okSnap(ProviderId.codex, 22));
+    await f2;
+    gates[0].complete(okSnap(ProviderId.codex, 11));
+    await f1;
+    expect(poller.current[ProviderId.codex]!.windows.single.usedPercent, 22);
+  });
+
+  test('review #15: wall clock moving back does not stop polling', () async {
+    var offset = Duration.zero;
+    final a = FakeCollector(
+      ProviderId.claude,
+      (_) async => okSnap(ProviderId.claude, 1),
+    );
+    final poller = UsagePoller(
+      collectors: [a],
+      interval: const Duration(milliseconds: 40),
+      clock: () => DateTime.now().add(offset),
+    );
+    poller.start();
+    // Between two polls the system clock is set back one hour.
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    offset = const Duration(hours: -1);
+    final before = a.calls;
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    poller.stop();
+    expect(a.calls - before, greaterThanOrEqualTo(3));
+  });
+
   test('backoffDelay doubles and caps at 30 minutes', () {
     const i = Duration(minutes: 5);
     expect(backoffDelay(i, 0), i);
