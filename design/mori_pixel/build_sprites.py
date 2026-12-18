@@ -1,4 +1,4 @@
-"""Hand pixelled Mori. Row numbers run down, columns run right from zero."""
+﻿"""Hand pixelled Mori. Row numbers run down, columns run right from zero."""
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parent
 PAL = dict(k='502539', o='FFAB45', r='DA682F', c='FFF0C5', s='F4BE80',
            p='FFAC94', b='EA7466', w='FFFEF5', e='301827', a='89DEFF', d='3976AA')
 STATES = ('calm','puffed','bursting','asleep')
-POSES = ('idle','walk_0','walk_1','walk_2','walk_3')
+
 NN = Image.Resampling.NEAREST
 
 def blank(n=32):
@@ -40,148 +40,6 @@ def render(g):
     im.putdata([tuple(bytes.fromhex(PAL[t]+'FF')) if t!='.' else (0,0,0,0)
                 for row in g for t in row])
     return im
-
-BASE = blank()
-lines(BASE,4,"""
-21 ooo
-20 ooppb
-19 ookppp
-12 ooooookkkkopp
-11 oooooowwwwookk
-10 oooooooowwwwroo
-10 oooooooooowwwco
-11 ooooooooooowwco
-11 oooooooooeeewwc
-""")
-put(BASE,9,4,"""
---oooo
--oooooo
-ooppkkro
-opppppko
-opppppbk
-rppppbo
--rbbboo
-.-kkro
-""")
-# Leave room in front of the nose for the expanding pouch.
-for y in range(4,13):
-    BASE[y]=BASE[y][3:]+ '...'
-lines(BASE,13,"""
-7 ooooooooooewecccc
-7 oooocccccceeecccbb
-6 ooocccccccceeecccbc
-6 ooocccpppccccccckc
-6 ooocccpppcccckcckc
-6 oooccccccccccckkc
-5 ooooocccccccccss
-4 oooooocccccccss
-4 ooooooccccccss
-3 rooooocccccckppp
-3 rooooccccccckpppb
-3 rrooccccccccckbb
-2 ckrrscccccccccs
-2 skssccccccccccs
-""")
-PUFF = """
-7 ooooooooooewecccc
-7 oooocccccceeecccbbc
-6 ooocccccccceeecccbccc
-6 ooscccccccccccccckcccc
-6 oscccppbppcccckcckccccc
-6 osccppbppbpcccckkcccccc
-5 oosccpppppcccccccccccccc
-4 ooooscccccccccccccccccccs
-4 oooooscccccccccccccccccs
-3 rooooccrssccccccccccccss
-3 rooooccckprrssccccccss
-3 rroocccckpppbkrrssss
-2 ckrrscccckkbbs
-2 skssccccccccccs
-"""
-BIG = """
-8 kkroooeeoowwco
-8 oooooooeeewwccc
-7 oooocccccceeeccccc
-6 ooocccccceeeccccccbbc
-5 ooccccccceeecccccccbccc
-4 oscccccccccccccccccckcccc
-3 oscccccppbpppccccckcckccccc
-3 scccccppbppbppccccckkccccccc
-3 scccccppbppbppcccccccccccccc
-3 sccccccppppppccccccccccccccc
-3 oscccccccccccccccccccccccccs
-3 roscccccccccccccccccccccccs
-3 roossscccccccccccccccccccss
-2 ckroockrrssscccccccccccss
-2 sksscckpppbkrrssssss
-"""
-# Deep contact stance and a raised, bent far foot on passing frames.
-FEET = [
-    """4 rssccccccccss
-6 ppppsssssspppp
-6 ppppb-----pppp""",
-    """4 rsppccccccssbb
-3 ppppp--------bbbbb
-2 ppppb----------bbbbb""",
-    """4 rssccccccssppp
-7 sssbbbb---pp
-10 bbbbb""",
-    """4 rssbbccccccssp
-4 bbbbb--------ppppp
-4 bbbbb---------ppppb""",
-    """4 rbbbcccccccss
-3 bbbb----pppp
-11 ppppb""",
-]
-SLEEP = blank()
-lines(SLEEP,13,"""
-14 oooo
-9 ooooookkroo
-7 ooooookppkroo----ooo
-6 ooooookpppkoooooooppp
-5 ooooookpppbooooowwokpp
-4 oooooookbbooooooowwwop
-4 oooooookoooooooooowwwo
-3 roooooookoooooooooowwwo
-3 roooooccrooooooeeooowwc
-3 rooocccckoooooocceeecwcc
-3 rooccccckoccccccccccccccb
-3 rsccccccrkcccpppcccccccbb
-3 rsccccccckcccpppcccckcckc
-2 skrccccccckcccccccccckkcc
-2 sksscccccccksscccccccccs
-3 ssrsscccccppkkssccsskk
-6 sssssspppbksppppbkppb
-""")
-
-def sprite(state,frame):
-    low = frame in (2,4)
-    if state=='asleep':
-        low=frame in (3,4)
-        g=SLEEP.copy()
-        if low:
-            g=['.'*32]+g[:20]+g[21:]
-        g=rim(g)
-        put(g,23 if low else 21,6 if low else 7,'kkkk --k -k kkkk')
-        put(g,15 if low else 14, (3 if low else 5) - int(frame in (2,4)),'kkk --k -k kkk')
-        return g
-    g=BASE.copy()
-    if state=='puffed':
-        g[13:]=blank()[13:]
-        lines(g,13,PUFF)
-    if state=='bursting':
-        g[11:]=blank()[11:]
-        lines(g,11,BIG)
-        g=['.'*32]+g[:-1]
-    if low:
-        g=['.'*32]+g[:-1]
-    g[27:] = ['.'*32]*5
-    lines(g,27,FEET[frame])
-    g=rim(g)
-    if state=='bursting':
-        x,y=((0,2) if low else (0,0))
-        put(g,x,y,'--d -dad -dad dwaad daaad -ddd')
-    return g
 
 def save(im,path):
     path.parent.mkdir(exist_ok=True)
@@ -288,29 +146,452 @@ def icons():
     save(icon.resize((1024,1024),NN),ROOT/'app_icon_1024.png')
     ico(ROOT/'app_icon.ico',icon,(16,32,48,256))
 
+
+
+import json
+
+# A drawing is a sparse set of coloured cells in rest coordinates.
+def art(x, y, rows):
+    return {(i, j): c for j, row in enumerate(rows.split(), y)
+            for i, c in enumerate(row, x) if c != '-'}
+
+def offset(layer, dx, dy):
+    return {(x+dx,y+dy): c for (x,y),c in layer.items()}
+
+L = {}
+hip = art(2,23, """
+-rooooccccccccs
+-rroocccccccccs
+ckrrscccccccccs
+skssccccccccccs
+--rssccccccccss
+""")
+L['body'] = {
+    'rest':hip | art(3,13,"""
+----oooooooooo
+----ooooccccccc
+---oooccccccccc
+---oooccccccccc
+---oooccccccccc
+---oooccccccccc
+--oooooccccccccs
+-oooooocccccccss
+-ooooooccccccss
+roooooccccccccs
+"""),
+    'down':hip | art(2,14,"""
+-----ooooccccccc
+----oooocccccccc
+----ooocccccccccc
+----ooocccccccccc
+---oooocccccccccc
+--ooooooccccccccss
+-ooooooocccccccss
+-roooooccccccccss
+rooooooccccccccs
+"""),
+    'tall':hip | art(3,12,"""
+-----ooooooooo
+----oooooooooo
+----ooooccccccc
+---oooccccccccc
+---oooccccccccc
+---oooccccccccc
+--ooooocccccccc
+-oooooocccccccs
+-ooooooccccccss
+rooooocccccccss
+rooooocccccccs
+"""),
+}
+L['body']['mid']=L['body']['rest'] | art(4,18,'-o o') | art(18,20,'s')
+L['body']['full']=L['body']['tall'] | art(18,19,'cs cs s')
+L['body']['reach']=L['body']['tall'] | art(17,17,'cc ccc ccc cc c')
+L['ear_near']={
+    'rest':art(6,4,'--oooo -oooooo ooppkkro opppppko opppppbk rppppbo -rbbboo --rrro'),
+    'back':art(5,4,'--oooo -oooooo ooppkkro opppppko -opppppbk -rppppbo --rbbboo ---rrro'),
+    'front':art(6,4,'---oooo --oooooo -ooppkkro -opppppko opppppbk rppppbo -rbbboo --rrro'),
+}
+L['ear_far']={
+    'rest':art(16,4,'--ooo -ooppb ookppp rroopp -roorr'),
+    'back':art(15,4,'--ooo -ooppb -ookppp -rroopp --roorr'),
+    'front':art(16,4,'---ooo --ooppb -ookppp rroopp -roorr'),
+}
+L['head']={
+    'rest':art(7,7,"""
+--ooooorrrr
+-oooooooooooo
+-oooooooooooroo
+-ooooooooooooco
+-oooooooooooooco
+-ooooooooooooocc
+ooooooooooooocccc
+ooooccccccccccccbb
+--ccccccccccccccbc
+--ccccccccccccckc
+---ccccccccckcckc
+----ccccccccckkc
+------ccccccss
+"""),
+    'up':art(7,7,"""
+--oooooorrr
+-ooooooooooooo
+-ooooooooooooo
+ooooooooooooocc
+oooooooooooocccbb
+oooooooooooocccbc
+oooocccccccccckc
+--cccccccccckckc
+--cccccccccckkc
+---cccccccccccc
+----cccccccccc
+-----ccccccccs
+------cccccss
+"""),
+}
+L['stripe']={'rest':art(14,8,'wwww -wwww ---www -----ww ------ww'),
+             'up':art(13,8,'wwww --wwww ----ooww -------w')}
+L['eye']={k:art(17,12,v) for k,v in {
+    'open':'eee eee eee eee','half':'--- eee eee',
+    'closed':'--- ee --ee','up':'eeee eeee -ee','happy':'-ee e--e'}.items()}
+L['glint']={'open':art(18,13,'w'),'up':art(19,13,'w'),
+            'shine':art(18,13,'ww'),'none':{}}
+L['cheek']={
+    'calm':art(9,16,'cccpppccc cccpppccc cccccccccc -ccccccccss'),
+    'puffed':art(7,15,"""
+------------------cc
+sccccccccc-------ccccc
+scccppbppccc-----cccccc
+sccppbppbpccc---ccccccc
+sccpppppcccccccccccccc
+-scccccccccccccccccccs
+--scccccccccccccccccs
+---rrssccccccccccccss
+-------rrssccccccss
+-----------rrssss
+"""),
+    'bursting':art(3,15,"""
+---ooccccccccc----------c
+--oscccccccccc----------cc
+-oscccccccccccc--------cccc
+oscccccppbpppccc-----ccccccc
+scccccppbppbppcccccccccccccc
+scccccppbppbppcccccccccccccc
+sccccccppppppccccccccccccccs
+osccccccccccccccccccccccccs
+rosccccccccccccccccccccccs
+-roosssccccccccccccccccss
+------rrsssccccccccccss
+-----------rrssssss
+""")}
+L['forepaw']={
+    'rest':art(15,22,'kppp kpppb -kbb'),
+    'pair':art(14,19,'-kk--kk kppbkppb kpppkpppb -kbb-kbb')}
+L['hind_near']={'rest':art(0,28,'pppp ppppb'),'heel':art(-2,28,'-ppppp ppppppb'),'lift':art(0,27,'-ppp ppppb')}
+L['hind_far']={'rest':art(0,28,'bbbb bbbbb'),'heel':art(-2,28,'-bbbbb bbbbbbb'),'lift':art(0,27,'-bbb bbbbb')}
+
+# Curled body: the back and tucked feet have independent outlines.
+curl=art(2,18,"""
+--oooooooroooooooo
+--oooooooroooooooo
+-rooooooookooooooo
+-rooooooccrooooooo
+-rooocccckooooooo
+-rooccccckooooooo
+-rsccccccrkoooooo
+-rsccccccckoooooo
+skrccccccckooooooo
+sksscccccccksscccccccccs
+-ssrssccccccckkssccsskk
+----ssssssccccksccccc
+""")
+for key,rows in {
+    'low':'-----oooo ---ooooooooo --ooooooooooo -ooooooooooooo',
+    'half':'----oooooo --oooooooooo -oooooooooooo oooooooooooooo',
+    'high':'-----oooo ---ooooooooo --ooooooooooo -ooooooooooooo oooooooooooooo'
+}.items():
+    L['body'][key]=curl | art(4,18-len(rows.split()),rows)
+L['head']['sleep']=art(11,16,"""
+----ooooooooo
+---ooooooooooo
+-ooooooooooooo
+-oooooooooooooo
+-ooooooooooooooo
+-ooooooooooooooc
+-ooooooccccccwcc
+-occccccccccccccb
+--cccccccccccccbb
+--cccccccccckcckc
+--ccccccccccckkcc
+---kssccccccccs
+""")
+L['ear_near']['sleep']=art(11,13,'---oooo --ookkroo -ookppkro -okpppko okpppbo -rbbo -ro')
+L['ear_far']['sleep']=art(21,15,'-ooo -oppp okppp -oppp -ooo')
+L['eye']['sleep']=art(18,21,'ee --eee')
+L['stripe']['sleep']=art(21,17,'ww -www --www ---www ----ww')
+L['cheek']['sleep']=art(15,24,'cpppc cpppc')
+L['hind_near']['sleep']=art(12,28,'pp pppb')
+L['hind_far']['sleep']=art(23,29,'kppb')
+L['forepaw']['sleep']=art(18,29,'ppppb')
+DROP=art(0,0,'--d -dad -dad dwaad daaad -ddd')
+ZS=[art(0,0,s) for s in ('kkk -k kkk','kkkk --k -k kkkk','kkkkk ---k --k -k kkkkk')]
+
+
+def pose(ms, body='rest', head=(0,0), ear='rest', ey=0, eye='open',
+         paw=(0,0), cheek=(0,0), feet=(6,16), lifts=(False,False),
+         up=False, pair=False, near=None, tip=0, shine=False, edits=None,
+         drop=0, sleep=None, kick=0):
+    x,y=head
+    skull='up' if up else 'rest'
+    if up:
+        eye='up'
+    light=('shine' if shine else eye) if eye in ('open','up') else 'none'
+    parts=dict(ear_far=(ear,0,tip), hind_far=('lift' if lifts[1] else 'rest',feet[1],0),
+               body=(body,0,0),forepaw=('pair' if pair else 'rest',*paw),
+               head=(skull,x,y),cheek=('rest',*cheek),ear_near=(near or ear,0,tip),
+               hind_near=('lift' if lifts[0] else 'rest',feet[0],0),
+               stripe=(skull,x,y),eye=(eye,-int(up),ey),glint=(light,-int(up),ey))
+    if near is not None:
+        parts['ear_far']=('rest',0,0)
+    if sleep is not None:
+        for part in parts:
+            if part!='body':
+                parts[part]=('none' if part=='glint' else 'sleep',
+                             kick if part=='hind_near' else 0,tip if part=='ear_near' else 0)
+    return dict(ms=ms, parts=parts, edits=edits or {}, drop=drop, sleep=sleep)
+
+def clips(stage):
+    if stage=='asleep':
+        breath=[pose(ms,b,sleep=i,tip=t) for i,(ms,b,t) in enumerate(zip(
+            [420,300,280,300,420,300,280,260],
+            ['low','half','high','high','high','half','half','low'],
+            [0,0,0,-1,-1,-1,0,0]))]
+        return dict(sleep=breath,sleep_twitch=[
+            pose(80,'low',sleep=0,tip=1),pose(100,'low',sleep=0,tip=-1),
+            pose(90,'low',sleep=0,kick=-1),pose(180,'low',sleep=0)])
+    weight=STATES.index(stage)
+    times=[[100,90,140,100,90,140],[110,110,150,110,110,160],
+           [140,120,190,140,120,190]][weight]
+    walk=[]
+    for i,ms in enumerate(times):
+        p=i%3
+        walk.append(pose(ms,['rest','down','tall'][p],
+            [(0,0),(1,0),(1,1)][p],['back','front','rest'][p],
+            ey=[0,0,1][p],tip=[1,0,0][p],
+            cheek=[(0,1),(0,0),(0,0)][p],
+            paw=[(1,-1),(0,0),(-1,0),(-1,0),(0,0),(1,-1)][i],
+            feet=[(10,16),(7,14),(9,12),(16,10),(14,7),(12,10)][i],
+            lifts=(i in (1,2),i in (4,5)),drop=i//2))
+    for i,foot in [(0,'hind_near'),(3,'hind_far')]:
+        walk[i]['parts'][foot]=('heel',10,0)
+    idle=[pose(300),pose(180,'mid'),pose(200,'full'),
+          pose(280,'full',(0,-1),ey=-1),pose(180,'mid',(0,-1),ey=-1,tip=-1),
+          pose(180,near='rest',tip=-1,edits={(24,14):'p'})]
+    blink=[pose(ms,eye=e) for ms,e in zip([60,90,60],['half','closed','half'])]
+    sniff={(23,13):'b',(24,13):'b',(23,14):'b',(24,14):'c',(23,15):'c'}
+    fidget=[pose(70,near='back',tip=1),pose(100,near='front',tip=-1),
+            pose(60,near='back',tip=1),pose(120,near='front',tip=-1,edits={(23,15):'p'}),
+            pose(80,edits=sniff),pose(70),pose(100,edits=sniff),pose(180)]
+    rise=pose(100,'mid',(0,-1),'back',ey=-1,paw=(0,-1),cheek=(0,-1))
+    look=dict(head=(0,0),ear='back',ey=-2,pair=True,up=True,cheek=(0,-2))
+    return dict(walk=walk,idle=idle,blink=blink,fidget=fidget,
+        lookup_in=[pose(80,'down',(0,1),ey=1),rise,pose(130,'reach',tip=-1,**look)],
+        lookup_hold=[pose(360,'reach',**look),pose(300,'full',shine=True,**look)],
+        lookup_out=[pose(110,'mid',(0,1),'back',ey=-1,up=True,pair=True,paw=(0,1),cheek=(0,-1)),pose(180)])
+
+LOOPS={'walk','idle','lookup_hold','sleep'}
+ORDER=(0,4,1,2,5,3)
+def filename(stage,clip,i):
+    return f'{stage}_{clip}_{ORDER[i] if clip=="walk" else i}.png'
+
+def rig(stage,f):
+    layers={}
+    asleep=stage=='asleep'
+    for part,(key,x,y) in f['parts'].items():
+        if not asleep:
+            if part=='cheek':
+                key=stage
+            if stage=='bursting':
+                if part in ('head','eye','glint','stripe','ear_near','ear_far'):
+                    y+=1
+                if part=='ear_near':
+                    x+=1
+                if part=='forepaw' and key=='rest':
+                    x-=6
+                    y+=3
+            if stage=='puffed' and part=='forepaw' and key=='rest':
+                x-=3
+                y+=1
+        if part=='forepaw' and key=='pair':
+            x-=2*STATES.index(stage)
+            y+=STATES.index(stage)
+        layers[part]=offset(L[part][key],x,y)
+    if not asleep:
+        # Keep muzzle detail visible over the pouch and tuck wrists under it.
+        cheek=layers['cheek']
+        hx,hy=min(y for x,y in layers['head']),min(y for x,y in layers['ear_far'])
+        if hx-hy>=4:
+            layers['bridge']=art(13,hx-1,'oooo')
+        if stage!='calm':
+            # The top of the pouch joins the nose, even while its base sways.
+            nose=min(y for (x,y),v in layers['head'].items() if v=='b')
+            for xy in list(cheek):
+                if xy[0]>=23 and xy[1]<=nose:
+                    del cheek[xy]
+            for row in range(nose+1,21):
+                edge=max((x for x,y in cheek if y==row),default=23)
+                edge=min(edge,24+row-nose)
+                for x in range(19,31):
+                    if x>edge:
+                        cheek.pop((x,row),None)
+                    elif (x,row) not in layers['head']:
+                        cheek.setdefault((x,row),'c')
+            for row in range(21,28):
+                if (19,row) in cheek:
+                    for x in range(16,19):
+                        cheek.setdefault((x,row),'s')
+        if (19,25) in cheek:
+                cheek.update(art(17,26,'ss'))
+        if f['parts']['body'][0] in ('mid','full','reach'):
+            layers['body'].update(art(6,13,'-o o o'))
+            if f['parts']['body'][0]=='full':
+                layers['body'].update(art(5,13,'-o o o o o'))
+        if f['parts']['head'][0]=='up':
+            # Leave an orange break above the pupil.
+            for xy in list(layers['stripe']):
+                if xy[0] in (17,18,19) and xy[1]>=min(y for x,y in layers['eye'])-1:
+                    del layers['stripe'][xy]
+            layers['body'].update(art(16,17,'ccc cccc ccccc'))
+            if f['parts']['body'][0]=='full':
+                layers['stripe'].pop(max(layers['stripe']),None)
+                layers['body'].update(art(5,12,'-o o'))
+                if stage=='bursting':
+                    layers['body'].update(art(4,12,'-o o o'))
+        if stage=='bursting' and f['parts']['cheek'][2]==1:
+            cheek.update(art(8,19,'cccccccccc -ppbppbpp -ppbppbpp --pppppp'))
+        if f['parts']['body'][0]=='down':
+            if stage=='calm':
+                cheek.update(art(12,16,'cppp cppp'))
+            else:
+                cheek.update(art(10,17,'ppbpp') if stage=='puffed' else art(9,18,'ppbppbpp pbppbppbp ppbppbpp'))
+        if stage=='bursting' and f['parts']['body'][0]=='down':
+            cheek.update(art(3,17,'scc scc scc'))
+            cheek.update(art(12,24,'rssccccccccss -rrssssssss'))
+        if stage=='puffed' and f['parts']['body'][0]!='down':
+            cheek.pop((29,18+f['parts']['cheek'][2]),None)
+            for xy in list(cheek):
+                if xy[0]>28:
+                    del cheek[xy]
+        for xy,c in layers['head'].items():
+            if c in 'kb' and xy[1]>=10:
+                cheek.pop(xy,None)
+        for xy in layers['forepaw']:
+            for part in ('head','cheek'):
+                layers[part].pop(xy,None)
+    return layers
+
+def marks(stage,f):
+    if stage=='bursting':
+        return offset(DROP,0,f['drop'])
+    out={}
+    if stage=='asleep':
+        for x,start in [(5,0),(12,2),(19,4)]:
+            age=(f['sleep']+start)%8
+            out.update(offset(ZS[int(age>=2)+int(age>=5)],x+age,7-age))
+    return out
+
+def compose(stage,f):
+    layers=rig(stage,f)
+    g=blank()
+    edits=offset(f['edits'],0,int(stage=='bursting'))
+    bridge=layers.pop('bridge',{})
+    for layer in [bridge,*layers.values(),edits]:
+        for (x,y),c in layer.items():
+            put(g,x,y,c)
+    g=rim(g)
+    for (x,y),c in marks(stage,f).items():
+        put(g,x,y,c)
+    return g,layers
+
+BG='#FFF8EC'
+def backed(im):
+    bg=Image.new('RGB',im.size,BG)
+    bg.paste(im,mask=im)
+    return bg
+
+def gif(path,frames,loop=True):
+    images,ms=zip(*frames)
+    images[0].save(path,save_all=True,append_images=images[1:],duration=list(ms),
+                   optimize=False,**({'loop':0} if loop else {}))
+
+def reel(stage):
+    if stage=='asleep':
+        return ['sleep']*2+['sleep_twitch','sleep']
+    return ['idle']*2+['blink','idle','fidget','lookup_in']+['lookup_hold']*3+['lookup_out']+['walk']*3
+
+def onion(stage,images):
+    import colorsys
+    base=Image.new('RGB',(256,256),BG)
+    for i,im in enumerate(images):
+        tint=tuple(round(v*255) for v in colorsys.hsv_to_rgb(i/6,.95,.78))
+        ink=im.getchannel('A').point(lambda a:a//6)
+        # Dark internal strokes show the path of features as well as the rim.
+        ink.paste(105,mask=im.getchannel('R').point(lambda r:255 if 0<r<100 else 0))
+        base.paste(tint,(0,0,256,256),ink)
+    save(base,ROOT/'preview'/f'onion_{stage}_walk.png')
+
 def build():
-    icons()
-    sheet=Image.new('RGB',(1400,1024),'#FFF8EC')
-    silhouettes=Image.new('RGB',(1024,256),'#FFF8EC')
+    preview=ROOT/'preview'
+    preview.mkdir(exist_ok=True)
+    manifest=dict(frameSize=32,scale=8,clips={},aliases={})
+    sheet=Image.new('RGB',(160+256*8,284*23),BG)
+    silhouettes=Image.new('RGB',(1024,256),BG)
     draw=ImageDraw.Draw(sheet)
-    for j,state in enumerate(STATES):
-        draw.text((12,128+j*256),state,fill='#502539',font=ImageFont.load_default(23),anchor='lm')
-        frames=[]
-        for i,pose in enumerate(POSES):
-            im=render(sprite(state,i))
-            big=im.resize((256,256),NN)
-            name=f'{state}_{pose}.png'
-            save(im,ROOT/'native'/name)
-            save(big,ROOT/'x8'/name)
-            sheet.paste(big,(120+i*256,j*256),big)
-            if not i:
-                silhouettes.paste('#502539',(256*j,0,256*j+256,256),big.getchannel('A'))
-            if i:
-                bg=Image.new('RGB',big.size,'#FFF8EC')
-                bg.paste(big,mask=big)
-                frames.append(bg)
-        frames[0].save(ROOT/f'walk_preview_{state}.gif',save_all=True,
-                       append_images=frames[1:],duration=[170,160,170,170],loop=0)
+    row=0
+    for j,stage in enumerate(STATES):
+        catalog=manifest['clips'][stage]={}
+        movies={}
+        for clip,frames in clips(stage).items():
+            loop=clip in LOOPS
+            catalog[clip]=dict(loop=loop,frames=[])
+            images=[]
+            movie=movies[clip]=[]
+            y=row*284
+            for dy,label in [(110,stage),(136,clip)]:
+                draw.text((10,y+dy),label,fill='#502539',font=ImageFont.load_default(21))
+            for i,f in enumerate(frames):
+                im=render(compose(stage,f)[0])
+                big=im.resize((256,256),NN)
+                name=filename(stage,clip,i)
+                save(im,ROOT/'native'/name)
+                save(big,ROOT/'x8'/name)
+                catalog[clip]['frames'].append(dict(file=name,ms=f['ms']))
+                images.append(big)
+                bg=backed(big)
+                movie.append((bg,f['ms']))
+                x=160+i*256
+                sheet.paste(bg,(x,y))
+                draw.text((x+76,y+257),f"{i}   {f['ms']} ms",fill='#502539',font=ImageFont.load_default(17))
+                if clip in ('idle','sleep') and i==0:
+                    silhouettes.paste('#502539',(256*j,0,256*j+256,256),big.getchannel('A'))
+            gif(preview/f'{stage}_{clip}.gif',movie,loop)
+            if clip=='walk':
+                onion(stage,images)
+            row+=1
+        gif(preview/f'{stage}_showreel.gif',[item for c in reel(stage) for item in movies[c]])
+        cycle='sleep' if j==3 else 'walk'
+        legacy=[0,2,3,5]
+        gif(ROOT/f'walk_preview_{stage}.gif',[movies[cycle][i] for i in legacy])
+        aliases=manifest['aliases']
+        aliases[f'{stage}_idle.png']=filename(stage,'sleep' if j==3 else 'idle',0)
+        if j==3:
+            for i,n in enumerate(legacy):
+                aliases[f'asleep_walk_{i}.png']=filename(stage,'sleep',n)
+    for folder in ('native','x8'):
+        path=ROOT/folder
+        for alias,target in aliases.items():
+            (path/alias).write_bytes((path/target).read_bytes())
+        (path/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf8')
     silhouettes.save(ROOT/'silhouette_sheet.png')
     sheet.save(ROOT/'contact_sheet.png')
 
