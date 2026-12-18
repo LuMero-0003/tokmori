@@ -100,8 +100,7 @@ class UsageTimeline {
   double get now => _now;
   void seek(double t) => _now = t;
 
-  double get endMs =>
-      _tracks.values.fold(0, (m, k) => math.max(m, k.end));
+  double get endMs => _tracks.values.fold(0, (m, k) => math.max(m, k.end));
   bool get settled => _now >= endMs;
   bool get isEmpty => _tracks.isEmpty;
 
@@ -240,8 +239,8 @@ class _UsageAnimatorState extends State<UsageAnimator>
     super.didUpdateWidget(old);
     if (!mapEquals(old.targets, widget.targets)) {
       _retarget(
-        snap: Motion.reduced(context) ||
-            (_timeline.isEmpty && widget.cachedOnly),
+        snap:
+            Motion.reduced(context) || (_timeline.isEmpty && widget.cachedOnly),
         blend: old.showRemaining != widget.showRemaining,
       );
     }
@@ -278,11 +277,8 @@ class _UsageAnimatorState extends State<UsageAnimator>
   }
 
   @override
-  Widget build(BuildContext context) => UsageScope(
-    timeline: _timeline,
-    ticks: _tick,
-    child: widget.child,
-  );
+  Widget build(BuildContext context) =>
+      UsageScope(timeline: _timeline, ticks: _tick, child: widget.child);
 }
 
 class _Tick extends ChangeNotifier {

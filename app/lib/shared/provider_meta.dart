@@ -78,15 +78,11 @@ StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
           );
   }
   final reason = switch (s.status) {
-    SnapshotStatus.needsLogin => StatusCopy(
-      '로그인이 필요해요',
-      switch (s.provider) {
-        ProviderId.claude => 'Claude Code를 실행해 주세요',
-        ProviderId.codex => 'Codex에 로그인해 주세요',
-        ProviderId.antigravity => 'agy에 로그인해 주세요',
-      },
-      Icons.login_rounded,
-    ),
+    SnapshotStatus.needsLogin => StatusCopy('로그인이 필요해요', switch (s.provider) {
+      ProviderId.claude => 'Claude Code를 실행해 주세요',
+      ProviderId.codex => 'Codex에 로그인해 주세요',
+      ProviderId.antigravity => 'agy에 로그인해 주세요',
+    }, Icons.login_rounded),
     SnapshotStatus.notInstalled => StatusCopy(
       '설치가 필요해요',
       '${providerTool(s.provider)}를 설치해 주세요',
@@ -97,11 +93,7 @@ StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
       '새로고침해 주세요',
       Icons.error_outline_rounded,
     ),
-    _ => StatusCopy(
-      '갱신하지 못했어요',
-      _runHint(s) ?? '',
-      Icons.history_rounded,
-    ),
+    _ => StatusCopy('갱신하지 못했어요', _runHint(s) ?? '', Icons.history_rounded),
   };
   if (!cached) return reason;
   // Last good values stay on the ring (grey); say how old and why.

@@ -11,8 +11,7 @@ UsageTarget t(double v, [Color c = TokColors.green]) => UsageTarget(v, c);
 void main() {
   group('UsageTimeline', () {
     test('first value fills from 0 after its delay; waits with a dash', () {
-      final tl = UsageTimeline()
-        ..retarget({'5h': t(42)}, delayMs: 48);
+      final tl = UsageTimeline()..retarget({'5h': t(42)}, delayMs: 48);
       expect(tl.waiting('5h'), isTrue);
       expect(tl.value('5h'), 0);
       tl.seek(48 + 1);

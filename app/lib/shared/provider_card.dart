@@ -15,13 +15,22 @@ double cardRingSize({
   required double minHeight,
   int extras = 0,
 }) {
-  final fromHeight = (minHeight - 152 - 24 * extras).clamp(140, double.infinity);
-  final d = [180.0, cardWidth - 32, fromHeight.toDouble()].reduce(
-    (a, b) => a < b ? a : b,
+  final fromHeight = (minHeight - 152 - 24 * extras).clamp(
+    140,
+    double.infinity,
   );
+  final d = [
+    180.0,
+    cardWidth - 32,
+    fromHeight.toDouble(),
+  ].reduce((a, b) => a < b ? a : b);
   final even = (d / 2).floorToDouble() * 2;
   return even < 72 ? 72 : even;
 }
+
+/// Legend height for a card with [extras] model rows: two 32 px rows and a
+/// divider, then 24 px per extra row.
+double legendHeightFor(int extras) => 65.0 + 24 * extras;
 
 /// One provider: title, layered ring, legend rows, extras and status line.
 /// With no [snapshot] yet it shows the loading state in the same frame
@@ -36,6 +45,7 @@ class ProviderCard extends StatefulWidget {
     this.ringSize = 178,
     this.compact = false,
     this.fillDelay = Duration.zero,
+    this.legendHeight = 0,
   }) : assert(snapshot != null || provider != null),
        _provider = provider;
 
@@ -53,6 +63,10 @@ class ProviderCard extends StatefulWidget {
 
   /// Delay of the first fill (the card's place in the stagger).
   final Duration fillDelay;
+
+  /// Height reserved for the legend, so the rings and first legend rows of
+  /// cards side by side line up (see [legendHeightFor]).
+  final double legendHeight;
 
   /// Clock for countdowns; defaults to the current time.
   final DateTime? now;
@@ -269,19 +283,22 @@ class _ProviderCardState extends State<ProviderCard> {
             ),
           ),
           SizedBox(height: compact ? 12 : 16),
-          AnimatedSwitcher(
-            duration: fast,
-            switchInCurve: Motion.enter,
-            switchOutCurve: Motion.exit,
-            layoutBuilder: (current, previous) => Stack(
-              alignment: Alignment.topCenter,
-              children: [...previous, ?current],
-            ),
-            child: Column(
-              key: ValueKey(slotKey),
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: rows,
+          ConstrainedBox(
+            constraints: BoxConstraints(minHeight: widget.legendHeight),
+            child: AnimatedSwitcher(
+              duration: fast,
+              switchInCurve: Motion.enter,
+              switchOutCurve: Motion.exit,
+              layoutBuilder: (current, previous) => Stack(
+                alignment: Alignment.topCenter,
+                children: [...previous, ?current],
+              ),
+              child: Column(
+                key: ValueKey(slotKey),
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: rows,
+              ),
             ),
           ),
         ],
@@ -352,9 +369,7 @@ class _LimitRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
     final time = resetText(window, now, stale: stale);
-    final label = showRemaining && !extra
-        ? '${window.label} 남음'
-        : window.label;
+    final label = showRemaining && !extra ? '${window.label} 남음' : window.label;
     final nameStyle = TextStyle(
       fontSize: extra ? 13 : 14,
       height: extra ? 18 / 13 : 20 / 14,

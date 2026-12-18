@@ -36,9 +36,7 @@ String updatedLine(Iterable<ProviderSnapshot> snaps, DateTime now) {
   }
   if (cached == null) return '갱신 대기 중';
   final ago = updatedAgoText(cached, now);
-  return ago == '방금 갱신'
-      ? '마지막 성공 방금 전'
-      : '마지막 성공 ${ago.replaceAll(' 갱신', '')}';
+  return ago == '방금 갱신' ? '마지막 성공 방금 전' : '마지막 성공 ${ago.replaceAll(' 갱신', '')}';
 }
 
 /// Small window layout (motion spec §7 P0): below 720 wide or 480 high.
@@ -62,6 +60,7 @@ class DashboardPage extends ConsumerWidget {
     this.showRemaining = false,
     this.bottom,
     this.banner,
+    this.bannerShown = false,
   });
 
   final VoidCallback? onOpenSettings;
@@ -76,6 +75,10 @@ class DashboardPage extends ConsumerWidget {
 
   /// Shown under the header (update notice).
   final Widget? banner;
+
+  /// Whether [banner] is (or is opening to be) visible. Ring sizes follow
+  /// this final state, not the banner's height while it animates.
+  final bool bannerShown;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -103,6 +106,14 @@ class DashboardPage extends ConsumerWidget {
                 providers: providers,
                 showRemaining: showRemaining,
                 compact: compact,
+                // Final card height: window minus header, bottom strip,
+                // padding and the banner (48 + 8) when it is shown.
+                ringBasis:
+                    size.height -
+                    (compact ? 52 : 64) -
+                    bottomHeight -
+                    16 -
+                    (bannerShown ? 56 : 0),
               ),
             ),
             SizedBox(
@@ -163,10 +174,8 @@ class _UpdatedText extends ConsumerWidget {
       ),
       duration: Motion.of(context, Motion.base),
       curve: Motion.enter,
-      builder: (context, color, _) => Text(
-        updatedLine(shown, now),
-        style: style.copyWith(color: color),
-      ),
+      builder: (context, color, _) =>
+          Text(updatedLine(shown, now), style: style.copyWith(color: color)),
     );
   }
 }
@@ -235,11 +244,13 @@ class _Cards extends ConsumerStatefulWidget {
     required this.providers,
     required this.showRemaining,
     required this.compact,
+    required this.ringBasis,
   });
 
   final List<ProviderId> providers;
   final bool showRemaining;
   final bool compact;
+  final double ringBasis;
 
   @override
   ConsumerState<_Cards> createState() => _CardsState();
@@ -284,7 +295,9 @@ class _CardsState extends ConsumerState<_Cards> {
         final cols = cardColumns(MediaQuery.sizeOf(context).width, n);
         final cardW = (c.maxWidth - pad * 2 - _gap * (cols - 1)) / cols;
         // Every card is at least as tall as the viewport allows.
-        final minHeight = compact ? 0.0 : math.max(0.0, c.maxHeight - _vpad * 2);
+        final minHeight = compact
+            ? 0.0
+            : math.max(0.0, c.maxHeight - _vpad * 2);
 
         final rows = <Widget>[];
         for (var start = 0; start < n; start += cols) {
@@ -296,7 +309,7 @@ class _CardsState extends ConsumerState<_Cards> {
               ? 120.0
               : cardRingSize(
                   cardWidth: cardW,
-                  minHeight: minHeight,
+                  minHeight: widget.ringBasis,
                   extras: extras,
                 );
           if (rows.isNotEmpty) rows.add(const SizedBox(height: _gap));
@@ -320,6 +333,7 @@ class _CardsState extends ConsumerState<_Cards> {
                           ringSize: ring,
                           compact: compact,
                           fillDelay: Motion.step * (start + i),
+                          legendHeight: legendHeightFor(extras),
                         ),
                       ),
                     ],

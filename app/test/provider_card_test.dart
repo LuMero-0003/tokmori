@@ -14,9 +14,7 @@ Widget host(Widget child, {bool reduced = false}) => MaterialApp(
     builder: (context) => MediaQuery(
       data: MediaQuery.of(context).copyWith(disableAnimations: reduced),
       child: Scaffold(
-        body: Center(
-          child: SizedBox(width: 280, height: 520, child: child),
-        ),
+        body: Center(child: SizedBox(width: 280, height: 520, child: child)),
       ),
     ),
   ),
@@ -155,9 +153,7 @@ void main() {
     );
   });
 
-  testWidgets('needsLogin without windows shows the fix and no 0%', (
-    t,
-  ) async {
+  testWidgets('needsLogin without windows shows the fix and no 0%', (t) async {
     final snap = ProviderSnapshot(
       provider: ProviderId.claude,
       windows: const [],
@@ -228,27 +224,36 @@ void main() {
   });
 
   test('status copy is fixed Korean text per state', () {
-    ProviderSnapshot s(SnapshotStatus st, ProviderId id, {bool cached = false}) =>
-        ProviderSnapshot(
-          provider: id,
-          windows: cached ? claudeSnap().windows : const [],
-          fetchedAt: fixedNow.subtract(const Duration(minutes: 8)),
-          status: st,
-          message: 'raw: something internal',
-        );
+    ProviderSnapshot s(
+      SnapshotStatus st,
+      ProviderId id, {
+      bool cached = false,
+    }) => ProviderSnapshot(
+      provider: id,
+      windows: cached ? claudeSnap().windows : const [],
+      fetchedAt: fixedNow.subtract(const Duration(minutes: 8)),
+      status: st,
+      message: 'raw: something internal',
+    );
     expect(
-      statusCopy(s(SnapshotStatus.notInstalled, ProviderId.codex), fixedNow)
-          .toString(),
+      statusCopy(
+        s(SnapshotStatus.notInstalled, ProviderId.codex),
+        fixedNow,
+      ).toString(),
       '설치가 필요해요 · Codex CLI를 설치해 주세요',
     );
     expect(
-      statusCopy(s(SnapshotStatus.needsLogin, ProviderId.antigravity), fixedNow)
-          .toString(),
+      statusCopy(
+        s(SnapshotStatus.needsLogin, ProviderId.antigravity),
+        fixedNow,
+      ).toString(),
       '로그인이 필요해요 · agy에 로그인해 주세요',
     );
     expect(
-      statusCopy(s(SnapshotStatus.error, ProviderId.claude), fixedNow)
-          .toString(),
+      statusCopy(
+        s(SnapshotStatus.error, ProviderId.claude),
+        fixedNow,
+      ).toString(),
       '사용량을 못 읽었어요 · 새로고침해 주세요',
     );
     expect(
@@ -263,8 +268,10 @@ void main() {
       '이전 값 · 8분 전 갱신',
     );
     expect(
-      statusCopy(s(SnapshotStatus.stale, ProviderId.claude), fixedNow)
-          .toString(),
+      statusCopy(
+        s(SnapshotStatus.stale, ProviderId.claude),
+        fixedNow,
+      ).toString(),
       '갱신하지 못했어요',
     );
     // Raw collector text never reaches the UI.

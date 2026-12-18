@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import '../settings.dart';
+import '../shared/motion.dart';
 import '../shared/theme.dart';
 import 'updater.dart';
 
@@ -302,6 +303,16 @@ final updateProvider = NotifierProvider<UpdateNotifier, UpdateStatus>(
 );
 
 /// Dashboard banner for an available update; empty when there is none.
+/// Whether [UpdateBanner] shows anything for [s].
+bool bannerShown(UpdateStatus s) =>
+    s.phase != UpdatePhase.idle && s.phase != UpdatePhase.checking ||
+    s.error != null ||
+    s.available != null;
+
+/// Update notice under the dashboard header. Grows open (height 0→its own,
+/// then the content fades in) and closes the same way; text and button
+/// changes cross-fade. A busy phase turns a small arc (a still hourglass
+/// under reduced motion).
 class UpdateBanner extends ConsumerWidget {
   const UpdateBanner({super.key});
 
@@ -309,7 +320,7 @@ class UpdateBanner extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(updateProvider);
     final r = s.available;
-    final String text;
+    String? text;
     String? action;
     switch (s.phase) {
       case UpdatePhase.ready:
@@ -323,7 +334,7 @@ class UpdateBanner extends ConsumerWidget {
         if (s.error != null) {
           text = s.error!;
         } else if (r == null) {
-          return const SizedBox.shrink();
+          text = null;
         } else if (s.blocked != null) {
           text = '새 버전 ${r.version}이 있어요. ${s.blocked}';
         } else {
@@ -332,43 +343,81 @@ class UpdateBanner extends ConsumerWidget {
         }
     }
     final palette = TokPalette.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: TokColors.accent.withValues(alpha: 0.16),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
-          child: Row(
-            children: [
-              const Icon(Icons.system_update_alt_rounded, size: 18),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  text,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 13, color: palette.text),
-                ),
-              ),
-              if (action != null)
-                TextButton(
-                  onPressed: () =>
-                      ref.read(updateProvider.notifier).installNow(),
-                  child: Text(action),
-                )
-              else if (s.busy)
-                const Padding(
-                  padding: EdgeInsets.all(8),
-                  child: SizedBox.square(
-                    dimension: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+    final reduced = Motion.reduced(context);
+    Widget content = const SizedBox(width: double.infinity, height: 0);
+    if (text != null) {
+      content = Padding(
+        key: ValueKey('$text|$action|${s.busy}'),
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: TokColors.accent.withValues(alpha: 0.16),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
+              child: Row(
+                children: [
+                  const Icon(Icons.system_update_alt_rounded, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      text,
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 18 / 13,
+                        color: palette.text,
+                      ),
+                    ),
                   ),
-                ),
+                  if (action != null)
+                    TextButton(
+                      onPressed: () =>
+                          ref.read(updateProvider.notifier).installNow(),
+                      child: Text(action),
+                    )
+                  else if (s.busy)
+                    Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: reduced
+                          ? const Icon(Icons.hourglass_empty_rounded, size: 16)
+                          : const SizedBox.square(
+                              dimension: 16,
+                              child: RepaintBoundary(
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                            ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return ClipRect(
+      child: AnimatedSize(
+        duration: Motion.of(context, Motion.base),
+        reverseDuration: Motion.of(context, Motion.fast),
+        curve: Motion.enter,
+        alignment: Alignment.topCenter,
+        child: AnimatedSwitcher(
+          duration: Motion.of(context, Motion.fast),
+          switchInCurve: Motion.blend,
+          switchOutCurve: Motion.blend,
+          layoutBuilder: (current, previous) => Stack(
+            alignment: Alignment.topCenter,
+            children: [
+              // Leaving content never catches clicks.
+              for (final p in previous) IgnorePointer(child: p),
+              ?current,
             ],
           ),
+          child: content,
         ),
       ),
     );

@@ -2,19 +2,27 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'mori_manifest.dart';
 import 'mori_motion.dart';
+import 'mori_reaction.dart';
 import 'mori_sprites.dart';
+import 'motion.dart';
 import 'provider_meta.dart';
 import 'theme.dart';
 import 'usage_ring.dart';
 
-/// "Codex 5시간 한도 87%, 35분 뒤 리셋" for the highest window among readable
-/// snapshots; "아직 사용량을 못 읽었어요" when there is none.
-String moriSummary(Map<ProviderId, ProviderSnapshot> snaps, DateTime now) {
+/// "Codex 5시간 87% 사용 · 35분 뒤 리셋" for the highest window among
+/// readable snapshots ("13% 남음" in remaining mode, "· 이전 값" for a
+/// cached value); "아직 사용량을 못 읽었어요" when there is none.
+String moriSummary(
+  Map<ProviderId, ProviderSnapshot> snaps,
+  DateTime now, {
+  bool showRemaining = false,
+}) {
   ProviderSnapshot? best;
   UsageWindow? top;
   for (final id in ProviderId.values) {
@@ -31,12 +39,19 @@ String moriSummary(Map<ProviderId, ProviderSnapshot> snaps, DateTime now) {
     }
   }
   if (top == null || best == null) return '아직 사용량을 못 읽었어요';
-  final head =
-      '${providerName(best.provider)} ${top.label} 한도 ${percentText(top.usedPercent)}';
+  final pct = percentText(top.usedPercent, showRemaining: showRemaining);
+  final parts = [
+    '${providerName(best.provider)} ${top.label} $pct '
+        '${showRemaining ? '남음' : '사용'}',
+    if (best.status != SnapshotStatus.ok) '이전 값',
+  ];
   final left = formatCountdown(top.resetAt, now);
-  if (left.isEmpty) return head;
-  if (left == '곧 갱신') return '$head, 곧 리셋';
-  return '$head, $left 뒤 리셋';
+  if (left == '곧 갱신') {
+    parts.add('곧 리셋');
+  } else if (left.isNotEmpty) {
+    parts.add('$left 뒤 리셋');
+  }
+  return parts.join(' · ');
 }
 
 /// Fetch time of the newest successful snapshot, or null. Passed to
@@ -63,6 +78,7 @@ class Mori extends StatefulWidget {
     this.height = 64,
     this.roam = true,
     this.lookUpKey,
+    this.reaction,
     this.manifest,
     this.random,
   });
@@ -76,6 +92,10 @@ class Mori extends StatefulWidget {
   /// up at the panels (see [latestFetch]).
   final Object? lookUpKey;
 
+  /// A new reaction (see [MoriReactions]) shows in the speech bubble for a
+  /// moment, unless the user has the summary open.
+  final MoriReaction? reaction;
+
   /// Sprite manifest; defaults to the one [MoriSprites.load] read at
   /// startup (loaded on demand if it has not been).
   final MoriManifest? manifest;
@@ -87,14 +107,27 @@ class Mori extends StatefulWidget {
   State<Mori> createState() => _MoriState();
 }
 
-class _MoriState extends State<Mori> with SingleTickerProviderStateMixin {
+class _MoriState extends State<Mori> with TickerProviderStateMixin {
   late final Ticker _ticker;
   Duration _last = Duration.zero;
   MoriMotion? _motion;
   bool _reduced = false;
   final _bubble = OverlayPortalController();
   Timer? _bubbleTimer;
+  Timer? _reactionDelay;
   final _precached = <MoriStage>{};
+
+  /// Bubble in (opacity 0→1, y +4→0) and out (1→0, 0→+2).
+  late final AnimationController _bubbleAnim = AnimationController(
+    vsync: this,
+    duration: Motion.base,
+    reverseDuration: Motion.fast,
+  );
+
+  /// What the bubble says: null for the summary, else a reaction.
+  MoriReaction? _shownReaction;
+  bool _userOpened = false;
+  final _focus = FocusNode(debugLabel: 'Mori');
 
   /// Longest step of the animation clock: a ticker muted while the window
   /// was hidden resumes where it stopped instead of jumping ahead.
@@ -119,6 +152,8 @@ class _MoriState extends State<Mori> with SingleTickerProviderStateMixin {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    // Hidden window: no bubble, no pending timers; nothing replays later.
+    if (!TickerMode.valuesOf(context).enabled) _closeBubble(now: true);
     if (_motion == null) {
       MoriSprites.load(DefaultAssetBundle.of(context)).then((m) {
         if (!mounted || m == null || _motion != null) return;
@@ -142,6 +177,8 @@ class _MoriState extends State<Mori> with SingleTickerProviderStateMixin {
         m.requestLookUp();
       }
     }
+    final r = widget.reaction;
+    if (r != null && r.id != old.reaction?.id) _scheduleReaction(r);
     if (widget.stage != old.stage) _precache(widget.stage);
     _syncTicker();
   }
@@ -172,17 +209,76 @@ class _MoriState extends State<Mori> with SingleTickerProviderStateMixin {
     if (m.advance(math.min(dt, _maxStepMs))) setState(() {});
   }
 
+  /// The summary, on click, Enter or Space. Already open: the text is
+  /// refreshed and the 4 s restart.
   void _showBubble() {
-    _bubbleTimer?.cancel();
-    _bubble.show();
-    _bubbleTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted) _bubble.hide();
+    _reactionDelay?.cancel();
+    _userOpened = true;
+    _open(null, const Duration(seconds: 4));
+  }
+
+  /// A reaction 240 ms after the value arrived, shown for 1.6 s; the
+  /// user's own summary always wins.
+  void _scheduleReaction(MoriReaction r) {
+    _reactionDelay?.cancel();
+    if (!TickerMode.valuesOf(context).enabled) return;
+    _reactionDelay = Timer(Motion.change, () {
+      if (!mounted || (_userOpened && _bubble.isShowing)) return;
+      _open(r, const Duration(milliseconds: 1600));
     });
+  }
+
+  void _open(MoriReaction? reaction, Duration hold) {
+    _bubbleTimer?.cancel();
+    setState(() => _shownReaction = reaction);
+    if (!_bubble.isShowing) {
+      _bubble.show();
+      if (_reduced) {
+        _bubbleAnim.value = 1;
+      } else {
+        _bubbleAnim.forward(from: 0);
+      }
+    } else if (_bubbleAnim.status == AnimationStatus.reverse) {
+      _bubbleAnim.forward();
+    }
+    _bubbleTimer = Timer(hold, () => _closeBubble());
+  }
+
+  void _closeBubble({bool now = false}) {
+    _bubbleTimer?.cancel();
+    _reactionDelay?.cancel();
+    _userOpened = false;
+    if (!_bubble.isShowing) return;
+    if (now || _reduced) {
+      _bubbleAnim.value = 0;
+      _bubble.hide();
+      return;
+    }
+    _bubbleAnim.reverse().whenComplete(() {
+      if (mounted && _bubbleAnim.isDismissed) _bubble.hide();
+    });
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent e) {
+    if (e is! KeyDownEvent) return KeyEventResult.ignored;
+    final k = e.logicalKey;
+    if (k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.space) {
+      _showBubble();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.escape && _bubble.isShowing) {
+      _closeBubble();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   @override
   void dispose() {
     _bubbleTimer?.cancel();
+    _reactionDelay?.cancel();
+    _bubbleAnim.dispose();
+    _focus.dispose();
     _ticker.dispose();
     super.dispose();
   }
@@ -213,6 +309,7 @@ class _MoriState extends State<Mori> with SingleTickerProviderStateMixin {
     );
     // The sprites face right.
     if (m.facing < 0) sprite = Transform.flip(flipX: true, child: sprite);
+    final reaction = _shownReaction;
     sprite = OverlayPortal.overlayChildLayoutBuilder(
       controller: _bubble,
       overlayChildBuilder: (context, info) => Positioned.fill(
@@ -223,15 +320,53 @@ class _MoriState extends State<Mori> with SingleTickerProviderStateMixin {
                 info.childPaintTransform,
                 Offset.zero & info.childSize,
               ),
+              beside: !widget.roam,
             ),
-            child: _Bubble(text: widget.summary),
+            child: AnimatedBuilder(
+              animation: _bubbleAnim,
+              builder: (context, child) {
+                final t = _bubbleAnim.status == AnimationStatus.reverse
+                    ? Motion.exit.transform(_bubbleAnim.value)
+                    : Motion.enter.transform(_bubbleAnim.value);
+                final dy = _bubbleAnim.status == AnimationStatus.reverse
+                    ? 2 * (1 - t)
+                    : 4 * (1 - t);
+                return Opacity(
+                  opacity: t.clamp(0.0, 1.0),
+                  child: Transform.translate(
+                    offset: Offset(0, dy),
+                    child: child,
+                  ),
+                );
+              },
+              child: RepaintBoundary(
+                child: _Bubble(
+                  text: reaction?.text ?? widget.summary,
+                  icon: reaction?.icon,
+                  compact: !widget.roam,
+                ),
+              ),
+            ),
           ),
         ),
       ),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: _showBubble,
-        child: sprite,
+      child: TapRegion(
+        onTapOutside: (_) {
+          if (_bubble.isShowing) _closeBubble();
+        },
+        child: Focus(
+          focusNode: _focus,
+          onKeyEvent: _onKey,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              // So Esc can close what the click opened.
+              _focus.requestFocus();
+              _showBubble();
+            },
+            child: sprite,
+          ),
+        ),
       ),
     );
 
@@ -277,13 +412,17 @@ class _MoriState extends State<Mori> with SingleTickerProviderStateMixin {
 /// Puts the speech bubble above Mori, or below or beside it when there is
 /// no room, always inside the window.
 class _BubbleLayout extends SingleChildLayoutDelegate {
-  _BubbleLayout(this.anchor);
+  _BubbleLayout(this.anchor, {this.beside = false});
 
   /// Mori's sprite in overlay coordinates.
   final Rect anchor;
 
-  static const margin = 4.0;
-  static const gap = 2.0;
+  /// Widget mode: over the info area right of Mori, centred vertically.
+  final bool beside;
+
+  double get margin => beside ? 8 : 12;
+  double get gap => beside ? 8 : 8;
+  static const maxBesideHeight = 88.0;
 
   /// Below this much room above and below, the bubble goes beside Mori.
   static const minVertical = 48.0;
@@ -291,6 +430,18 @@ class _BubbleLayout extends SingleChildLayoutDelegate {
 
   @override
   BoxConstraints getConstraintsForChild(BoxConstraints c) {
+    if (beside) {
+      final left = anchor.right + gap;
+      final w = c.maxWidth - margin - left;
+      // Too narrow beside Mori (large text): use the whole width.
+      return BoxConstraints(
+        maxWidth: math.max(0, w >= 160 ? w : c.maxWidth - 2 * margin),
+        maxHeight: math.max(
+          0,
+          math.min(maxBesideHeight, c.maxHeight - 2 * margin),
+        ),
+      );
+    }
     var w = math.min(maxWidth, c.maxWidth - 2 * margin);
     final vertical = math.max(
       anchor.top - gap - margin,
@@ -316,6 +467,13 @@ class _BubbleLayout extends SingleChildLayoutDelegate {
     double clampY(double v) =>
         v.clamp(margin, math.max(margin, size.height - margin - child.height));
 
+    if (beside) {
+      final x = anchor.right + gap + child.width <= size.width - margin
+          ? anchor.right + gap
+          : clampX(size.width - margin - child.width);
+      return Offset(x, clampY(size.height / 2 - child.height / 2));
+    }
+
     final above = anchor.top - gap - child.height;
     if (above >= margin) {
       return Offset(clampX(anchor.center.dx - child.width / 2), above);
@@ -334,32 +492,55 @@ class _BubbleLayout extends SingleChildLayoutDelegate {
   }
 
   @override
-  bool shouldRelayout(_BubbleLayout old) => old.anchor != anchor;
+  bool shouldRelayout(_BubbleLayout old) =>
+      old.anchor != anchor || old.beside != beside;
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble({required this.text});
+  const _Bubble({required this.text, this.icon, this.compact = false});
   final String text;
+  final IconData? icon;
+
+  /// Widget mode: 12/16 type, two lines ("… 사용" / "35분 뒤 리셋").
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: palette.card,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: TokColors.accent.withValues(alpha: 0.6)),
-        boxShadow: [BoxShadow(color: palette.shadow, blurRadius: 8)],
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        child: Text(
-          text,
-          style: TextStyle(
-            fontSize: 12.5,
-            fontWeight: FontWeight.w600,
-            color: palette.text,
-          ),
+    final shown = compact ? text.replaceFirst(' · ', '\n') : text;
+    final style = TextStyle(
+      fontSize: compact ? 12 : 13,
+      height: compact ? 16 / 12 : 18 / 13,
+      fontWeight: FontWeight.w600,
+      color: palette.text,
+    );
+    Widget body = Text(shown, style: style);
+    if (icon != null) {
+      body = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: TokColors.accent),
+          const SizedBox(width: 6),
+          Flexible(child: body),
+        ],
+      );
+    }
+    return Semantics(
+      liveRegion: true,
+      label: text,
+      excludeSemantics: true,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: palette.card,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: TokColors.accent.withValues(alpha: 0.6)),
+          boxShadow: [BoxShadow(color: palette.shadow, blurRadius: 4)],
+        ),
+        child: Padding(
+          padding: compact
+              ? const EdgeInsets.all(8)
+              : const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: compact ? SingleChildScrollView(child: body) : body,
         ),
       ),
     );

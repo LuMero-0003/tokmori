@@ -240,9 +240,8 @@ ThemeData tokTheme(Brightness brightness) {
         (s) => s.contains(WidgetState.selected) ? TokColors.onAccent : null,
       ),
       trackColor: WidgetStateProperty.resolveWith(
-        (s) => s.contains(WidgetState.selected)
-            ? TokColors.accent
-            : palette.track,
+        (s) =>
+            s.contains(WidgetState.selected) ? TokColors.accent : palette.track,
       ),
     ),
     tooltipTheme: TooltipThemeData(

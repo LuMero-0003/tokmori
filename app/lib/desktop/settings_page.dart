@@ -65,7 +65,7 @@ class SettingsPage extends ConsumerWidget {
     final palette = TokPalette.of(context);
 
     Widget section(String title, List<Widget> children) => Padding(
-      padding: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.only(bottom: 16),
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: palette.card,
@@ -79,8 +79,9 @@ class SettingsPage extends ConsumerWidget {
               Text(
                 title,
                 style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
+                  fontSize: 14,
+                  height: 20 / 14,
+                  fontWeight: FontWeight.w700,
                   color: palette.mutedText,
                 ),
               ),
@@ -92,23 +93,65 @@ class SettingsPage extends ConsumerWidget {
       ),
     );
 
-    Widget row(String label, Widget control) => Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          Expanded(child: Text(label)),
-          control,
-        ],
+    const labelStyle = TextStyle(
+      fontSize: 14,
+      height: 20 / 14,
+      fontWeight: FontWeight.w600,
+    );
+
+    // The control moves under the label when both do not fit on one line.
+    Widget row(String label, Widget control) => ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 44),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          runSpacing: 4,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: Text(label, style: labelStyle),
+            ),
+            control,
+          ],
+        ),
       ),
     );
 
+    // The whole row is one click and focus target.
     Widget toggle(String label, bool value, ValueChanged<bool> onChanged) =>
-        row(label, Switch(value: value, onChanged: onChanged));
+        MergeSemantics(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => onChanged(!value),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44),
+              child: Row(
+                children: [
+                  Expanded(child: Text(label, style: labelStyle)),
+                  ExcludeFocus(
+                    child: Switch(value: value, onChanged: onChanged),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('설정'),
+        title: Text(
+          '설정',
+          style: TextStyle(
+            fontSize: 22,
+            height: 28 / 22,
+            fontWeight: FontWeight.w800,
+            color: palette.text,
+          ),
+        ),
         backgroundColor: palette.background,
+        surfaceTintColor: Colors.transparent,
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),

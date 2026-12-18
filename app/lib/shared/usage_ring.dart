@@ -216,8 +216,13 @@ class _RingPainter extends CustomPainter {
     const seg = math.pi / 10; // 18°
     const step = math.pi / 6; // 30°
     for (var i = 0; i < 12; i++) {
-      canvas.drawArc(rect, -math.pi / 2 + i * step + 6 * math.pi / 180, seg,
-          false, paint);
+      canvas.drawArc(
+        rect,
+        -math.pi / 2 + i * step + 6 * math.pi / 180,
+        seg,
+        false,
+        paint,
+      );
     }
   }
 

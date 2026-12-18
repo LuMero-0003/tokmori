@@ -143,6 +143,44 @@ void main() {
     });
   }
 
+  testWidgets('640x420 with banner: every limit can be scrolled to', (
+    t,
+  ) async {
+    await pumpApp(t, const Size(640, 420), const Settings(), update: true);
+    await t.pump(const Duration(seconds: 1));
+    expect(t.takeException(), isNull);
+    final last = find.text('주간 한도만 제공');
+    await t.scrollUntilVisible(
+      last,
+      80,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await t.pump(const Duration(milliseconds: 300));
+    expect(last.hitTestable(), findsOneWidget);
+    // Header and bottom strip stay put.
+    expect(find.text('토큰모리').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('no services: one hint in dashboard and widget', (t) async {
+    await pumpAt(
+      t,
+      const Size(900, 560),
+      Brightness.light,
+      const DashboardPage(providers: []),
+      allSnaps(),
+    );
+    expect(find.text('설정에서 서비스를 켜 주세요'), findsOneWidget);
+    await pumpAt(
+      t,
+      const Size(320, 120),
+      Brightness.light,
+      const WidgetPage(providers: []),
+      allSnaps(),
+    );
+    expect(find.text('설정에서 서비스를 켜 주세요'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('settings page changes reach the real poller', (t) async {
     // The real pollerProvider, only the collectors are fakes.
     final collectors = [for (final s in allSnaps().values) FakeCollector(s)];

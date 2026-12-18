@@ -1,12 +1,14 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori/app_state.dart';
 import 'package:tokmori/desktop/widget_page.dart';
 import 'package:tokmori/shared/mori.dart';
+import 'package:tokmori/shared/mori_reaction.dart';
 import 'package:tokmori/shared/mori_sprites.dart';
 import 'package:tokmori/shared/theme.dart';
 import 'package:tokmori_core/tokmori_core.dart';
@@ -77,7 +79,17 @@ void main() {
   });
 
   test('moriSummary names the highest window', () {
-    expect(moriSummary(allSnaps(), fixedNow), 'Codex 5시간 한도 87%, 35분 뒤 리셋');
+    expect(moriSummary(allSnaps(), fixedNow), 'Codex 5시간 87% 사용 · 35분 뒤 리셋');
+    expect(
+      moriSummary(allSnaps(), fixedNow, showRemaining: true),
+      'Codex 5시간 13% 남음 · 35분 뒤 리셋',
+    );
+    expect(
+      moriSummary({
+        ProviderId.claude: claudeSnap(status: SnapshotStatus.stale),
+      }, fixedNow),
+      'Claude 주간 55% 사용 · 이전 값 · 3일 8시간 뒤 리셋',
+    );
     expect(moriSummary(const {}, fixedNow), '아직 사용량을 못 읽었어요');
   });
 
@@ -203,7 +215,7 @@ void main() {
     t.view.physicalSize = const Size(320, 120);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
-    const text = 'Codex 5시간 한도 87%, 35분 뒤 리셋';
+    const text = 'Codex 5시간 87% 사용 · 35분 뒤 리셋';
     await t.pumpWidget(
       ProviderScope(
         overrides: [
@@ -224,7 +236,10 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     final bubble = t.getRect(
       find
-          .ancestor(of: find.text(text), matching: find.byType(DecoratedBox))
+          .ancestor(
+            of: find.text('Codex 5시간 87% 사용\n35분 뒤 리셋'),
+            matching: find.byType(DecoratedBox),
+          )
           .first,
     );
     expect(bubble.left, greaterThanOrEqualTo(0));
@@ -234,5 +249,71 @@ void main() {
     // Not covering Mori.
     final sprite = t.getRect(find.byType(Image));
     expect(bubble.overlaps(sprite), isFalse, reason: '$bubble over $sprite');
+  });
+
+  testWidgets('the bubble fades in and out; reduced motion snaps', (t) async {
+    await t.pumpWidget(
+      host(mori(stage: MoriStage.asleep, summary: 'Codex 87%')),
+    );
+    await t.tap(find.byType(Image));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 60));
+    double opacity() => t
+        .widget<Opacity>(
+          find.ancestor(
+            of: find.text('Codex 87%'),
+            matching: find.byType(Opacity),
+          ),
+        )
+        .opacity;
+    expect(opacity(), inExclusiveRange(0, 1));
+    await t.pump(const Duration(milliseconds: 200));
+    expect(opacity(), 1);
+    // Esc closes it (fading out).
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 60));
+    expect(opacity(), inExclusiveRange(0, 1));
+    await t.pump(const Duration(milliseconds: 200));
+    await t.pump();
+    expect(find.text('Codex 87%'), findsNothing);
+
+    await t.pumpWidget(
+      host(
+        mori(stage: MoriStage.asleep, summary: 'Codex 87%'),
+        media: const MediaQueryData(disableAnimations: true),
+      ),
+    );
+    await t.tap(find.byType(Image));
+    await t.pump();
+    expect(opacity(), 1);
+  });
+
+  testWidgets('a reaction shows after 240 ms for 1.6 s', (t) async {
+    Widget withReaction(MoriReaction? r) => host(
+      Mori(
+        stage: MoriStage.asleep,
+        summary: 's',
+        reaction: r,
+        manifest: manifest,
+        random: Random(1),
+      ),
+    );
+    await t.pumpWidget(withReaction(null));
+    await t.pumpWidget(
+      withReaction(
+        const MoriReaction(1, Icons.priority_high_rounded, '한도가 줄었어요'),
+      ),
+    );
+    await t.pump(const Duration(milliseconds: 200));
+    expect(find.text('한도가 줄었어요'), findsNothing);
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 200));
+    expect(find.text('한도가 줄었어요'), findsOneWidget);
+    expect(find.byIcon(Icons.priority_high_rounded), findsOneWidget);
+    await t.pump(const Duration(milliseconds: 1600));
+    await t.pump(const Duration(milliseconds: 200));
+    await t.pump();
+    expect(find.text('한도가 줄었어요'), findsNothing);
   });
 }

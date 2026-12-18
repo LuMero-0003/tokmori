@@ -24,6 +24,7 @@ import 'desktop/widget_page.dart';
 import 'desktop/window_controller.dart';
 import 'settings.dart';
 import 'shared/mori.dart';
+import 'shared/mori_reaction.dart';
 import 'shared/mori_sprites.dart';
 import 'shared/motion.dart';
 import 'shared/summary.dart';
@@ -62,6 +63,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
   WindowMode _renderMode = WindowMode.dashboard;
   WindowMode? _pendingMode;
   bool _switching = false;
+  final _reactions = MoriReactions();
+  MoriReaction? _reaction;
   final _shell = NativeShell();
   WindowController? _window;
   Timer? _windowRetry;
@@ -89,7 +92,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         if (_window != null) await _switchMode(WindowMode.widget);
       },
       onShowDashboard: () => _switchMode(WindowMode.dashboard),
-      onReduceMotionChanged: (v) => ref.read(reduceMotionProvider.notifier).set(v),
+      onReduceMotionChanged: (v) =>
+          ref.read(reduceMotionProvider.notifier).set(v),
     );
     final reduce = await _shell.reduceMotion();
     if (!mounted) return;
@@ -425,6 +429,25 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     final settings = ref.watch(settingsProvider);
     final visible = ref.watch(appVisibleProvider);
 
+    ref.listen(snapshotsProvider, (_, next) {
+      final snaps = next.value;
+      if (snaps == null) return;
+      final s = ref.read(settingsProvider);
+      final r = _reactions.update(
+        {
+          for (final id in s.visibleProviders)
+            if (snaps[id] != null) id: snaps[id]!,
+        },
+        ref.read(clockProvider)().toUtc(),
+        // No reactions nobody would see, or to changes made on purpose.
+        suppressed:
+            !ref.read(appVisibleProvider) ||
+            !s.showMori ||
+            (_settingsRoute?.isActive ?? false),
+      );
+      if (r != null) setState(() => _reaction = r);
+    });
+
     if (widget.desktop) {
       ref.listen(snapshotsProvider, (_, _) {
         _updateTray();
@@ -453,7 +476,11 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         if (snaps[id] != null) id: snaps[id]!,
     };
     final stage = moriStageFor(shown.values);
-    final summary = moriSummary(shown, ref.watch(nowProvider).toUtc());
+    final summary = moriSummary(
+      shown,
+      ref.watch(nowProvider).toUtc(),
+      showRemaining: settings.showRemaining,
+    );
     final fetched = latestFetch(shown.values);
     // On the desktop the mode on screen is switched by _applyMode (the
     // dashboard until the native window is found); tests follow the saved
@@ -470,6 +497,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
                     height: 60,
                     roam: false,
                     lookUpKey: fetched,
+                    reaction: _reaction,
                   )
                 : null,
             onDoubleTap: () => _switchMode(WindowMode.dashboard),
@@ -487,10 +515,12 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
                       summary: summary,
                       height: math.min(72, h),
                       lookUpKey: fetched,
+                      reaction: _reaction,
                     ),
                   )
                 : null,
             banner: const UpdateBanner(),
+            bannerShown: bannerShown(ref.watch(updateProvider)),
             onOpenSettings: _openSettings,
           );
 

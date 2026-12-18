@@ -66,4 +66,3 @@ void main() {
     expect(widgetCountdown(const [], fixedNow), '');
   });
 }
-
