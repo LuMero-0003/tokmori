@@ -178,6 +178,55 @@ void main() {
     );
   });
 
+  test('carryOverInstallerFiles keeps payload files and skips others', () {
+    final root = Directory.systemTemp.createTempSync('tokmori carry ');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final from = Directory(p.join(root.path, 'old'))..createSync();
+    final to = Directory(p.join(root.path, 'new'))..createSync();
+    File(p.join(from.path, 'unins000.exe')).writeAsStringSync('old');
+    File(p.join(from.path, 'unins000.dat')).writeAsStringSync('old dat');
+    File(p.join(from.path, 'unins.exe.bak')).writeAsStringSync('x');
+    File(p.join(from.path, 'xunins000.exe')).writeAsStringSync('x');
+    File(p.join(to.path, 'unins000.exe')).writeAsStringSync('payload');
+    expect(carryOverInstallerFiles(from.path, to.path), ['unins000.dat']);
+    expect(File(p.join(to.path, 'unins000.exe')).readAsStringSync(), 'payload');
+    expect(to.listSync().map((e) => p.basename(e.path)).toSet(), {
+      'unins000.exe',
+      'unins000.dat',
+    });
+    expect(
+      carryOverInstallerFiles(p.join(root.path, 'none'), to.path),
+      isEmpty,
+    );
+  });
+
+  test('staleUninstallEntry matches this install folder only', () {
+    const dir = r'C:\Users\a\AppData\Local\Programs\Tokenmori';
+    const mine = (key: '{A}_is1', location: '$dir\\', version: '0.1.3');
+    const other = (
+      key: '{B}_is1',
+      location: r'D:\scratch\Tokenmori',
+      version: '0.0.1',
+    );
+    const blank = (key: '{C}_is1', location: '', version: '0.0.1');
+    expect(
+      staleUninstallEntry(
+        [other, blank, mine],
+        installDir: dir.toLowerCase(),
+        version: '0.1.4',
+      ),
+      mine,
+    );
+    expect(
+      staleUninstallEntry([other, mine], installDir: dir, version: '0.1.3'),
+      isNull,
+    );
+    expect(
+      staleUninstallEntry([other, blank], installDir: dir, version: '0.1.4'),
+      isNull,
+    );
+  });
+
   test('deletes are limited to the owned folders', () {
     final t = Directory.systemTemp.createTempSync('tokmori_del');
     addTearDown(() => t.deleteSync(recursive: true));
@@ -246,6 +295,40 @@ void main() {
       final staged = fake.layout.stagingDir;
       expect(File(p.join(staged, 'tokmori.exe')).readAsStringSync(), 'new');
       expect(File(fake.exe).readAsStringSync(), FakeInstall.oldExe);
+    });
+
+    test('installer files are carried into the staged folder', () async {
+      for (final n in ['unins000.exe', 'unins000.dat', 'UNINS001.MSG']) {
+        File(p.join(fake.install.path, n)).writeAsStringSync('inno $n');
+      }
+      // Not on the allow-list: never carried over.
+      File(p.join(fake.install.path, 'notes.txt')).writeAsStringSync('x');
+      File(p.join(fake.install.path, 'uninstall.exe')).writeAsStringSync('x');
+      Directory(p.join(fake.install.path, 'unins000.dat.d')).createSync();
+      final u = updater(serving(newZip));
+      expect(await u.apply(await u.prepare(releaseFor(newZip))), isTrue);
+      final staged = fake.layout.stagingDir;
+      final names = Directory(staged)
+          .listSync()
+          .map((e) => p.basename(e.path))
+          .toSet();
+      expect(names, {
+        'tokmori.exe',
+        'data',
+        'version.txt',
+        'unins000.exe',
+        'unins000.dat',
+        'UNINS001.MSG',
+      });
+      expect(
+        File(p.join(staged, 'unins000.dat')).readAsStringSync(),
+        'inno unins000.dat',
+      );
+      // Copied: the old folder stays whole for a rollback.
+      expect(
+        File(p.join(fake.install.path, 'unins000.exe')).existsSync(),
+        isTrue,
+      );
     });
 
     test('checksum mismatch: nothing staged, work folder removed', () async {
@@ -609,6 +692,8 @@ void main() {
               .writeAsStringSync('@exit /b 1\r\n');
         }
         final path = Platform.environment['PATH'] ?? '';
+        File(p.join(fake.install.path, 'unins000.exe')).writeAsStringSync('u');
+        File(p.join(fake.install.path, 'unins000.dat')).writeAsStringSync('d');
         final u = updaterFor(
           fake,
           payload(),
@@ -623,6 +708,9 @@ void main() {
         expect(swappedWhileRunning, isFalse);
         expect(running, isFalse);
         await expectSwapped(fake);
+        // The uninstaller survives the swap.
+        expect(installed(fake, 'unins000.exe'), 'u');
+        expect(installed(fake, 'unins000.dat'), 'd');
       },
       timeout: const Timeout(Duration(minutes: 2)),
     );

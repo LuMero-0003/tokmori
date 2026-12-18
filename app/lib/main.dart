@@ -110,6 +110,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         if (_window != null) await _close();
       },
       onShowDashboard: () => _switchMode(WindowMode.dashboard),
+      // The installer (or Windows' Restart Manager) asks the app to quit.
+      onQuitRequested: _quit,
       onReduceMotionChanged: (v) =>
           ref.read(reduceMotionProvider.notifier).set(v),
       onMaximizedChanged: (v) => _window?.onMaximizedChanged(v),
@@ -153,6 +155,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
 
     final info = await PackageInfo.fromPlatform();
     if (!mounted) return;
+    unawaited(_syncUninstallEntry(info.version));
     final updates = ref.read(updateProvider.notifier)
       ..isHidden = _isHidden
       ..notify = _notify;
@@ -167,6 +170,21 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       },
       afterUpdate: widget.launchArgs.contains(afterUpdateArg),
     );
+  }
+
+  /// After a self-update the installer's Apps & features entry still names
+  /// the installed version; this run's version replaces it (only the entry
+  /// whose InstallLocation is this exe's folder, see [staleUninstallEntry]).
+  Future<void> _syncUninstallEntry(String version) async {
+    final stale = staleUninstallEntry(
+      await _shell.uninstallEntries(),
+      installDir: File(Platform.resolvedExecutable).parent.path,
+      version: version,
+    );
+    if (stale == null) return;
+    if (!await _shell.setUninstallVersion(stale.key, version)) {
+      stderr.writeln('uninstall entry: version not updated');
+    }
   }
 
   /// Wraps the runner's window once nativeapi can see it.

@@ -18,4 +18,12 @@ inline UINT ShowDashboardMessage() {
   return message;
 }
 
+// Posted by the installer (and anyone else) to the running instance: quit
+// through the app's own quit path, saving what is pending.
+inline UINT QuitMessage() {
+  static const UINT message =
+      RegisterWindowMessageW(L"io.github.lumero.tokmori.quit");
+  return message;
+}
+
 #endif  // RUNNER_APP_IDS_H_

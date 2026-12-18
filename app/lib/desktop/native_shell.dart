@@ -3,6 +3,9 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+/// An Apps & features entry written by the installer (Inno Setup).
+typedef UninstallEntry = ({String key, String location, String version});
+
 /// The Windows runner's `tokmori/window` channel (see
 /// `windows/runner/flutter_window.cpp`).
 ///
@@ -20,6 +23,7 @@ class NativeShell {
   void listen({
     required Future<void> Function() onCloseRequested,
     required Future<void> Function() onShowDashboard,
+    Future<void> Function()? onQuitRequested,
     void Function(bool reduce)? onReduceMotionChanged,
     void Function(bool maximized)? onMaximizedChanged,
     void Function(CaptionButtonState state)? onMaxButton,
@@ -30,6 +34,12 @@ class NativeShell {
           await onCloseRequested();
         case 'showDashboard':
           await onShowDashboard();
+        case 'quitRequested':
+          // Without a handler the runner closes the window itself.
+          if (onQuitRequested == null) {
+            throw MissingPluginException('tokmori/window: quitRequested');
+          }
+          await onQuitRequested();
         case 'reduceMotionChanged':
           onReduceMotionChanged?.call(call.arguments == true);
         case 'maximizedChanged':
@@ -137,6 +147,37 @@ class NativeShell {
       return await _channel.invokeMethod<bool>('setStartupEntry', {
             'command': command,
             'approve': approve,
+          }) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  /// The per-user Apps & features entries of Inno Setup installs.
+  Future<List<UninstallEntry>> uninstallEntries() async {
+    try {
+      final list = await _channel.invokeListMethod<Object?>('uninstallEntries');
+      return [
+        for (final e in list ?? const [])
+          if (e is Map)
+            (
+              key: '${e['key'] ?? ''}',
+              location: '${e['location'] ?? ''}',
+              version: '${e['version'] ?? ''}',
+            ),
+      ];
+    } on MissingPluginException {
+      return const [];
+    }
+  }
+
+  /// Sets the DisplayVersion of the existing entry [key].
+  Future<bool> setUninstallVersion(String key, String version) async {
+    try {
+      return await _channel.invokeMethod<bool>('setUninstallVersion', {
+            'key': key,
+            'version': version,
           }) ??
           false;
     } on MissingPluginException {

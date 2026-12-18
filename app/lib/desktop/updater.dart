@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import 'package:tokmori_core/tokmori_core.dart';
 
 import '../app_config.dart';
+import 'native_shell.dart' show UninstallEntry;
 
 class UpdateException implements Exception {
   /// Korean, shown to the user.
@@ -69,6 +70,54 @@ String windowsZipName(String version) => 'tokenmori-$version-windows-x64.zip';
 bool isDevBuildPath(String exePath) {
   final norm = exePath.replaceAll('/', r'\').toLowerCase();
   return norm.contains(r'\build\windows\');
+}
+
+/// The installer's entry for the app in [installDir] whose DisplayVersion
+/// is not [version] any more (a self-update replaced the files, not the
+/// entry), or null. Matched by InstallLocation, so an entry of another copy
+/// (or of a test install) is never touched.
+UninstallEntry? staleUninstallEntry(
+  Iterable<UninstallEntry> entries, {
+  required String installDir,
+  required String version,
+}) {
+  String norm(String path) =>
+      p.normalize(path.trim()).replaceAll(RegExp(r'[\\/]+$'), '').toLowerCase();
+  final dir = norm(installDir);
+  for (final e in entries) {
+    if (e.location.trim().isEmpty || norm(e.location) != dir) continue;
+    return e.version == version ? null : e;
+  }
+  return null;
+}
+
+/// Files the installer (Inno Setup) keeps in the install folder that no
+/// update payload carries: the uninstaller and its data. Only these names,
+/// at the top level, are ever carried over.
+final _installerFile = RegExp(
+  r'^unins\d*\.(exe|dat|msg)$',
+  caseSensitive: false,
+);
+
+/// Copies the installer's own files ([_installerFile]) from [installDir]
+/// into the staged [stagingDir], so Apps & features can still uninstall
+/// after the folders are swapped. Copies, not moves: the old folder stays
+/// whole for a rollback. A name the payload already has is left alone.
+/// Returns the names copied.
+List<String> carryOverInstallerFiles(String installDir, String stagingDir) {
+  final copied = <String>[];
+  final dir = Directory(installDir);
+  if (!dir.existsSync()) return copied;
+  for (final e in dir.listSync(followLinks: false)) {
+    if (e is! File) continue;
+    final name = p.basename(e.path);
+    if (!_installerFile.hasMatch(name)) continue;
+    final target = File(p.join(stagingDir, name));
+    if (target.existsSync()) continue;
+    e.copySync(target.path);
+    copied.add(name);
+  }
+  return copied;
 }
 
 /// The install folder and the siblings the swap uses. All of them sit in
@@ -534,6 +583,7 @@ class Updater {
       if (payloadVersion != u.version) {
         throw const UpdateException('업데이트 파일의 버전이 릴리스와 달라서 취소했어요');
       }
+      carryOverInstallerFiles(layout.installDir, staging);
       if (stillWanted != null && !stillWanted()) {
         deleteOwnedDir(staging, expected: layout.stagingDir);
         return false;

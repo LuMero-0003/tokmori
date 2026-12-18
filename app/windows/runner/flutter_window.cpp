@@ -16,6 +16,7 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "popup_menu.h"
 #include "startup_entry.h"
+#include "uninstall_entry.h"
 #include "utils.h"
 
 namespace {
@@ -216,6 +217,34 @@ bool FlutterWindow::OnCreate() {
           }
           result->Success(flutter::EncodableValue(WriteStartupCommand(
               Utf16FromUtf8(*command), GetBool(*args, "approve"))));
+        } else if (method == "uninstallEntries") {
+          flutter::EncodableList list;
+          for (const auto& e : ReadUninstallEntries()) {
+            flutter::EncodableMap m;
+            m[flutter::EncodableValue("key")] =
+                flutter::EncodableValue(Utf8FromUtf16(e.key.c_str()));
+            m[flutter::EncodableValue("location")] =
+                flutter::EncodableValue(Utf8FromUtf16(e.location.c_str()));
+            m[flutter::EncodableValue("version")] =
+                flutter::EncodableValue(Utf8FromUtf16(e.version.c_str()));
+            list.push_back(flutter::EncodableValue(m));
+          }
+          result->Success(flutter::EncodableValue(list));
+        } else if (method == "setUninstallVersion") {
+          const auto* args =
+              std::get_if<flutter::EncodableMap>(call.arguments());
+          const auto* key =
+              args ? std::get_if<std::string>(Find(*args, "key")) : nullptr;
+          const auto* version =
+              args ? std::get_if<std::string>(Find(*args, "version"))
+                   : nullptr;
+          if (!key || !version || version->empty()) {
+            result->Error("bad_args",
+                          "setUninstallVersion expects key and version");
+            return;
+          }
+          result->Success(flutter::EncodableValue(WriteUninstallVersion(
+              Utf16FromUtf8(*key), Utf16FromUtf8(*version))));
         } else if (method == "removeStartupEntry") {
           result->Success(flutter::EncodableValue(RemoveStartupEntry()));
         } else if (method == "showMenu") {
@@ -467,6 +496,25 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
               // like a normal window rather than becoming unclosable.
               AllowCloseAndClose();
             }));
+    return 0;
+  }
+  // A request to quit from outside (the installer, see QuitMessage; or the
+  // Restart Manager closing the app for an install): Dart's quit path saves
+  // what is pending and then lets the window close.
+  if (message == QuitMessage() ||
+      (message == WM_ENDSESSION && wparam &&
+       (lparam & ENDSESSION_CLOSEAPP))) {
+    if (!channel_) {
+      AllowCloseAndClose();
+      return 0;
+    }
+    channel_->InvokeMethod(
+        "quitRequested", nullptr,
+        std::make_unique<flutter::MethodResultFunctions<flutter::EncodableValue>>(
+            nullptr,
+            [this](const std::string&, const std::string&,
+                   const flutter::EncodableValue*) { AllowCloseAndClose(); },
+            [this]() { AllowCloseAndClose(); }));
     return 0;
   }
   if (message == ShowDashboardMessage()) {
