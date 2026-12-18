@@ -1,0 +1,214 @@
+import 'dart:convert';
+
+import 'package:test/test.dart';
+import 'package:tokmori_core/tokmori_core.dart';
+
+UsageWindow w(String id, double pct, {Duration? d, DateTime? resetAt}) =>
+    UsageWindow(
+      id: id,
+      label: id,
+      duration: d,
+      usedPercent: pct,
+      resetAt: resetAt,
+    );
+
+ProviderSnapshot snap(
+  ProviderId p,
+  List<UsageWindow> windows, {
+  SnapshotStatus status = SnapshotStatus.ok,
+}) => ProviderSnapshot(
+  provider: p,
+  windows: windows,
+  fetchedAt: DateTime.utc(2026, 12, 18),
+  status: status,
+);
+
+void main() {
+  const h5 = Duration(hours: 5);
+  const d7 = Duration(days: 7);
+
+  group('selectRings', () {
+    test('5h, 7d, 7d:fable -> outer 5h, inner 7d, extras fable', () {
+      final fable = w('7d:fable', 5, d: d7);
+      final sel = selectRings([w('7d', 27, d: d7), fable, w('5h', 2, d: h5)]);
+      expect(sel.outer!.id, '5h');
+      expect(sel.inner!.id, '7d');
+      expect(sel.extras, [fable]);
+    });
+
+    test('one window -> outer only', () {
+      final sel = selectRings([w('weekly', 3, d: d7)]);
+      expect(sel.outer!.id, 'weekly');
+      expect(sel.inner, isNull);
+      expect(sel.extras, isEmpty);
+    });
+
+    test('empty -> nothing', () {
+      final sel = selectRings(const []);
+      expect(sel.outer, isNull);
+      expect(sel.inner, isNull);
+      expect(sel.extras, isEmpty);
+    });
+
+    test('scoped ids always go to extras', () {
+      final sel = selectRings([w('7d:fable', 5, d: d7), w('5h', 1, d: h5)]);
+      expect(sel.outer!.id, '5h');
+      expect(sel.inner, isNull);
+      expect(sel.extras.map((e) => e.id), ['7d:fable']);
+    });
+
+    test('middle unscoped windows go to extras', () {
+      final sel = selectRings([
+        w('7d', 1, d: d7),
+        w('24h', 2, d: const Duration(hours: 24)),
+        w('5h', 3, d: h5),
+      ]);
+      expect(sel.outer!.id, '5h');
+      expect(sel.inner!.id, '7d');
+      expect(sel.extras.map((e) => e.id), ['24h']);
+    });
+  });
+
+  group('moriStageFor', () {
+    MoriStage stageAt(double pct) => moriStageFor([
+      snap(ProviderId.claude, [w('5h', pct, d: h5)]),
+    ]);
+
+    test('thresholds', () {
+      expect(stageAt(49.9), MoriStage.calm);
+      expect(stageAt(50), MoriStage.puffed);
+      expect(stageAt(79.9), MoriStage.puffed);
+      expect(stageAt(80), MoriStage.bursting);
+      expect(stageAt(99.9), MoriStage.bursting);
+      expect(stageAt(100), MoriStage.asleep);
+    });
+
+    test('uses highest window across snapshots, including stale', () {
+      final stage = moriStageFor([
+        snap(ProviderId.claude, [w('5h', 10, d: h5)]),
+        snap(ProviderId.codex, [
+          w('5h', 85, d: h5),
+        ], status: SnapshotStatus.stale),
+      ]);
+      expect(stage, MoriStage.bursting);
+    });
+
+    test('ignores needsLogin/notInstalled/error and empty snapshots', () {
+      final stage = moriStageFor([
+        snap(ProviderId.claude, [
+          w('5h', 100, d: h5),
+        ], status: SnapshotStatus.error),
+        snap(ProviderId.codex, [
+          w('5h', 100, d: h5),
+        ], status: SnapshotStatus.needsLogin),
+        snap(ProviderId.antigravity, [
+          w('weekly', 100, d: d7),
+        ], status: SnapshotStatus.notInstalled),
+        snap(ProviderId.claude, const []),
+      ]);
+      expect(stage, MoriStage.calm);
+    });
+
+    test('nothing to read -> calm', () {
+      expect(moriStageFor(const []), MoriStage.calm);
+    });
+  });
+
+  group('levelFor', () {
+    test('levels', () {
+      expect(levelFor(49.9, stale: false), UsageLevel.low);
+      expect(levelFor(50, stale: false), UsageLevel.mid);
+      expect(levelFor(79.9, stale: false), UsageLevel.mid);
+      expect(levelFor(80, stale: false), UsageLevel.high);
+      expect(levelFor(10, stale: true), UsageLevel.stale);
+    });
+  });
+
+  group('formatCountdown', () {
+    final now = DateTime.utc(2026, 12, 18, 12);
+
+    test('formats', () {
+      expect(
+        formatCountdown(now.add(const Duration(hours: 2, minutes: 10)), now),
+        '2시간 10분',
+      );
+      expect(formatCountdown(now.add(const Duration(minutes: 35)), now), '35분');
+      expect(
+        formatCountdown(now.add(const Duration(days: 3, hours: 4)), now),
+        '3일 4시간',
+      );
+      expect(formatCountdown(now.add(const Duration(hours: 4)), now), '4시간');
+      expect(formatCountdown(now.add(const Duration(days: 2)), now), '2일');
+    });
+
+    test('past or under a minute -> 곧 갱신 (Review Focus 5)', () {
+      expect(
+        formatCountdown(now.subtract(const Duration(hours: 3)), now),
+        '곧 갱신',
+      );
+      expect(
+        formatCountdown(now.add(const Duration(seconds: 59)), now),
+        '곧 갱신',
+      );
+      expect(formatCountdown(now, now), '곧 갱신');
+    });
+
+    test('null -> empty', () {
+      expect(formatCountdown(null, now), '');
+    });
+
+    test('local now vs UTC resetAt compares instants', () {
+      final local = now.toLocal();
+      expect(
+        formatCountdown(now.add(const Duration(minutes: 35)), local),
+        '35분',
+      );
+    });
+  });
+
+  group('models', () {
+    test('usedPercent is clamped to 0..100', () {
+      expect(w('a', 140).usedPercent, 100);
+      expect(w('a', -3).usedPercent, 0);
+    });
+
+    test('ProviderSnapshot JSON round trip', () {
+      final x = ProviderSnapshot(
+        provider: ProviderId.claude,
+        plan: 'pro',
+        windows: [
+          UsageWindow(
+            id: '5h',
+            label: '5시간',
+            duration: h5,
+            usedPercent: 42.5,
+            resetAt: DateTime.utc(2026, 12, 18, 18, 20),
+          ),
+          UsageWindow(id: '7d:fable', label: '주간 · Fable', usedPercent: 5),
+        ],
+        fetchedAt: DateTime.utc(2026, 12, 18, 12, 0, 1),
+        status: SnapshotStatus.stale,
+        message: 'Claude 사용량을 가져오지 못했어요',
+      );
+      expect(ProviderSnapshot.fromJson(x.toJson()), x);
+      expect(
+        ProviderSnapshot.fromJson(
+          jsonDecode(jsonEncode(x.toJson())) as Map<String, dynamic>,
+        ),
+        x,
+      );
+      expect(ProviderSnapshot.fromJson(x.toJson()).hashCode, x.hashCode);
+    });
+
+    test('copyWith keeps and replaces fields, can clear message', () {
+      final x = snap(ProviderId.codex, [
+        w('5h', 1, d: h5),
+      ]).copyWith(message: 'hi');
+      expect(x.message, 'hi');
+      final y = x.copyWith(status: SnapshotStatus.stale, message: null);
+      expect(y.status, SnapshotStatus.stale);
+      expect(y.message, isNull);
+      expect(y.windows, x.windows);
+    });
+  });
+}
