@@ -18,6 +18,7 @@ Future<void> pumpWidgetPage(
   ValueChanged<ProviderId>? onRingTap,
   VoidCallback? onResetTap,
   VoidCallback? onDoubleTap,
+  Widget? mori,
 }) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
@@ -36,6 +37,7 @@ Future<void> pumpWidgetPage(
           onResetTap: onResetTap,
           onDoubleTap: onDoubleTap,
           onDragStart: () {},
+          mori: mori,
         ),
       ),
     ),
@@ -56,8 +58,10 @@ void main() {
     expect(find.text('42%'), findsOneWidget);
     expect(find.text('87%'), findsOneWidget);
     expect(find.text('20%'), findsOneWidget);
-    expect(find.text('리셋'), findsOneWidget);
+    // The reset clock shows the time only, and whose reset it is.
+    expect(find.text('리셋'), findsNothing);
     expect(find.text('35분'), findsOneWidget);
+    expect(find.text('Codex'), findsOneWidget);
   });
 
   testWidgets('a disabled provider is absent', (t) async {
@@ -110,7 +114,73 @@ void main() {
       );
       expect(t.getCenter(ring).dy, closeTo(60, 0.5), reason: '$id');
     }
-    expect(t.getCenter(find.byType(RefreshGlyph)).dy, lessThan(60));
+    expect(t.getCenter(find.byType(RefreshGlyph)).dy, closeTo(60, 0.5));
+  });
+
+  for (final size in [
+    const Size(320, 120),
+    const Size(240, 90),
+    const Size(640, 240),
+  ]) {
+    testWidgets('layout at $size: Mori left, rings centred, clock right', (
+      t,
+    ) async {
+      await pumpWidgetPage(
+        t,
+        allSnaps(),
+        size: size,
+        mori: const ColoredBox(key: ValueKey('mori'), color: Color(0xFF000000)),
+      );
+      expect(t.takeException(), isNull, reason: 'no overflow');
+      final w = size.width;
+      final mid = size.height / 2;
+      final rings = t.getRect(find.byKey(const ValueKey('widget-rings')));
+      final mori = t.getRect(find.byKey(const ValueKey('mori')));
+      final clock = t.getRect(find.byKey(const ValueKey('widget-reset')));
+      expect(rings.center.dx, closeTo(w / 2, 0.5));
+      expect(mori.center.dy, closeTo(mid, 0.5));
+      expect(mori.left, lessThan(w * 0.1));
+      expect(clock.right, greaterThan(w * 0.9));
+      expect(mori.right, lessThanOrEqualTo(rings.left));
+      expect(rings.right, lessThanOrEqualTo(clock.left));
+      expect(t.getCenter(find.byType(RefreshGlyph)).dy, closeTo(mid, 0.5));
+      for (final text in ['35분', 'Codex']) {
+        final r = t.getRect(find.text(text));
+        expect(r.left, greaterThanOrEqualTo(clock.left - 0.5), reason: text);
+        expect(r.right, lessThanOrEqualTo(clock.right + 0.5), reason: text);
+        expect(r.bottom, lessThan(size.height), reason: text);
+      }
+    });
+  }
+
+  testWidgets('a long countdown and provider name still fit', (t) async {
+    final now = fixedNow;
+    final snaps = {
+      ProviderId.antigravity: ProviderSnapshot(
+        provider: ProviderId.antigravity,
+        windows: [
+          UsageWindow(
+            id: 'weekly',
+            label: '주간',
+            usedPercent: 90,
+            resetAt: now.add(const Duration(days: 6, hours: 23, minutes: 59)),
+          ),
+        ],
+        fetchedAt: now,
+        status: SnapshotStatus.ok,
+      ),
+    };
+    await pumpWidgetPage(
+      t,
+      snaps,
+      providers: const [ProviderId.antigravity],
+      size: const Size(240, 90),
+    );
+    expect(t.takeException(), isNull);
+    final clock = t.getRect(find.byKey(const ValueKey('widget-reset')));
+    final name = t.getRect(find.text('Antigravity'));
+    expect(name.left, greaterThanOrEqualTo(clock.left - 0.5));
+    expect(name.right, lessThanOrEqualTo(clock.right + 0.5));
   });
 
   testWidgets('a resized widget scales its content', (t) async {

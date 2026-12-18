@@ -11,11 +11,13 @@ import '../shared/usage_motion.dart';
 import '../shared/usage_ring.dart';
 import 'window_controller.dart' show widgetSize;
 
-/// "리셋 35분" for the soonest reset among windows at 50 % or more, else the
-/// soonest overall; "" when no window has a reset time.
-String widgetCountdown(Iterable<ProviderSnapshot> snaps, DateTime now) {
-  DateTime? soonestHot;
-  DateTime? soonest;
+/// The reset the widget shows: the soonest among windows at 50 % or more,
+/// else the soonest overall; null when no window has a reset time.
+({ProviderSnapshot owner, DateTime at})? widgetReset(
+  Iterable<ProviderSnapshot> snaps,
+) {
+  ({ProviderSnapshot owner, DateTime at})? hot;
+  ({ProviderSnapshot owner, DateTime at})? any;
   for (final s in snaps) {
     if (s.status != SnapshotStatus.ok && s.status != SnapshotStatus.stale) {
       continue;
@@ -23,46 +25,28 @@ String widgetCountdown(Iterable<ProviderSnapshot> snaps, DateTime now) {
     for (final w in s.windows) {
       final r = w.resetAt;
       if (r == null) continue;
-      if (soonest == null || r.isBefore(soonest)) soonest = r;
-      if (w.usedPercent >= 50 &&
-          (soonestHot == null || r.isBefore(soonestHot))) {
-        soonestHot = r;
+      if (any == null || r.isBefore(any.at)) any = (owner: s, at: r);
+      if (w.usedPercent >= 50 && (hot == null || r.isBefore(hot.at))) {
+        hot = (owner: s, at: r);
       }
     }
   }
-  final pick = soonestHot ?? soonest;
+  return hot ?? any;
+}
+
+/// "리셋 35분" for [widgetReset]; "" when there is none.
+String widgetCountdown(Iterable<ProviderSnapshot> snaps, DateTime now) {
+  final pick = widgetReset(snaps);
   if (pick == null) return '';
-  final text = formatCountdown(pick, now);
+  final text = formatCountdown(pick.at, now);
   return text == '곧 갱신' ? text : '리셋 $text';
 }
 
-/// Whether the reset [widgetCountdown] picks comes from an old (cached)
+/// Whether the reset [widgetReset] picks comes from an old (cached)
 /// value, marked with a history icon next to the clock.
 bool widgetCountdownCached(Iterable<ProviderSnapshot> snaps) {
-  ProviderSnapshot? hotOwner;
-  ProviderSnapshot? owner;
-  DateTime? soonestHot;
-  DateTime? soonest;
-  for (final s in snaps) {
-    if (s.status != SnapshotStatus.ok && s.status != SnapshotStatus.stale) {
-      continue;
-    }
-    for (final w in s.windows) {
-      final r = w.resetAt;
-      if (r == null) continue;
-      if (soonest == null || r.isBefore(soonest)) {
-        soonest = r;
-        owner = s;
-      }
-      if (w.usedPercent >= 50 &&
-          (soonestHot == null || r.isBefore(soonestHot))) {
-        soonestHot = r;
-        hotOwner = s;
-      }
-    }
-  }
-  final s = hotOwner ?? owner;
-  return s != null && s.status != SnapshotStatus.ok;
+  final pick = widgetReset(snaps);
+  return pick != null && pick.owner.status != SnapshotStatus.ok;
 }
 
 /// Widget geometry (motion spec §7 P0): 4 outside for the shadow, 8 inside,
@@ -71,13 +55,16 @@ abstract final class WidgetLayout {
   static const outer = 4.0;
   static const inner = 8.0;
   static const mori = 60.0;
-  static const ringSlot = 52.0;
+  static const ringSlot = 50.0;
   static const ring = 46.0;
-  static const clock = 72.0;
+  static const clock = 68.0;
   static const gap = 4.0;
 
   /// Height of a ring's letter row (2 gap + 14 text).
   static const labelBelow = 16.0;
+
+  /// Under the reset clock: 2 gap, the time (15) and its provider (13).
+  static const clockBelow = 30.0;
 }
 
 /// The small always-visible desktop widget (320x120).
@@ -126,8 +113,8 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
       for (final id in widget.providers)
         if (snaps[id] != null) snaps[id]!,
     ];
-    final countdown = widgetCountdown(visible, now);
-    final cached = widgetCountdownCached(visible);
+    final reset = widgetReset(visible);
+    final cached = reset != null && reset.owner.status != SnapshotStatus.ok;
     final n = widget.providers.length;
     final textStyle = TextStyle(
       fontSize: 12,
@@ -135,15 +122,22 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
       fontWeight: FontWeight.w700,
       color: palette.text,
     );
-    final (head, left) = switch (countdown) {
-      '' => ('', ''),
-      '곧 갱신' => ('곧 갱신', ''),
-      _ => ('리셋', countdown.substring('리셋 '.length)),
-    };
+    final smallStyle = TextStyle(
+      fontSize: 10,
+      height: 13 / 10,
+      fontWeight: FontWeight.w600,
+      color: palette.mutedText,
+    );
 
-    // Clicks show details in Mori's bubble (like the dashboard's cards).
-    // A tap only wins when the pointer did not move (a drag moves the
-    // widget) and no second tap follows (a double tap opens the dashboard).
+    // One line that shrinks instead of overflowing.
+    Widget fitLine(String text, TextStyle style) => SizedBox(
+      height: style.fontSize! * style.height!,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(text, maxLines: 1, softWrap: false, style: style),
+      ),
+    );
+
     Widget tappable(Widget child, VoidCallback? onTap, String label) =>
         onTap == null
         ? child
@@ -160,94 +154,74 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
             ),
           );
 
+    // Like a ring cell: the clock where a circle's centre is, the time and
+    // its provider below (empty space above balances them).
     final clock = SizedBox(
+      key: const ValueKey('widget-reset'),
       width: WidgetLayout.clock,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              RefreshGlyph(
-                busy: busy,
-                size: 24,
-                color: TokColors.accent,
-                idleIcon: Icons.schedule_rounded,
-              ),
-              if (cached)
-                Padding(
-                  padding: const EdgeInsets.only(left: 2),
-                  child: Icon(
-                    Icons.history_rounded,
-                    size: 12,
-                    color: palette.mutedText,
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 2),
-          // Two fixed lines, so nothing moves when the text changes or
-          // disappears.
-          SizedBox(
-            height: 32,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+          const SizedBox(height: WidgetLayout.clockBelow),
+          SizedBox.square(
+            dimension: WidgetLayout.ring,
+            child: Stack(
+              alignment: Alignment.center,
+              clipBehavior: Clip.none,
               children: [
-                if (head.isNotEmpty) Text(head, style: textStyle),
-                if (left.isNotEmpty)
-                  Text(
-                    left,
-                    maxLines: 1,
-                    overflow: TextOverflow.fade,
-                    softWrap: false,
-                    style: textStyle,
+                RefreshGlyph(
+                  busy: busy,
+                  size: 30,
+                  color: TokColors.accent,
+                  idleIcon: Icons.schedule_rounded,
+                ),
+                if (cached)
+                  Positioned(
+                    right: 0,
+                    top: 2,
+                    child: Icon(
+                      Icons.history_rounded,
+                      size: 12,
+                      color: palette.mutedText,
+                    ),
                   ),
               ],
             ),
+          ),
+          const SizedBox(height: 2),
+          // Fixed lines, so nothing moves when the text changes or goes.
+          fitLine(
+            reset == null ? '' : formatCountdown(reset.at, now),
+            textStyle.copyWith(height: 15 / 12),
+          ),
+          fitLine(
+            reset == null ? '' : providerName(reset.owner.provider),
+            smallStyle,
           ),
         ],
       ),
     );
 
-    // Mori, each ring and the clock are vertically centred and spread with
-    // equal gaps. A ring's circle sits on the centre line, its letter hangs
-    // below it.
-    final card = DecoratedBox(
-      // Opaque inside the rounded card so text never washes out over
-      // the desktop; only the corners outside it are transparent.
-      decoration: BoxDecoration(
-        color: palette.background,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: palette.divider),
-        boxShadow: [BoxShadow(color: palette.shadow, blurRadius: 4)],
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: WidgetLayout.inner),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            if (widget.mori != null)
-              RepaintBoundary(
-                child: SizedBox.square(
-                  dimension: WidgetLayout.mori,
-                  child: widget.mori,
-                ),
-              ),
-            if (n == 0)
-              Expanded(
-                child: Text(
-                  '설정에서 서비스를 켜 주세요',
-                  textAlign: TextAlign.center,
-                  style: textStyle.copyWith(color: palette.mutedText),
-                ),
-              )
-            else
+    final rings = n == 0
+        ? SizedBox(
+            width: WidgetLayout.ringSlot * 3,
+            child: Text(
+              '설정에서 서비스를 켜 주세요',
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              style: textStyle.copyWith(color: palette.mutedText),
+            ),
+          )
+        : Row(
+            key: const ValueKey('widget-rings'),
+            mainAxisSize: MainAxisSize.min,
+            children: [
               for (var i = 0; i < n; i++)
                 tappable(
                   SizedBox(
                     width: WidgetLayout.ringSlot,
                     child: Padding(
-                      // As tall below the circle as above: the label
+                      // As tall below the circle as above: the letter
                       // (2 + 14) is balanced by empty space on top.
                       padding: const EdgeInsets.only(
                         top: WidgetLayout.labelBelow,
@@ -267,7 +241,39 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
                       : () => widget.onRingTap!(widget.providers[i]),
                   providerName(widget.providers[i]),
                 ),
-            tappable(clock, n == 0 ? null : widget.onResetTap, '리셋 시각'),
+            ],
+          );
+
+    // Mori at the left end, the rings as one group on the widget's centre,
+    // the reset clock at the right end; all on the vertical centre line.
+    final card = DecoratedBox(
+      // Opaque inside the rounded card so text never washes out over
+      // the desktop; only the corners outside it are transparent.
+      decoration: BoxDecoration(
+        color: palette.background,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: palette.divider),
+        boxShadow: [BoxShadow(color: palette.shadow, blurRadius: 4)],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: WidgetLayout.inner),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Row(
+              children: [
+                if (widget.mori != null)
+                  RepaintBoundary(
+                    child: SizedBox.square(
+                      dimension: WidgetLayout.mori,
+                      child: widget.mori,
+                    ),
+                  ),
+                const Spacer(),
+                tappable(clock, n == 0 ? null : widget.onResetTap, '리셋 시각'),
+              ],
+            ),
+            rings,
           ],
         ),
       ),
