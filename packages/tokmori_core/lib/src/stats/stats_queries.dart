@@ -1,5 +1,6 @@
 import '../models.dart';
 import 'price_table.dart';
+import 'privacy.dart';
 import 'token_counts.dart';
 import 'token_store.dart';
 import 'usage_history.dart';
@@ -65,7 +66,8 @@ const trendGap = Duration(minutes: 35);
 
 /// [provider]'s limit windows between [start] and [end]. The sample just
 /// before [start] is used to tell whether the first one in the period
-/// crossed a threshold.
+/// crossed a threshold. A sample taken after the previous one's reset time
+/// belongs to a new window: reaching 80% or 100% there counts again.
 LimitTrend limitTrend(
   List<UsageSample> samples,
   ProviderId provider,
@@ -105,7 +107,9 @@ LimitTrend limitTrend(
           x.time.difference(prev.time) <= gap;
       if (!joined || segments.isEmpty) segments.add([]);
       segments.last.add(TrendPoint(x.time, x.percent));
-      final p = prev?.percent;
+      final reset = prev?.resetAt;
+      final newWindow = reset != null && !x.time.isBefore(reset);
+      final p = newWindow ? null : prev?.percent;
       if (x.percent >= 80 && (p == null || p < 80)) over80++;
       if (x.percent >= 100 && (p == null || p < 100)) at100++;
       if (maxPct == null || x.percent > maxPct) {
@@ -143,11 +147,16 @@ class Forecast {
   const Forecast(this.window, this.label, this.eta);
 }
 
+/// Reset times this close count as the same window (Codex derives them
+/// from "seconds left", which wobble a little).
+const _sameReset = Duration(minutes: 5);
+
 /// When a current window of [provider], rising at its rate over the last
-/// [span], reaches 100% before it resets: the soonest such window.
+/// [span] before [now], reaches 100% before it resets: the soonest such
+/// window.
 ///
-/// Needs a fresh sample (within [fresh]), the same reset time across the
-/// span, at least [minSpan] between the first and last sample and a
+/// Needs a fresh sample (within [fresh]), samples of the same window
+/// (same reset time) at least [minSpan] apart within the span and a
 /// rising value.
 Forecast? limitForecast(
   List<UsageSample> samples,
@@ -158,10 +167,11 @@ Forecast? limitForecast(
   Duration fresh = const Duration(minutes: 20),
 }) {
   final n = now.toUtc();
+  final from = n.subtract(span);
   final byWindow = <String, List<UsageSample>>{};
   for (final x in samples) {
     if (x.provider != provider || x.time.isAfter(n)) continue;
-    if (x.time.isBefore(n.subtract(span + fresh))) continue;
+    if (x.time.isBefore(from)) continue;
     (byWindow[x.window] ??= []).add(x);
   }
   Forecast? best;
@@ -171,9 +181,12 @@ Forecast? limitForecast(
     final reset = last.resetAt;
     if (reset == null || !reset.isAfter(n)) continue;
     if (n.difference(last.time) > fresh || last.percent >= 100) continue;
-    final from = last.time.subtract(span);
     final window = list
-        .where((x) => !x.time.isBefore(from) && x.resetAt == reset)
+        .where(
+          (x) =>
+              x.resetAt != null &&
+              x.resetAt!.difference(reset).abs() <= _sameReset,
+        )
         .toList();
     final first = window.first;
     final dt = last.time.difference(first.time);
@@ -181,51 +194,54 @@ Forecast? limitForecast(
     final rise = last.percent - first.percent;
     if (rise <= 0) continue;
     final perSecond = rise / dt.inSeconds;
-    final eta =
+    var eta =
         Duration(seconds: ((100 - last.percent) / perSecond).ceil()) -
         n.difference(last.time);
-    final hit = n.add(eta.isNegative ? Duration.zero : eta);
-    if (!hit.isBefore(reset)) continue;
-    final f = Forecast(
-      last.window,
-      last.label,
-      eta.isNegative ? Duration.zero : eta,
-    );
+    if (eta.isNegative) eta = Duration.zero;
+    if (!n.add(eta).isBefore(reset)) continue;
+    final f = Forecast(last.window, last.label, eta);
     if (best == null || f.eta < best.eta) best = f;
   }
   return best;
 }
 
-/// Last folder of [cwd] ('' for none).
-String projectName(String cwd) {
-  final parts = cwd.split(RegExp(r'[\\/]')).where((s) => s.isNotEmpty).toList();
-  if (parts.isEmpty) return '';
-  final last = parts.last;
-  // A drive root like "C:".
-  return RegExp(r'^[A-Za-z]:$').hasMatch(last) ? '$last\\' : last;
-}
-
-/// Windows paths differ only in case and trailing separators.
-String _projectKey(String cwd) {
-  var c = cwd.replaceAll('/', '\\');
-  while (c.length > 3 && c.endsWith('\\')) {
-    c = c.substring(0, c.length - 1);
+/// What a project is called on screen: its folder name; when another
+/// project in [ids] has the same name, the folder above in brackets, or a
+/// number when that does not tell them apart (or may not be shown).
+Map<String, String> projectLabels(
+  Map<String, ProjectInfo> projects,
+  Iterable<String> ids,
+) {
+  final out = <String, String>{};
+  final byLeaf = <String, List<String>>{};
+  for (final id in ids) {
+    final leaf = id.isEmpty ? '' : (projects[id]?.leaf ?? projectPlaceholder);
+    (byLeaf[leaf.toLowerCase()] ??= []).add(id);
+    out[id] = leaf;
   }
-  return RegExp(r'^[A-Za-z]:').hasMatch(c) ? c.toLowerCase() : c;
+  for (final same in byLeaf.values) {
+    if (same.length < 2) continue;
+    same.sort();
+    final parents = [for (final id in same) projects[id]?.parent];
+    final distinct =
+        parents.every((p) => p != null) &&
+        parents.map((p) => p!.toLowerCase()).toSet().length == parents.length;
+    for (var i = 0; i < same.length; i++) {
+      final leaf = out[same[i]]!;
+      out[same[i]] = distinct ? '$leaf (${parents[i]})' : '$leaf (${i + 1})';
+    }
+  }
+  return out;
 }
 
 class UsageRow {
   /// Project name or model id.
   final String label;
-
-  /// Full folder (projects only), for the hover text.
-  final String? detail;
   final ProviderId? provider;
   final TokenCounts tokens;
   final CostSum cost;
   const UsageRow({
     required this.label,
-    this.detail,
     this.provider,
     required this.tokens,
     required this.cost,
@@ -234,51 +250,54 @@ class UsageRow {
 
 enum RankBy { project, model }
 
-/// Whether a bucket's hour lies in [from, to] (hour keys sort by time).
+/// Whether a bucket's hour overlaps [start, end].
 bool Function(BucketKey) _inRange(DateTime start, DateTime end) {
-  final from = localHourKey(start.toUtc());
-  final to = localHourKey(end.toUtc());
-  return (k) => k.hour.compareTo(from) >= 0 && k.hour.compareTo(to) <= 0;
+  final s = start.toUtc();
+  final e = end.toUtc();
+  return (k) {
+    final t = k.utc;
+    return t.isBefore(e) && t.add(const Duration(hours: 1)).isAfter(s);
+  };
 }
 
-/// Token totals between [start] and [end] (local hours, inclusive of the
-/// hour [end] is in) per project or model, most tokens first.
+/// Token totals between [start] and [end] per project or model, most
+/// tokens first.
 List<UsageRow> rankUsage(
   Map<BucketKey, TokenCounts> buckets,
   PriceTable prices,
   RankBy by,
   DateTime start,
   DateTime end, {
+  Map<String, ProjectInfo> projects = const {},
   Set<ProviderId>? providers,
 }) {
   final tokens = <String, TokenCounts>{};
   final cost = <String, CostSum>{};
-  final label = <String, String>{};
-  final detail = <String, String>{};
+  final model = <String, String>{};
   final provider = <String, ProviderId>{};
   final inRange = _inRange(start, end);
   buckets.forEach((k, v) {
     if (providers != null && !providers.contains(k.provider)) return;
     if (!inRange(k)) return;
     final key = by == RankBy.project
-        ? _projectKey(k.project)
+        ? k.project
         : '${k.provider.name}|${k.model}';
     tokens[key] = (tokens[key] ?? TokenCounts.zero) + v;
     cost[key] =
         (cost[key] ?? CostSum.zero) +
         prices.cost(k.provider, k.model, k.variant, v);
-    label[key] ??= by == RankBy.project ? projectName(k.project) : k.model;
-    if (by == RankBy.project) {
-      detail[key] ??= k.project;
-    } else {
+    if (by == RankBy.model) {
+      model[key] = k.model;
       provider[key] = k.provider;
     }
   });
+  final labels = by == RankBy.project
+      ? projectLabels(projects, tokens.keys)
+      : model;
   final rows = [
     for (final key in tokens.keys)
       UsageRow(
-        label: label[key]!,
-        detail: detail[key],
+        label: labels[key]!,
         provider: provider[key],
         tokens: tokens[key]!,
         cost: cost[key]!,
@@ -307,7 +326,7 @@ CostSum periodCost(
 }
 
 /// Total tokens per weekday (0 = Monday) and local hour over the 28 days
-/// ending today.
+/// ending today, in the current time zone.
 List<List<int>> hourlyPattern(
   Map<BucketKey, TokenCounts> buckets,
   DateTime now, {
@@ -317,11 +336,70 @@ List<List<int>> hourlyPattern(
   final grid = List.generate(7, (_) => List.filled(24, 0));
   final l = now.toLocal();
   final first = DateTime(l.year, l.month, l.day - (days - 1));
+  final end = DateTime(l.year, l.month, l.day + 1);
   buckets.forEach((k, v) {
     if (providers != null && !providers.contains(k.provider)) return;
-    final day = k.day;
-    if (day.isBefore(first) || day.isAfter(l)) return;
-    grid[day.weekday - 1][k.hourOfDay] += v.total;
+    final t = k.utc.toLocal();
+    if (t.isBefore(first) || !t.isBefore(end)) return;
+    grid[t.weekday - 1][t.hour] += v.total;
   });
   return grid;
+}
+
+/// Everything one view of the statistics page shows, worked out in one
+/// go (off the UI thread).
+class StatsSummary {
+  final LimitTrend trend;
+  final Forecast? forecast;
+
+  /// Estimated cost of the trend's provider in the period; null for a
+  /// provider without token logs.
+  final CostSum? trendCost;
+  final List<UsageRow> rows;
+  final List<List<int>> pattern;
+
+  const StatsSummary({
+    required this.trend,
+    required this.forecast,
+    required this.trendCost,
+    required this.rows,
+    required this.pattern,
+  });
+}
+
+StatsSummary summarize({
+  required Map<BucketKey, TokenCounts> buckets,
+  required Map<String, ProjectInfo> projects,
+  required List<UsageSample> samples,
+  required PriceTable prices,
+  required StatsPeriod period,
+  required ProviderId trendProvider,
+  required RankBy rankBy,
+  required Set<ProviderId> rankProviders,
+  required DateTime now,
+}) {
+  final range = periodRange(period, now);
+  return StatsSummary(
+    trend: limitTrend(samples, trendProvider, range.start, range.end),
+    forecast: limitForecast(samples, trendProvider, now),
+    trendCost: trendProvider == ProviderId.antigravity
+        ? null
+        : periodCost(
+            buckets,
+            prices,
+            range.start,
+            range.end,
+            providers: {trendProvider},
+          ),
+    rows: rankUsage(
+      buckets,
+      prices,
+      rankBy,
+      range.start,
+      range.end,
+      projects: projects,
+      providers: rankProviders,
+    ),
+    pattern: hourlyPattern(buckets, now, providers: rankProviders),
+  );
 }

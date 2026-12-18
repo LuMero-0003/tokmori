@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
 import '../models.dart';
+import 'privacy.dart';
 
 /// One recorded value of a limit window.
 class UsageSample {
@@ -39,6 +41,9 @@ class UsageSample {
     if (resetAt != null) 'r': resetAt!.toIso8601String(),
   };
 
+  /// Reads a line back; window id and label are checked again
+  /// ([safeWindow]), so nothing but known ids and the app's own labels come
+  /// out of the file.
   static UsageSample? fromJson(Object? j) {
     if (j is! Map) return null;
     final t = j['t'];
@@ -50,14 +55,15 @@ class UsageSample {
     if (t is! String || provider == null || w is! String || l is! String) {
       return null;
     }
+    final window = safeWindow(w);
     if (v is! num || !v.isFinite) return null;
     final time = DateTime.tryParse(t);
     if (time == null) return null;
     return UsageSample(
       time: time,
       provider: provider,
-      window: w,
-      label: l,
+      window: window.id,
+      label: window.label,
       percent: v.toDouble(),
       resetAt: r is String ? DateTime.tryParse(r) : null,
     );
@@ -85,23 +91,32 @@ class UsageHistory {
   static String _key(ProviderId provider, String window) =>
       '${provider.name}|$window';
 
-  /// Every readable line, oldest first; corrupt lines are skipped.
+  /// Every readable line, oldest first. A corrupt line (cut off by a
+  /// crash, even inside a multi-byte character) is skipped on its own.
   List<UsageSample> readAll() {
     final f = _file;
     if (!f.existsSync()) return [];
+    final bytes = f.readAsBytesSync();
     final out = <UsageSample>[];
-    for (final line in f.readAsLinesSync()) {
-      if (line.trim().isEmpty) continue;
-      try {
-        final s = UsageSample.fromJson(jsonDecode(line));
-        if (s != null) out.add(s);
-      } on FormatException {
-        // A line cut off by a crash; the rest of the file still counts.
-        continue;
-      }
+    var start = 0;
+    while (start < bytes.length) {
+      var end = bytes.indexOf(10, start);
+      if (end < 0) end = bytes.length;
+      final s = _parse(Uint8List.sublistView(bytes, start, end));
+      if (s != null) out.add(s);
+      start = end + 1;
     }
     out.sort((a, b) => a.time.compareTo(b.time));
     return out;
+  }
+
+  static UsageSample? _parse(Uint8List line) {
+    if (line.isEmpty) return null;
+    try {
+      return UsageSample.fromJson(jsonDecode(utf8.decode(line)));
+    } on FormatException {
+      return null;
+    }
   }
 
   /// Drops lines older than [keep] (and corrupt ones) by rewriting the
@@ -135,20 +150,23 @@ class UsageHistory {
   }
 
   /// Records [snapshot]'s windows taken at [now]. Only `ok` snapshots
-  /// count. Returns how many lines were written.
+  /// count. Returns how many lines were written; throws
+  /// [FileSystemException] when the file cannot be written (nothing is
+  /// remembered then, so the next call tries again).
   int record(ProviderSnapshot snapshot, DateTime now) {
     if (snapshot.status != SnapshotStatus.ok) return 0;
     _ensureLoaded();
     final lines = StringBuffer();
-    var n = 0;
+    final written = <String, UsageSample>{};
     for (final w in snapshot.windows) {
-      final key = _key(snapshot.provider, w.id);
+      final window = safeWindow(w.id);
+      final key = _key(snapshot.provider, window.id);
       final last = _last[key];
       final s = UsageSample(
         time: now,
         provider: snapshot.provider,
-        window: w.id,
-        label: w.label,
+        window: window.id,
+        label: window.label,
         percent: w.usedPercent,
         resetAt: w.resetAt,
       );
@@ -156,21 +174,22 @@ class UsageHistory {
           last == null ||
           last.percent != s.percent ||
           last.resetAt != s.resetAt ||
-          !s.time.isBefore(last.time.add(every));
-      if (!due) continue;
-      _last[key] = s;
+          !s.time.isBefore(last.time.add(every)) ||
+          // The clock was set back: start counting from here.
+          s.time.isBefore(last.time);
+      if (!due || written.containsKey(key)) continue;
+      written[key] = s;
       lines.writeln(jsonEncode(s.toJson()));
-      n++;
     }
-    if (n > 0) {
-      Directory(dir).createSync(recursive: true);
-      _file.writeAsStringSync(
-        lines.toString(),
-        mode: FileMode.append,
-        flush: true,
-      );
-    }
-    return n;
+    if (written.isEmpty) return 0;
+    Directory(dir).createSync(recursive: true);
+    _file.writeAsStringSync(
+      lines.toString(),
+      mode: FileMode.append,
+      flush: true,
+    );
+    _last.addAll(written);
+    return written.length;
   }
 
   /// The newest sample of each window (as kept in memory for [record]).

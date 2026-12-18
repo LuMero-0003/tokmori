@@ -87,10 +87,17 @@ class TokenRecord {
   /// UTC.
   final DateTime time;
   final ProviderId provider;
+
+  /// Model id, already checked by `safeModel`.
   final String model;
 
-  /// Working folder of the session (kept locally, shown on hover only).
+  /// Working folder of the session. Used in memory to group by project;
+  /// only its hash and folder names reach the store (see `ProjectInfo`).
   final String cwd;
+
+  /// The project id when the folder itself is no longer known (a Codex
+  /// session resumed from a saved scan).
+  final String? project;
   final TokenCounts counts;
 
   /// Claude fast mode (`usage.speed == "fast"`).
@@ -101,6 +108,7 @@ class TokenRecord {
     required this.provider,
     required this.model,
     required this.cwd,
+    this.project,
     required this.counts,
     this.fast = false,
   }) : time = time.toUtc();

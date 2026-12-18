@@ -1,4 +1,5 @@
 import '../models.dart';
+import 'privacy.dart';
 import 'token_counts.dart';
 
 /// A single token value from a log: a non-negative whole number. Anything
@@ -35,18 +36,25 @@ class ClaudeUsage {
 ///
 /// A response is written once per content block, all with the same usage;
 /// resumed and forked sessions copy earlier lines into a new file. The
-/// caller counts each [ClaudeUsage.dedupeKey] once.
+/// caller counts each [ClaudeUsage.dedupeKey] once: the message id (one
+/// per response), or the request id for a line without one.
+///
+/// The model id is kept only when it looks like one (else `unknown`); the
+/// working folder is kept in memory for grouping and never stored.
 ClaudeUsage? parseClaudeLine(Map<String, Object?> o) {
   if (o['type'] != 'assistant') return null;
   final m = o['message'];
   if (m is! Map) return null;
   final u = m['usage'];
   if (u is! Map) return null;
-  final model = _str(m['model'], max: 128);
+  final rawModel = m['model'];
   final time = _time(o['timestamp']);
   final messageId = _str(m['id'], max: 256);
   final requestId = _str(o['requestId'], max: 256);
-  if (model == null || model.startsWith('<') || time == null) return null;
+  // `<synthetic>`: messages the CLI made up itself, no request behind them.
+  if (rawModel is! String || rawModel.startsWith('<') || time == null) {
+    return null;
+  }
   if (messageId == null && requestId == null) return null;
 
   final created = _count(u['cache_creation_input_tokens']);
@@ -71,11 +79,11 @@ ClaudeUsage? parseClaudeLine(Map<String, Object?> o) {
   );
   if (counts.isZero || !_sane(counts)) return null;
   return ClaudeUsage(
-    '${messageId ?? ''}|${requestId ?? ''}',
+    messageId != null ? 'm:$messageId' : 'r:$requestId',
     TokenRecord(
       time: time,
       provider: ProviderId.claude,
-      model: model,
+      model: safeModel(rawModel),
       cwd: _str(o['cwd']) ?? '',
       counts: counts,
       fast: u['speed'] == 'fast',
@@ -95,10 +103,22 @@ ClaudeUsage? parseClaudeLine(Map<String, Object?> o) {
 /// inherits from its parent.
 class CodexSessionParser {
   String? model;
+
+  /// The session's working folder, in memory only.
   String? cwd;
+
+  /// [projectId] of the folder: what is saved between scans in its place.
+  String? project;
   List<int>? lastTotal;
 
-  CodexSessionParser({this.model, this.cwd, this.lastTotal});
+  CodexSessionParser({this.model, this.cwd, this.project, this.lastTotal});
+
+  void _setCwd(Object? v) {
+    final c = _str(v);
+    if (c == null) return;
+    cwd = c;
+    project = projectId(c);
+  }
 
   static const _keys = [
     'input_tokens',
@@ -114,12 +134,13 @@ class CodexSessionParser {
     final p = o['payload'];
     if (p is! Map) return null;
     if (type == 'session_meta') {
-      cwd = _str(p['cwd']) ?? cwd;
+      _setCwd(p['cwd']);
       return null;
     }
     if (type == 'turn_context') {
-      model = _str(p['model'], max: 128) ?? model;
-      cwd = _str(p['cwd']) ?? cwd;
+      final m = p['model'];
+      if (m is String && m.isNotEmpty) model = safeModel(m);
+      _setCwd(p['cwd']);
       return null;
     }
     if (type != 'event_msg' || p['type'] != 'token_count') return null;
@@ -131,9 +152,11 @@ class CodexSessionParser {
     final t = [for (final k in _keys) _count(total[k])];
     final prev = lastTotal;
     if (prev != null && _same(prev, t)) return null;
-    lastTotal = t;
     final time = _time(o['timestamp']);
+    // A broken event does not move the running total, so a good event
+    // with the same total after it still counts.
     if (time == null) return null;
+    lastTotal = t;
     final input = _count(last['input_tokens']);
     final cached = _count(last['cached_input_tokens']);
     final written = _count(last['cache_write_input_tokens']);
@@ -150,6 +173,7 @@ class CodexSessionParser {
       provider: ProviderId.codex,
       model: model ?? 'unknown',
       cwd: cwd ?? '',
+      project: project,
       counts: counts,
     );
   }
@@ -162,9 +186,10 @@ class CodexSessionParser {
     return true;
   }
 
+  /// The folder itself is not saved, only its [project] id.
   Map<String, Object?> toJson() => {
     'model': model,
-    'cwd': cwd,
+    'project': project,
     'total': lastTotal,
   };
 
@@ -172,8 +197,12 @@ class CodexSessionParser {
     if (j is! Map) return CodexSessionParser();
     final total = j['total'];
     return CodexSessionParser(
-      model: _str(j['model'], max: 128),
-      cwd: _str(j['cwd']),
+      model: j['model'] is String ? safeModel(j['model']) : null,
+      project:
+          j['project'] is String &&
+              RegExp(r'^[0-9a-f]{16}$').hasMatch(j['project'] as String)
+          ? j['project'] as String
+          : null,
       lastTotal: total is List && total.every((e) => e is int)
           ? total.cast<int>()
           : null,

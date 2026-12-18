@@ -78,7 +78,11 @@ int readLines(
       final head = bytes.length > headSize
           ? Uint8List.sublistView(bytes, 0, headSize)
           : bytes;
-      if (bytes.isNotEmpty && (decided || wanted(head))) onLine(bytes);
+      if (bytes.isNotEmpty &&
+          bytes.length <= maxLine &&
+          (decided || wanted(head))) {
+        onLine(bytes);
+      }
       decided = false;
       consumed = chunkStart + nl + 1;
       pos = nl + 1;

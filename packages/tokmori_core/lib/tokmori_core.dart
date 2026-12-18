@@ -16,6 +16,7 @@ export 'src/usage_poller.dart';
 export 'src/stats/line_reader.dart' show ScanCancelled;
 export 'src/stats/log_parsers.dart';
 export 'src/stats/price_table.dart';
+export 'src/stats/privacy.dart';
 export 'src/stats/stats_queries.dart';
 export 'src/stats/token_counts.dart';
 export 'src/stats/token_store.dart';

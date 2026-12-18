@@ -36,7 +36,7 @@ void main() {
   group('Claude', () {
     test('reads counts, splitting 5m and 1h cache writes', () {
       final u = parseClaudeLine(claudeLine())!;
-      expect(u.dedupeKey, 'msg_1|req_1');
+      expect(u.dedupeKey, 'm:msg_1');
       expect(
         u.record.counts,
         const TokenCounts(
@@ -89,6 +89,11 @@ void main() {
         );
       },
     );
+
+    test('a model id that does not look like one becomes unknown', () {
+      final u = parseClaudeLine(claudeLine(model: 'kim@example.com'))!;
+      expect(u.record.model, 'unknown');
+    });
 
     test('fast mode is flagged', () {
       final u = parseClaudeLine(

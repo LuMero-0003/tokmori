@@ -9,17 +9,19 @@ import '../models.dart';
 import 'line_reader.dart';
 import 'log_parsers.dart';
 import 'price_table.dart';
+import 'privacy.dart';
 import 'token_counts.dart';
 
-/// Aggregation key: a local clock hour, provider, model, project folder and
-/// price variant.
+/// Aggregation key: a UTC clock hour, provider, model, project and price
+/// variant. Converted to local time only when queried, so a change of
+/// time zone moves the history with it.
 class BucketKey {
-  /// Local time, `yyyy-MM-ddTHH`.
+  /// UTC, `yyyy-MM-ddTHH`.
   final String hour;
   final ProviderId provider;
   final String model;
 
-  /// Full working folder ('' when the log had none).
+  /// [projectId] of the working folder ('' when the log had none).
   final String project;
   final PriceVariant variant;
 
@@ -31,14 +33,13 @@ class BucketKey {
     this.variant,
   );
 
-  /// Local date of [hour].
-  DateTime get day => DateTime(
+  /// Start of [hour] (UTC).
+  DateTime get utc => DateTime.utc(
     int.parse(hour.substring(0, 4)),
     int.parse(hour.substring(5, 7)),
     int.parse(hour.substring(8, 10)),
+    int.parse(hour.substring(11, 13)),
   );
-
-  int get hourOfDay => int.parse(hour.substring(11, 13));
 
   @override
   bool operator ==(Object other) =>
@@ -55,26 +56,33 @@ class BucketKey {
 
 String _two(int v) => v.toString().padLeft(2, '0');
 
-/// `yyyy-MM-ddTHH` of [utc] in local time.
-String localHourKey(DateTime utc) {
-  final l = utc.toLocal();
-  return '${l.year.toString().padLeft(4, '0')}-${_two(l.month)}-'
-      '${_two(l.day)}T${_two(l.hour)}';
+/// `yyyy-MM-ddTHH` of [t] in UTC.
+String utcHourKey(DateTime t) {
+  final u = t.toUtc();
+  return '${u.year.toString().padLeft(4, '0')}-${_two(u.month)}-'
+      '${_two(u.day)}T${_two(u.hour)}';
 }
 
 final _hourKey = RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}$');
+final _projectKey = RegExp(r'^([0-9a-f]{16})?$');
 
-/// What has been read from one log file.
+/// What has been read from one log file. Kept under a hash of the file's
+/// identity ([logFileId]); the file's path is not stored.
 class FileState {
   final ProviderId provider;
 
   /// Bytes read (just after the last complete line).
   int offset;
 
-  /// SHA-256 of the first [headLength] bytes, to notice a file replaced
-  /// under the same name.
+  /// SHA-256 of the first [headLength] bytes and of the [tailLength] bytes
+  /// before [offset], to notice a file replaced under the same name.
   String head;
   int headLength;
+  String tail;
+  int tailLength;
+
+  /// When the file was first found missing (UTC); null while it exists.
+  DateTime? goneSince;
 
   /// Claude requests first counted from this file ([ClaudeUsage.dedupeKey]
   /// hashes).
@@ -87,6 +95,9 @@ class FileState {
     this.offset = 0,
     this.head = '',
     this.headLength = 0,
+    this.tail = '',
+    this.tailLength = 0,
+    this.goneSince,
     Set<String>? ids,
     CodexSessionParser? codex,
     Map<BucketKey, TokenCounts>? buckets,
@@ -99,7 +110,11 @@ class FileState {
     'off': offset,
     'head': head,
     'headLen': headLength,
+    'tail': tail,
+    'tailLen': tailLength,
+    if (goneSince != null) 'gone': goneSince!.toIso8601String(),
     if (ids.isNotEmpty) 'ids': ids.toList(),
+    // The session's model, project id and running total.
     if (provider == ProviderId.codex) 'codex': codex.toJson(),
     'b': [
       for (final e in buckets.entries)
@@ -119,11 +134,15 @@ class FileState {
     final off = j['off'];
     final head = j['head'];
     final headLen = j['headLen'];
+    final tail = j['tail'];
+    final tailLen = j['tailLen'];
     final rows = j['b'];
     if (provider == null ||
         off is! int ||
         head is! String ||
         headLen is! int ||
+        tail is! String ||
+        tailLen is! int ||
         rows is! List) {
       return null;
     }
@@ -139,6 +158,7 @@ class FileState {
           !_hourKey.hasMatch(hour) ||
           model is! String ||
           project is! String ||
+          !_projectKey.hasMatch(project) ||
           variant is! String ||
           counts == null) {
         return null;
@@ -146,37 +166,49 @@ class FileState {
       buckets[BucketKey(
             hour,
             provider,
-            model,
+            safeModel(model),
             project,
             PriceVariant.fromCode(variant),
           )] =
           counts;
     }
     final ids = j['ids'];
+    final gone = j['gone'];
+    final codex = j['codex'];
     return FileState(
       provider,
       offset: off,
       head: head,
       headLength: headLen,
+      tail: tail,
+      tailLength: tailLen,
+      goneSince: gone is String ? DateTime.tryParse(gone)?.toUtc() : null,
       ids: ids is List ? {...ids.whereType<String>()} : null,
-      codex: CodexSessionParser.fromJson(j['codex']),
+      codex: CodexSessionParser.fromJson(codex),
       buckets: buckets,
     );
   }
 }
 
 /// Token totals read from local logs, per file, with how far each file
-/// was read. Saved as one JSON file (written to a temporary file, then
-/// renamed); an unreadable or older file is dropped and rebuilt.
+/// was read, and the display names of the projects. Saved as one JSON
+/// file (written to a temporary file, then renamed); an unreadable file or
+/// one of another format is dropped and rebuilt from the logs.
 class TokenStore {
-  static const formatVersion = 1;
+  /// 2: files keyed by hash, UTC hours, projects by hash.
+  static const formatVersion = 2;
 
   /// [PriceTable.variantRulesVersion] the buckets were sorted with.
   int variantRules;
   final Map<String, FileState> files;
+  final Map<String, ProjectInfo> projects;
 
-  TokenStore({required this.variantRules, Map<String, FileState>? files})
-    : files = files ?? {};
+  TokenStore({
+    required this.variantRules,
+    Map<String, FileState>? files,
+    Map<String, ProjectInfo>? projects,
+  }) : files = files ?? {},
+       projects = projects ?? {};
 
   /// All files' buckets added up.
   Map<BucketKey, TokenCounts> merged() {
@@ -191,20 +223,28 @@ class TokenStore {
     'v': formatVersion,
     'variantRules': variantRules,
     'files': {for (final e in files.entries) e.key: e.value.toJson()},
+    'projects': {for (final e in projects.entries) e.key: e.value.toJson()},
   };
 
   static TokenStore? fromJson(Object? j) {
     if (j is! Map || j['v'] != formatVersion) return null;
     final rules = j['variantRules'];
     final files = j['files'];
-    if (rules is! int || files is! Map) return null;
+    final projects = j['projects'];
+    if (rules is! int || files is! Map || projects is! Map) return null;
     final out = <String, FileState>{};
     for (final e in files.entries) {
       final f = FileState.fromJson(e.value);
       if (e.key is! String || f == null) return null;
       out[e.key as String] = f;
     }
-    return TokenStore(variantRules: rules, files: out);
+    final infos = <String, ProjectInfo>{};
+    for (final e in projects.entries) {
+      final info = ProjectInfo.fromJson(e.value);
+      if (e.key is! String || info == null) return null;
+      infos[e.key as String] = info;
+    }
+    return TokenStore(variantRules: rules, files: out, projects: infos);
   }
 
   /// The store in [path], or an empty one when it is missing, unreadable or
@@ -225,8 +265,7 @@ class TokenStore {
   }
 
   void save(String path) {
-    final dir = Directory(p.dirname(path));
-    dir.createSync(recursive: true);
+    Directory(p.dirname(path)).createSync(recursive: true);
     final tmp = File('$path.tmp');
     tmp.writeAsStringSync(jsonEncode(toJson()), flush: true);
     tmp.renameSync(path);
@@ -240,18 +279,24 @@ class LogRoot {
   const LogRoot(this.provider, this.path);
 }
 
-/// The log folders of this user ([home] is the profile folder).
+/// The log folders of this user ([home] is the profile folder). Codex
+/// moves archived sessions to `archived_sessions`; a session file keeps
+/// its identity across that move (see [logFileId]).
 List<LogRoot> defaultLogRoots(String home) => [
   LogRoot(ProviderId.claude, p.join(home, '.claude', 'projects')),
   LogRoot(ProviderId.codex, p.join(home, '.codex', 'sessions')),
   LogRoot(ProviderId.codex, p.join(home, '.codex', 'archived_sessions')),
 ];
 
-class ScanResult {
-  final int files;
-  final int bytesRead;
-  final int records;
-  const ScanResult(this.files, this.bytesRead, this.records);
+/// The key a log file's state is stored under. Codex session files are
+/// named uniquely (`rollout-<time>-<session id>.jsonl`) and get moved when
+/// archived, so their name identifies them; a Claude file is identified by
+/// its path. Either way only a hash is kept.
+String logFileId(ProviderId provider, String path) {
+  final key = provider == ProviderId.codex
+      ? 'codex|${p.basename(normalizePath(path))}'
+      : 'claude|${normalizePath(path)}';
+  return sha256.convert(utf8.encode(key)).toString().substring(0, 32);
 }
 
 /// Every `*.jsonl` below [root]. On Windows the folder is opened with the
@@ -285,35 +330,61 @@ List<String> listLogFiles(String root) {
   return out;
 }
 
+class ScanResult {
+  final int files;
+  final int bytesRead;
+  final int records;
+  const ScanResult(this.files, this.bytesRead, this.records);
+}
+
+enum _Same { yes, no, unknown }
+
 final _usage = utf8.encode('"usage"');
+final _type = utf8.encode('"type"');
 final _codexKinds = [
   utf8.encode('"token_count"'),
   utf8.encode('"turn_context"'),
   utf8.encode('"session_meta"'),
 ];
 
+/// Codex lines worth decoding: one of the kinds read, or a line whose type
+/// is not visible in its first bytes (fields in another order).
+bool _codexWanted(Uint8List head) =>
+    _codexKinds.any((k) => containsBytes(head, k)) ||
+    !containsBytes(head, _type);
+
 /// Reads what was added to the logs since the last scan into a
 /// [TokenStore]. Runs synchronously (meant for a background isolate).
 ///
 /// - A file that grew is read from where the last scan stopped; a line
 ///   still being written is left for later.
-/// - A file that got shorter, or whose first bytes changed, was replaced:
-///   its old totals are dropped and it is read again.
-/// - A file that is gone keeps its totals (the history stays).
+/// - A file that got shorter, or whose first bytes or the bytes before the
+///   read position changed, was replaced. A replaced Codex file is read
+///   again; a replaced Claude file makes all present Claude files be read
+///   again (a request is counted in the first file it was found in, and
+///   copies elsewhere were skipped).
+/// - A file that cannot be checked right now keeps its state and waits.
+/// - A file that is gone keeps its totals (the history stays); its
+///   request ids are dropped after [forgetIdsAfter].
 class TokenScanner {
   final List<LogRoot> roots;
   final PriceTable prices;
-  final String Function(DateTime utc) hourKey;
+
+  /// The user's profile folder: its name is never kept as a project name.
+  final String home;
   final int chunkSize;
+  final DateTime Function() clock;
 
   TokenScanner({
     required this.roots,
     required this.prices,
-    this.hourKey = localHourKey,
+    required this.home,
     this.chunkSize = 1 << 20,
-  });
+    DateTime Function()? clock,
+  }) : clock = clock ?? DateTime.now;
 
   static const _headSize = 256;
+  static const forgetIdsAfter = Duration(days: 30);
 
   ScanResult scan(
     TokenStore store, {
@@ -326,39 +397,76 @@ class TokenScanner {
       store.files.clear();
       store.variantRules = prices.variantRulesVersion;
     }
-    final found = <String, ProviderId>{};
+    final now = clock().toUtc();
+
+    // id -> (path, provider, size). A Codex session present in both
+    // folders (copied, not moved) is read once, from the larger copy.
+    final found = <String, (String, ProviderId, int)>{};
     for (final r in roots) {
       for (final path in listLogFiles(r.path)) {
-        found[path] = r.provider;
+        final size = _size(path);
+        if (size == null) continue;
+        final id = logFileId(r.provider, path);
+        final had = found[id];
+        if (had == null || size > had.$3) found[id] = (path, r.provider, size);
       }
     }
-    final work = <(String, ProviderId, int)>[];
+
+    for (final e in store.files.entries) {
+      if (found.containsKey(e.key)) {
+        e.value.goneSince = null;
+      } else {
+        final since = e.value.goneSince ??= now;
+        if (now.difference(since) > forgetIdsAfter) e.value.ids.clear();
+      }
+    }
+
+    final skip = <String>{};
+    var rebuildClaude = false;
+    for (final e in found.entries) {
+      final (path, provider, size) = e.value;
+      final state = store.files[e.key];
+      if (state == null) continue;
+      final same = state.provider != provider
+          ? _Same.no
+          : _unchanged(path, state, size);
+      if (same == _Same.unknown) {
+        skip.add(e.key);
+      } else if (same == _Same.no) {
+        store.files.remove(e.key);
+        if (provider == ProviderId.claude) rebuildClaude = true;
+      }
+    }
+    if (rebuildClaude) {
+      for (final e in found.entries) {
+        if (e.value.$2 == ProviderId.claude && !skip.contains(e.key)) {
+          store.files.remove(e.key);
+        }
+      }
+    }
+
+    final work = <(String, String, ProviderId, int)>[];
     var total = 0;
     for (final e in found.entries) {
-      final size = _size(e.key);
-      if (size == null) continue;
-      var state = store.files[e.key];
-      if (state != null &&
-          (state.provider != e.value ||
-              size < state.offset ||
-              !_sameHead(e.key, state))) {
-        store.files.remove(e.key);
-        state = null;
-      }
-      final from = state?.offset ?? 0;
+      if (skip.contains(e.key)) continue;
+      final (path, provider, size) = e.value;
+      final from = store.files[e.key]?.offset ?? 0;
       if (size > from) {
-        work.add((e.key, e.value, size));
+        work.add((e.key, path, provider, size));
         total += size - from;
       }
     }
+    // Claude files in a stable order, so the same file is "first" for a
+    // copied request on every rebuild.
+    work.sort((a, b) => a.$2.compareTo(b.$2));
 
     final seen = <String>{for (final f in store.files.values) ...f.ids};
     var done = 0;
     var sinceCheckpoint = 0;
     var records = 0;
     progress?.call(0, total);
-    for (final (path, provider, size) in work) {
-      final state = store.files[path] ??= FileState(provider);
+    for (final (id, path, provider, size) in work) {
+      final state = store.files[id] ??= FileState(provider);
       final RandomAccessFile raf;
       try {
         raf = File(path).openSync();
@@ -367,24 +475,21 @@ class TokenScanner {
       }
       try {
         if (state.offset == 0) {
-          final head = _hashHead(raf, size);
+          final head = _hashAt(raf, 0, size < _headSize ? size : _headSize);
           state.head = head.$1;
           state.headLength = head.$2;
         }
-        final start = state.offset;
-        state.offset = readLines(
+        readLines(
           raf,
-          start,
+          state.offset,
           size,
-          wanted: provider == ProviderId.codex
-              ? (h) => _codexKinds.any((k) => containsBytes(h, k))
-              : (_) => true,
+          wanted: provider == ProviderId.codex ? _codexWanted : (_) => true,
           onLine: (line) {
             final r = provider == ProviderId.claude
                 ? _claude(line, state, seen)
                 : _codex(line, state);
             if (r != null) {
-              _add(state, r);
+              _add(store, state, r);
               records++;
             }
           },
@@ -400,6 +505,11 @@ class TokenScanner {
           chunkSize: chunkSize,
         );
       } finally {
+        // Also after a cancel: the check bytes always match the offset.
+        final len = state.offset < _headSize ? state.offset : _headSize;
+        final tail = _hashAt(raf, state.offset - len, len);
+        state.tail = tail.$1;
+        state.tailLength = tail.$2;
         raf.closeSync();
       }
       if (checkpoint != null && sinceCheckpoint >= checkpointBytes) {
@@ -431,12 +541,16 @@ class TokenScanner {
     return o == null ? null : state.codex.feed(o);
   }
 
-  void _add(FileState state, TokenRecord r) {
+  void _add(TokenStore store, FileState state, TokenRecord r) {
+    final project = r.cwd.isNotEmpty ? projectId(r.cwd) : (r.project ?? '');
+    if (r.cwd.isNotEmpty) {
+      store.projects[project] ??= projectInfo(r.cwd, home: home);
+    }
     final key = BucketKey(
-      hourKey(r.time),
+      utcHourKey(r.time),
       r.provider,
-      r.model,
-      r.cwd,
+      safeModel(r.model),
+      project,
       prices.variantOf(r),
     );
     state.buckets[key] = (state.buckets[key] ?? TokenCounts.zero) + r.counts;
@@ -459,26 +573,38 @@ class TokenScanner {
     }
   }
 
-  static (String, int) _hashHead(RandomAccessFile raf, int size) {
-    final n = size < _headSize ? size : _headSize;
-    raf.setPositionSync(0);
-    final bytes = raf.readSync(n);
+  static (String, int) _hashAt(RandomAccessFile raf, int at, int length) {
+    raf.setPositionSync(at);
+    final bytes = raf.readSync(length);
     return (sha256.convert(bytes).toString(), bytes.length);
   }
 
-  static bool _sameHead(String path, FileState state) {
-    if (state.headLength == 0) return true;
+  /// Whether the file still starts with, and still has before the read
+  /// position, the bytes seen last time.
+  static _Same _unchanged(String path, FileState state, int size) {
+    if (size < state.offset) return _Same.no;
     try {
       final raf = File(path).openSync();
       try {
-        final bytes = raf.readSync(state.headLength);
-        return bytes.length == state.headLength &&
-            sha256.convert(bytes).toString() == state.head;
+        bool matches(int at, int length, String hash) {
+          if (length == 0) return true;
+          final r = _hashAt(raf, at, length);
+          return r.$2 == length && r.$1 == hash;
+        }
+
+        return matches(0, state.headLength, state.head) &&
+                matches(
+                  state.offset - state.tailLength,
+                  state.tailLength,
+                  state.tail,
+                )
+            ? _Same.yes
+            : _Same.no;
       } finally {
         raf.closeSync();
       }
     } on FileSystemException {
-      return false;
+      return _Same.unknown;
     }
   }
 }

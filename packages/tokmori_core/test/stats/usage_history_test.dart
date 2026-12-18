@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -103,5 +104,65 @@ void main() {
     final other = UsageHistory(h.dir)..adopt(UsageHistory(h.dir).latest());
     expect(other.latest().length, 2);
     expect(other.record(snap(5), t0.add(const Duration(minutes: 1))), 0);
+  });
+
+  test('a line cut inside a multi-byte character is skipped alone', () {
+    h.record(snap(5), t0);
+    final f = File(p.join(h.dir, UsageHistory.fileName));
+    final cut = utf8.encode('{"t":"2026-12-01T00:00:00Z","l":"주');
+    f.writeAsBytesSync([
+      ...cut.sublist(0, cut.length - 1),
+      10,
+    ], mode: FileMode.append);
+    h.record(snap(9), t0.add(const Duration(minutes: 1)));
+    final all = UsageHistory(h.dir).readAll();
+    expect(all.length, 3);
+  });
+
+  test('a clock set back does not stop recording', () {
+    h.record(snap(5), t0);
+    expect(h.record(snap(5), t0.subtract(const Duration(hours: 2))), 2);
+    expect(
+      h.record(snap(5), t0.subtract(const Duration(hours: 1, minutes: 50))),
+      2,
+    );
+  });
+
+  test('a failed write is tried again by the next record', () {
+    // The folder's place is taken by a file: writing fails.
+    final blocked = File(p.join(tmp.path, 'blocked'))..writeAsStringSync('');
+    final bad = UsageHistory(blocked.path);
+    expect(() => bad.record(snap(5), t0), throwsA(isA<FileSystemException>()));
+    blocked.deleteSync();
+    expect(bad.record(snap(5), t0.add(const Duration(minutes: 1))), 2);
+  });
+
+  test('window ids and labels come from the app, not the provider', () {
+    h.record(
+      ProviderSnapshot(
+        provider: ProviderId.claude,
+        windows: [
+          UsageWindow(
+            id: '7d:kim-secret',
+            label: '주간 · kim@example.com',
+            usedPercent: 5,
+          ),
+          UsageWindow(
+            id: '7d:fable',
+            label: '주간 · Fable (kim)',
+            usedPercent: 6,
+          ),
+        ],
+        fetchedAt: t0,
+        status: SnapshotStatus.ok,
+      ),
+      t0,
+    );
+    final text = File(p.join(h.dir, UsageHistory.fileName)).readAsStringSync();
+    expect(text, isNot(contains('kim')));
+    expect(h.readAll().map((s) => s.label).toSet(), {
+      '주간 · 기타 한도',
+      '주간 · Fable',
+    });
   });
 }
