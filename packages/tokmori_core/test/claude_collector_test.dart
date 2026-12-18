@@ -194,12 +194,71 @@ void main() {
       expect(s.fetchedAt, now);
       expect(s.message, isNull);
       expect(
-        requests.single.url.toString(),
+        requests.first.url.toString(),
         'https://api.anthropic.com/api/oauth/usage',
       );
-      expect(requests.single.headers['Authorization'], 'Bearer $token1');
-      expect(requests.single.headers['anthropic-beta'], 'oauth-2025-04-20');
+      expect(requests.first.headers['Authorization'], 'Bearer $token1');
+      expect(requests.first.headers['anthropic-beta'], 'oauth-2025-04-20');
+      // The profile answered with something else: the credentials' plan.
+      expect(requests.map((r) => r.method), everyElement('GET'));
       expectNoToken(s);
+    });
+
+    test('the plan comes from the profile, read at most hourly', () async {
+      writeCreds(token1);
+      var clock = now;
+      final urls = <String>[];
+      final client = MockClient((req) async {
+        urls.add(req.url.path);
+        expect(req.method, 'GET');
+        expect(req.headers['Authorization'], 'Bearer $token1');
+        if (req.url.path == '/api/oauth/profile') {
+          return http.Response(
+            jsonEncode({
+              'account': {'has_claude_max': true, 'has_claude_pro': false},
+              'organization': {
+                'organization_type': 'claude_max',
+                'rate_limit_tier': 'default_claude_max_5x',
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response(fixture('claude_usage.json'), 200);
+      });
+      final c = ClaudeCollector(
+        client: client,
+        run: neverRun,
+        homeDir: home.path,
+        clock: () => clock,
+      );
+      final s = await c.collect();
+      expect(s.plan, 'max_5x');
+      expect(planDisplayName(s.plan), 'Max 5x');
+      expect(urls, ['/api/oauth/usage', '/api/oauth/profile']);
+      expect(s.planChange, isNull);
+      expectNoToken(s);
+
+      clock = now.add(const Duration(minutes: 30));
+      expect((await c.collect()).plan, 'max_5x');
+      expect(urls.length, 3, reason: 'profile reused within the hour');
+
+      clock = now.add(const Duration(hours: 2));
+      await c.collect();
+      expect(urls.last, '/api/oauth/profile');
+    });
+
+    test('a failed profile read keeps the credentials plan', () async {
+      writeCreds(token1);
+      final client = MockClient((req) async {
+        if (req.url.path == '/api/oauth/profile') {
+          return http.Response('', 500);
+        }
+        return http.Response(fixture('claude_usage.json'), 200);
+      });
+      final s = await collector(client, neverRun).collect();
+      expect(s.status, SnapshotStatus.ok);
+      expect(s.plan, 'pro');
     });
 
     test('401 -> CLI -> re-read token -> 200', () async {
@@ -224,7 +283,8 @@ void main() {
       expect(calls.single.args, ['-p', '/usage', '--output-format', 'json']);
       expect(calls.single.workingDirectory, Directory.systemTemp.path);
       expect(calls.single.timeout, const Duration(seconds: 60));
-      expect(tokens, ['Bearer $token1', 'Bearer $token2']);
+      // Usage, usage again with the refreshed token, then the profile.
+      expect(tokens, ['Bearer $token1', 'Bearer $token2', 'Bearer $token2']);
       expectNoToken(s);
     });
 

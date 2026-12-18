@@ -10,5 +10,6 @@ export 'src/collectors/process_runner.dart'
     hide killProcessTree, maxCapturedBytes;
 export 'src/display_rules.dart';
 export 'src/models.dart';
+export 'src/plan_rules.dart';
 export 'src/update_check.dart';
 export 'src/usage_poller.dart';

@@ -6,12 +6,19 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import '../models.dart';
+import '../plan_rules.dart';
 import 'collector.dart';
 import 'http_get.dart';
 import 'parse_utils.dart';
 import 'process_runner.dart';
 
 const _usageUrl = 'https://api.anthropic.com/api/oauth/usage';
+
+/// Account profile, as the Claude Code CLI reads it; the current plan.
+const _profileUrl = 'https://api.anthropic.com/api/oauth/profile';
+
+/// How long a plan read from the profile is reused before asking again.
+const _profileMaxAge = Duration(hours: 1);
 const _httpTimeout = Duration(seconds: 15);
 const _cliTimeout = Duration(seconds: 60);
 const _cliArgs = ['-p', '/usage', '--output-format', 'json'];
@@ -43,6 +50,10 @@ class ClaudeCollector implements UsageCollector {
   @override
   ProviderId get id => ProviderId.claude;
 
+  /// Last plan read from the profile, and when.
+  String? _profilePlan;
+  DateTime? _profileAt;
+
   @override
   Future<ProviderSnapshot> collect({ProviderSnapshot? previous}) async {
     final now = _clock().toUtc();
@@ -61,7 +72,7 @@ class ClaudeCollector implements UsageCollector {
     ProviderSnapshot ok(String? plan, List<UsageWindow> windows) =>
         ProviderSnapshot(
           provider: id,
-          plan: plan,
+          plan: _profilePlan ?? plan,
           windows: windows,
           fetchedAt: now,
           status: SnapshotStatus.ok,
@@ -73,7 +84,10 @@ class ClaudeCollector implements UsageCollector {
     if (creds == null) return fail(SnapshotStatus.needsLogin, _msgLogin);
 
     final first = await _fetchUsage(creds.token);
-    if (first.windows != null) return ok(creds.plan, first.windows!);
+    if (first.windows != null) {
+      await _refreshProfile(creds.token, now);
+      return ok(creds.plan, first.windows!);
+    }
     if (first.statusCode != 401) return fail(first.failStatus, _msgFailed);
 
     // 401: let the CLI refresh its own token, then retry once.
@@ -89,7 +103,10 @@ class ClaudeCollector implements UsageCollector {
     _UsageResult? retry;
     if (refreshed != null) {
       retry = await _fetchUsage(refreshed.token);
-      if (retry.windows != null) return ok(plan, retry.windows!);
+      if (retry.windows != null) {
+        await _refreshProfile(refreshed.token, now);
+        return ok(plan, retry.windows!);
+      }
     }
     // The retry gave nothing usable: fall back to the CLI's own report.
     final fromCli = cli.resultText == null
@@ -124,6 +141,30 @@ class ClaudeCollector implements UsageCollector {
     return _UsageResult(200, windows: windows);
   }
 
+  /// Reads the current plan from the profile endpoint at most once per
+  /// [_profileMaxAge]. The credentials file keeps the plan from sign-in,
+  /// which goes out of date when the subscription changes. A failed read
+  /// keeps the last profile plan (or the credentials' plan).
+  Future<void> _refreshProfile(String token, DateTime now) async {
+    final at = _profileAt;
+    if (at != null && now.difference(at) < _profileMaxAge) return;
+    final res = await boundedGet(client, Uri.parse(_profileUrl), {
+      'Authorization': 'Bearer $token',
+      'anthropic-beta': 'oauth-2025-04-20',
+    }, httpTimeout);
+    if (res.statusCode != 200 || res.body == null) return;
+    final Map<String, dynamic>? map;
+    try {
+      map = asMap(jsonDecode(res.body!));
+    } on FormatException {
+      return;
+    }
+    final plan = map == null ? null : claudePlanFromProfile(map);
+    if (plan == null) return;
+    _profilePlan = plan;
+    _profileAt = now;
+  }
+
   /// Read-only. Returns null when the file is missing, unreadable, not JSON
   /// or has no access token.
   Future<_Credentials?> _readCredentials() async {
@@ -143,8 +184,15 @@ class ClaudeCollector implements UsageCollector {
     final oauth = asMap(asMap(json)?['claudeAiOauth']);
     final token = oauth?['accessToken'];
     if (token is! String || token.isEmpty) return null;
-    final plan = oauth?['subscriptionType'];
-    return _Credentials(token, plan is String && plan.isNotEmpty ? plan : null);
+    final type = oauth?['subscriptionType'];
+    final tier = oauth?['rateLimitTier'];
+    return _Credentials(
+      token,
+      claudePlanFromCredentials(
+        type is String ? type : null,
+        tier is String ? tier : null,
+      ),
+    );
   }
 
   /// Runs `claude -p /usage` so the CLI refreshes its own token.

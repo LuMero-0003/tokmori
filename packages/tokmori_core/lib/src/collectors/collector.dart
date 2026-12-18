@@ -7,7 +7,7 @@ abstract class UsageCollector {
   Future<ProviderSnapshot> collect({ProviderSnapshot? previous});
 }
 
-/// A failed fetch: keeps the last good plan, windows and `fetchedAt` from
+/// A failed fetch: keeps the last good plan (and plan change), windows and `fetchedAt` from
 /// [previous] (never shows 0%) and sets [status] and [message]. Without a
 /// previous snapshot the windows are empty and `fetchedAt` is [now].
 ProviderSnapshot staleFrom(
@@ -20,6 +20,7 @@ ProviderSnapshot staleFrom(
   return ProviderSnapshot(
     provider: id,
     plan: previous?.plan,
+    planChange: previous?.planChange,
     windows: previous?.windows ?? const [],
     fetchedAt: previous?.fetchedAt ?? now,
     status: status,
