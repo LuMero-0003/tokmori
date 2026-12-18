@@ -51,7 +51,13 @@ Window? _findAppWindow(int? hwnd) {
 /// Where a saved window rect may be restored: moved (and if needed shrunk)
 /// into the work area it overlaps most, so the whole window, title bar
 /// included, is reachable. Null when it overlaps no work area at all.
-Rect? fitToWorkAreas(Rect r, Iterable<Rect> workAreas) {
+/// With [keepAspect] (the widget) it is shrunk by one factor, so its
+/// proportions and round rings stay as they are.
+Rect? fitToWorkAreas(
+  Rect r,
+  Iterable<Rect> workAreas, {
+  bool keepAspect = false,
+}) {
   Rect? best;
   var bestOverlap = 0.0;
   for (final a in workAreas) {
@@ -65,12 +71,31 @@ Rect? fitToWorkAreas(Rect r, Iterable<Rect> workAreas) {
   }
   final area = best;
   if (area == null) return null;
-  final w = r.width > area.width ? area.width : r.width;
-  final h = r.height > area.height ? area.height : r.height;
+  final double w, h;
+  if (keepAspect) {
+    final k = [
+      1.0,
+      area.width / r.width,
+      area.height / r.height,
+    ].reduce((a, b) => a < b ? a : b);
+    w = r.width * k;
+    h = r.height * k;
+  } else {
+    w = r.width > area.width ? area.width : r.width;
+    h = r.height > area.height ? area.height : r.height;
+  }
   final left = r.left.clamp(area.left, area.right - w).toDouble();
   final top = r.top.clamp(area.top, area.bottom - h).toDouble();
   return Rect.fromLTWH(left, top, w, h);
 }
+
+/// Whether the window is somewhere else than where a mode switch put it
+/// ([placed]), beyond rounding to physical pixels.
+bool movedSince(Rect placed, Rect now) =>
+    (placed.left - now.left).abs() > 1 ||
+    (placed.top - now.top).abs() > 1 ||
+    (placed.width - now.width).abs() > 1 ||
+    (placed.height - now.height).abs() > 1;
 
 /// The widget's size from saved bounds `[x, y, w, h]`: the saved width
 /// within [widgetMinSize]..[widgetMaxSize], the height from
@@ -130,6 +155,9 @@ class WindowController {
   /// Whether the dashboard is maximized (the caption's restore button).
   final maximized = ValueNotifier<bool>(false);
 
+  /// Hover / press of the maximize button, reported by the runner.
+  final maxButton = ValueNotifier<CaptionButtonState>(CaptionButtonState.none);
+
   WindowMode? get mode => _mode;
   bool get isVisible => _window.isVisible;
 
@@ -146,6 +174,7 @@ class WindowController {
     // Keep a placement the user just made in the mode being left.
     await flushBounds();
     final gen = ++_generation;
+    Rect? placed;
     _transitioning = true;
     _transitionEnd?.cancel();
     try {
@@ -167,13 +196,27 @@ class WindowController {
         _window.isAlwaysOnBottom = false;
         _window.isAlwaysOnTop = false;
         _window.bounds = (saved ?? _centered(dashboardSize)).toNative();
+      }
+      // Where the switch put it, read back (Windows may have adjusted it).
+      placed = _window.bounds.toRect();
+      if (m == WindowMode.dashboard) {
         _window.title = '토큰모리';
       }
       if (m == WindowMode.widget) maximized.value = false;
     } finally {
       // Moves caused by the switch itself are not user placements.
       _transitionEnd = Timer(const Duration(milliseconds: 600), () {
-        if (gen == _generation) _transitioning = false;
+        if (gen != _generation) return;
+        _transitioning = false;
+        // A move or resize the user made during the switch was ignored
+        // above; keep it now.
+        final at = placed;
+        if (at != null &&
+            !_disposed &&
+            _mode == m &&
+            movedSince(at, _window.bounds.toRect())) {
+          _scheduleBoundsSave();
+        }
       });
     }
   }
@@ -308,7 +351,7 @@ class WindowController {
           );
     return fitToWorkAreas(Rect.fromLTWH(b[0], b[1], size.width, size.height), [
       for (final d in na.DisplayManager.instance.getAll()) d.workArea.toRect(),
-    ]);
+    ], keepAspect: m == WindowMode.widget);
   }
 
   Rect _primaryWorkArea() {

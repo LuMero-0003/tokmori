@@ -358,8 +358,22 @@ LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
       }
       return 0;
+    case WM_ACTIVATEAPP:
+      // Alt+Tab or a click in another program.
+      if (!wp) ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+      return 0;
+    case WM_CANCELMODE:
+      // The system cancels modes (a dialog, the lock screen, ...).
+      Finish(-1);
+      return 0;
     case WM_CLOSE:
       Finish(-1);
+      return 0;
+    case WM_DESTROY:
+      // Destroyed by someone else (the owner went away): still answer the
+      // pending call exactly once. Finish clears g_menu before it destroys
+      // the window itself, so this does nothing then.
+      if (m) Finish(-1);
       return 0;
     case WM_TIMER:
       if (wp == kFadeTimer) {
@@ -440,6 +454,13 @@ void ShowPopupMenu(HWND owner, POINT at, std::vector<PopupMenuItem> items,
   ::ShowWindow(hwnd, SW_SHOW);
   ::SetForegroundWindow(hwnd);
   ::SetFocus(hwnd);
+  // Windows may refuse the activation (another program took the
+  // foreground meanwhile). An inactive menu would never see the click
+  // outside or Esc that dismisses it, so it is not left on screen.
+  if (::GetForegroundWindow() != hwnd) {
+    Finish(-1);
+    return;
+  }
   if (animate && g_menu && g_menu->hwnd == hwnd) {
     g_menu->fade_start = ::GetTickCount64();
     ::SetTimer(hwnd, kFadeTimer, kFadeStepMs, nullptr);

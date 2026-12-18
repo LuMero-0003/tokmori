@@ -15,6 +15,8 @@
 #include "app_ids.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "popup_menu.h"
+#include "startup_entry.h"
+#include "utils.h"
 
 namespace {
 
@@ -191,6 +193,31 @@ bool FlutterWindow::OnCreate() {
           }
           ApplyFrame(*args);
           result->Success();
+        } else if (method == "startupEntry") {
+          flutter::EncodableMap out;
+          const auto command = ReadStartupCommand();
+          const auto approved = ReadStartupApproved();
+          out[flutter::EncodableValue("command")] =
+              command ? flutter::EncodableValue(Utf8FromUtf16(command->c_str()))
+                      : flutter::EncodableValue();
+          out[flutter::EncodableValue("approved")] =
+              approved ? flutter::EncodableValue(*approved)
+                       : flutter::EncodableValue();
+          result->Success(flutter::EncodableValue(out));
+        } else if (method == "setStartupEntry") {
+          const auto* args =
+              std::get_if<flutter::EncodableMap>(call.arguments());
+          const auto* command =
+              args ? std::get_if<std::string>(Find(*args, "command"))
+                   : nullptr;
+          if (!command || command->empty()) {
+            result->Error("bad_args", "setStartupEntry expects a command");
+            return;
+          }
+          result->Success(flutter::EncodableValue(WriteStartupCommand(
+              Utf16FromUtf8(*command), GetBool(*args, "approve"))));
+        } else if (method == "removeStartupEntry") {
+          result->Success(flutter::EncodableValue(RemoveStartupEntry()));
         } else if (method == "showMenu") {
           const auto* args =
               std::get_if<flutter::EncodableMap>(call.arguments());
@@ -269,6 +296,10 @@ void FlutterWindow::ApplyFrame(const flutter::EncodableMap& args) {
   caption_height_ = GetDouble(args, "captionHeight");
   caption_left_inset_ = GetDouble(args, "captionLeftInset");
   caption_right_inset_ = GetDouble(args, "captionRightInset");
+  maxbtn_right_ = GetDouble(args, "maxButtonRight");
+  maxbtn_top_ = GetDouble(args, "maxButtonTop");
+  maxbtn_width_ = GetDouble(args, "maxButtonWidth");
+  maxbtn_height_ = GetDouble(args, "maxButtonHeight");
   widget_resizable_ = GetBool(args, "resizable");
   aspect_ = GetDouble(args, "aspect");
   min_width_ = GetDouble(args, "minWidth");
@@ -344,6 +375,14 @@ LRESULT FlutterWindow::HitTest(POINT screen) {
         return HTTOP;
       }
     }
+    if (maxbtn_width_ > 0) {
+      const double right = w - maxbtn_right_ * s;
+      const double top = maxbtn_top_ * s;
+      if (p.x >= right - maxbtn_width_ * s && p.x < right && p.y >= top &&
+          p.y < top + maxbtn_height_ * s) {
+        return HTMAXBUTTON;
+      }
+    }
     if (p.y < caption_height_ * s && p.x >= caption_left_inset_ * s &&
         p.x < w - caption_right_inset_ * s) {
       return HTCAPTION;
@@ -384,6 +423,17 @@ LRESULT CALLBACK FlutterWindow::ChildSubclassProc(HWND hwnd, UINT message,
     ::RemoveWindowSubclass(hwnd, ChildSubclassProc, id);
   }
   return ::DefSubclassProc(hwnd, message, wparam, lparam);
+}
+
+void FlutterWindow::SetMaxButtonState(ButtonState state) {
+  if (state == max_state_) return;
+  max_state_ = state;
+  if (!channel_) return;
+  const char* name = state == ButtonState::kPressed ? "pressed"
+                     : state == ButtonState::kHover ? "hover"
+                                                    : "none";
+  channel_->InvokeMethod("maxButton",
+                         std::make_unique<flutter::EncodableValue>(name));
 }
 
 void FlutterWindow::OnDestroy() {
@@ -506,6 +556,52 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         ::SetWindowLongPtrW(hwnd, GWL_STYLE, style);
         return r;
       }
+      // The dashboard's maximize button is a non-client HTMAXBUTTON (see
+      // maxbtn_width_): hover and press come here, not to Flutter, and the
+      // click is handled here so it happens exactly once. DefWindowProc
+      // must not see the button down, or it would run its own classic
+      // button loop.
+      case WM_NCMOUSEMOVE:
+        if (frame_mode_ != FrameMode::kDashboard) break;
+        if (wparam == HTMAXBUTTON) {
+          if (max_state_ == ButtonState::kNone) {
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE | TME_NONCLIENT,
+                                  hwnd, 0};
+            ::TrackMouseEvent(&track);
+          }
+          if (max_state_ != ButtonState::kPressed) {
+            SetMaxButtonState(ButtonState::kHover);
+          }
+        } else {
+          SetMaxButtonState(ButtonState::kNone);
+        }
+        break;
+      case WM_NCMOUSELEAVE:
+        if (frame_mode_ == FrameMode::kDashboard) {
+          SetMaxButtonState(ButtonState::kNone);
+        }
+        break;
+      case WM_NCLBUTTONDOWN:
+      case WM_NCLBUTTONDBLCLK:
+        if (frame_mode_ == FrameMode::kDashboard && wparam == HTMAXBUTTON) {
+          SetMaxButtonState(ButtonState::kPressed);
+          return 0;
+        }
+        SetMaxButtonState(ButtonState::kNone);
+        break;
+      case WM_NCLBUTTONUP:
+        if (frame_mode_ == FrameMode::kDashboard && wparam == HTMAXBUTTON) {
+          // Also without our own button down: while the Snap Layouts
+          // flyout is open, Explorer's overlay takes the press and only
+          // the release reaches the window. A drag that ends here never
+          // comes as WM_NCLBUTTONUP (the caption's move loop or the
+          // Flutter view's capture gets it).
+          SetMaxButtonState(ButtonState::kHover);
+          ::ShowWindow(hwnd, ::IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+          return 0;
+        }
+        SetMaxButtonState(ButtonState::kNone);
+        break;
       case WM_ERASEBKGND:
         // The Flutter view covers the whole client area. Erasing here
         // (with a class brush and no WS_CLIPCHILDREN) would paint over it

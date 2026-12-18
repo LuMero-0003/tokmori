@@ -22,6 +22,7 @@ class NativeShell {
     required Future<void> Function() onShowDashboard,
     void Function(bool reduce)? onReduceMotionChanged,
     void Function(bool maximized)? onMaximizedChanged,
+    void Function(CaptionButtonState state)? onMaxButton,
   }) {
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
@@ -33,6 +34,12 @@ class NativeShell {
           onReduceMotionChanged?.call(call.arguments == true);
         case 'maximizedChanged':
           onMaximizedChanged?.call(call.arguments == true);
+        case 'maxButton':
+          onMaxButton?.call(switch (call.arguments) {
+            'hover' => CaptionButtonState.hover,
+            'pressed' => CaptionButtonState.pressed,
+            _ => CaptionButtonState.none,
+          });
         default:
           throw MissingPluginException('tokmori/window: ${call.method}');
       }
@@ -106,6 +113,45 @@ class NativeShell {
     }
   }
 
+  /// The Windows startup entry: its Run command and whether Windows allows
+  /// it (null: never recorded, which Windows treats as allowed). Null
+  /// without a runner.
+  Future<({String? command, bool? approved})?> startupEntry() async {
+    try {
+      final m = await _channel.invokeMapMethod<String, Object?>('startupEntry');
+      if (m == null) return null;
+      final command = m['command'];
+      final approved = m['approved'];
+      return (
+        command: command is String ? command : null,
+        approved: approved is bool ? approved : null,
+      );
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  /// Writes the startup command; [approve] also switches it on in Windows.
+  Future<bool> setStartupEntry(String command, {required bool approve}) async {
+    try {
+      return await _channel.invokeMethod<bool>('setStartupEntry', {
+            'command': command,
+            'approve': approve,
+          }) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<bool> removeStartupEntry() async {
+    try {
+      return await _channel.invokeMethod<bool>('removeStartupEntry') ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   Future<void> minimize() => _command('minimize');
 
   /// Maximizes, or restores a maximized window.
@@ -144,6 +190,14 @@ class NativeShell {
   }
 }
 
+/// Hover / press of the dashboard's maximize button, which the runner
+/// tracks (Windows 11 Snap Layouts need it to be a non-client button).
+enum CaptionButtonState { none, hover, pressed }
+
+/// The maximize button's area in logical px: its right edge's distance
+/// from the window's right edge, its top, width and height.
+typedef ButtonArea = ({double right, double top, double width, double height});
+
 /// The window frame the runner applies (see [NativeShell.setFrame]).
 class FrameSpec {
   const FrameSpec.dashboard({
@@ -151,6 +205,7 @@ class FrameSpec {
     this.captionHeight = 0,
     this.captionLeftInset = 0,
     this.captionRightInset = 0,
+    this.maxButton,
     this.minSize = Size.zero,
   }) : widget = false,
        resizable = true,
@@ -166,13 +221,17 @@ class FrameSpec {
   }) : widget = true,
        captionHeight = 0,
        captionLeftInset = 0,
-       captionRightInset = 0;
+       captionRightInset = 0,
+       maxButton = null;
 
   final bool widget;
   final bool dark;
   final double captionHeight;
   final double captionLeftInset;
   final double captionRightInset;
+
+  /// Where the dashboard's maximize button is; null when it is not shown.
+  final ButtonArea? maxButton;
   final bool resizable;
   final double aspect;
   final Size minSize;
@@ -184,6 +243,10 @@ class FrameSpec {
     'captionHeight': captionHeight,
     'captionLeftInset': captionLeftInset,
     'captionRightInset': captionRightInset,
+    'maxButtonRight': maxButton?.right ?? 0,
+    'maxButtonTop': maxButton?.top ?? 0,
+    'maxButtonWidth': maxButton?.width ?? 0,
+    'maxButtonHeight': maxButton?.height ?? 0,
     'resizable': resizable,
     'aspect': aspect,
     'minWidth': minSize.width,
@@ -200,6 +263,7 @@ class FrameSpec {
       other.captionHeight == captionHeight &&
       other.captionLeftInset == captionLeftInset &&
       other.captionRightInset == captionRightInset &&
+      other.maxButton == maxButton &&
       other.resizable == resizable &&
       other.aspect == aspect &&
       other.minSize == minSize &&
@@ -212,6 +276,7 @@ class FrameSpec {
     captionHeight,
     captionLeftInset,
     captionRightInset,
+    maxButton,
     resizable,
     aspect,
     minSize,

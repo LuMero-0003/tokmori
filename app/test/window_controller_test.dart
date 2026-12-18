@@ -45,6 +45,19 @@ void main() {
       expect(fitted, primary);
     });
 
+    test('a widget is shrunk with its proportions kept', () {
+      final fitted = fitToWorkAreas(const Rect.fromLTWH(0, 0, 640, 240), [
+        const Rect.fromLTWH(0, 0, 600, 1000),
+      ], keepAspect: true)!;
+      expect(fitted.width, closeTo(600, 0.001));
+      expect(fitted.height, closeTo(225, 0.001));
+      final short = fitToWorkAreas(const Rect.fromLTWH(0, 0, 640, 240), [
+        const Rect.fromLTWH(0, 0, 2000, 200),
+      ], keepAspect: true)!;
+      expect(short.width / short.height, closeTo(640 / 240, 0.001));
+      expect(short.height, closeTo(200, 0.001));
+    });
+
     test('a disconnected display gives null (default placement)', () {
       expect(
         fitToWorkAreas(const Rect.fromLTWH(-3000, 0, 900, 560), [primary]),
@@ -57,6 +70,18 @@ void main() {
     expect(pinSteps(WidgetPin.alwaysOnTop).last, ('top', true));
     expect(pinSteps(WidgetPin.desktop).last, ('bottom', true));
     expect(pinSteps(WidgetPin.alwaysOnTop).first, ('bottom', false));
+  });
+
+  test('moved after a mode switch: only a real difference counts', () {
+    const placed = Rect.fromLTWH(100, 100, 480, 180);
+    expect(movedSince(placed, placed), isFalse);
+    expect(
+      movedSince(placed, const Rect.fromLTWH(100.4, 99.6, 480.5, 180)),
+      isFalse,
+      reason: 'rounding to physical pixels',
+    );
+    expect(movedSince(placed, const Rect.fromLTWH(100, 100, 560, 210)), isTrue);
+    expect(movedSince(placed, const Rect.fromLTWH(300, 100, 480, 180)), isTrue);
   });
 
   group('widgetSizeFrom', () {

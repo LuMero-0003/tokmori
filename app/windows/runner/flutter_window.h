@@ -53,6 +53,14 @@ class FlutterWindow : public Win32Window {
   double caption_height_ = 0;
   double caption_left_inset_ = 0;
   double caption_right_inset_ = 0;
+  // Dashboard maximize button (logical px: distance of its right edge from
+  // the window's right edge, top, width, height); maxbtn_width_ 0 = none. Windows
+  // 11 shows its Snap Layouts flyout over HTMAXBUTTON, so the runner owns
+  // this button's mouse input and tells Dart how to draw it.
+  double maxbtn_right_ = 0, maxbtn_top_ = 0, maxbtn_width_ = 0, maxbtn_height_ = 0;
+  enum class ButtonState { kNone, kHover, kPressed };
+  ButtonState max_state_ = ButtonState::kNone;
+  void SetMaxButtonState(ButtonState state);
   // Widget: edges grab for resizing unless locked.
   bool widget_resizable_ = false;
   // Width / height kept while the widget is resized; 0 = free.

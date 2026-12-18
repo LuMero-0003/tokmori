@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:local_notifier/local_notifier.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:flutter/services.dart';
@@ -114,6 +113,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       onReduceMotionChanged: (v) =>
           ref.read(reduceMotionProvider.notifier).set(v),
       onMaximizedChanged: (v) => _window?.onMaximizedChanged(v),
+      onMaxButton: (s) => _window?.maxButton.value = s,
     );
     final reduce = await _shell.reduceMotion();
     if (!mounted) return;
@@ -142,7 +142,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     );
     if (t.init()) _tray = t;
     _updateTray();
-    _applyAutostart(ref.read(settingsProvider).launchAtStartup);
+    unawaited(_applyAutostart(ref.read(settingsProvider).launchAtStartup));
 
     await localNotifier.setup(
       appName: '토큰모리',
@@ -378,19 +378,34 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       captionHeight: c.height,
       captionLeftInset: c.left,
       captionRightInset: c.right,
+      maxButton: maxButtonArea(c.height),
       minSize: dashboardMinSize,
     );
   }
 
   /// Mori tells the clicked provider's usage.
-  void _onCardTap(ProviderId id) {
+  void _onCardTap(ProviderId id) => _tell(id, providerSummary);
+
+  /// Mori tells the window the clicked widget ring shows.
+  void _onRingTap(ProviderId id) => _tell(id, ringSummary);
+
+  void _tell(
+    ProviderId id,
+    String Function(
+      ProviderId,
+      ProviderSnapshot?,
+      DateTime, {
+      bool showRemaining,
+    })
+    summary,
+  ) {
     final s = ref.read(settingsProvider);
     if (!s.showMori) return;
     final snaps = ref.read(snapshotsProvider).value ?? const {};
     setState(
       () => _say = MoriSay(
         ++_sayIds,
-        providerSummary(
+        summary(
           id,
           snaps[id],
           ref.read(clockProvider)().toUtc(),
@@ -484,12 +499,15 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     ref.read(appVisibleProvider.notifier).setLifecycle(state);
   }
 
-  /// Registers (or removes) the Windows startup entry, which launches the
-  /// app with [autostartArg]. A copy running from a build folder, a temp
-  /// folder or a `verify*` folder never touches the entry (see
-  /// [autostartAllowedFor]).
-  void _applyAutostart(bool enabled) {
-    if (!widget.desktop || !LaunchAtLogin.isSupported()) return;
+  /// Keeps the Windows startup entry, which launches the app with
+  /// [autostartArg], in line with the setting (see [autostartAction]): at
+  /// launch it is only created or its path updated, so turning it off in
+  /// Task Manager sticks; [userChanged] (the setting was switched in the
+  /// app) also switches it on in Windows. A copy running from a build, temp,
+  /// verify or preview folder never touches the entry
+  /// ([autostartAllowedFor]).
+  Future<void> _applyAutostart(bool enabled, {bool userChanged = false}) async {
+    if (!widget.desktop) return;
     final exe = Platform.resolvedExecutable;
     final env = Platform.environment;
     final temps = [Directory.systemTemp.path, ?env['TEMP'], ?env['TMP']];
@@ -497,21 +515,32 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       stderr.writeln('autostart: not an installed copy, entry left as is');
       return;
     }
-    final l = LaunchAtLogin.createWithIdAndDisplayName(
-      'io.github.lumero.tokmori',
-      'Tokenmori',
-    );
-    if (l == null) {
+    final entry = await _shell.startupEntry();
+    if (entry == null) {
       stderr.writeln('autostart: not available');
       return;
     }
-    try {
-      l.setProgram(exe, const [autostartArg]);
-      final ok = enabled ? l.enable() : l.disable();
-      if (!ok) stderr.writeln('autostart: change refused by the system');
-    } finally {
-      l.dispose();
-    }
+    final wanted = startupCommand(exe);
+    final action = autostartAction(
+      enabled: enabled,
+      userChanged: userChanged,
+      current: entry.command,
+      approved: entry.approved,
+      wanted: wanted,
+    );
+    final ok = switch (action) {
+      AutostartAction.none => true,
+      AutostartAction.write => await _shell.setStartupEntry(
+        wanted,
+        approve: false,
+      ),
+      AutostartAction.writeApproved => await _shell.setStartupEntry(
+        wanted,
+        approve: true,
+      ),
+      AutostartAction.remove => await _shell.removeStartupEntry(),
+    };
+    if (!ok) stderr.writeln('autostart: change refused by the system');
   }
 
   void _updateTray() {
@@ -519,14 +548,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     if (t == null) return;
     final settings = ref.read(settingsProvider);
     final snaps = ref.read(snapshotsProvider).value ?? const {};
-    final visible = [
-      for (final id in settings.visibleProviders)
-        if (snaps[id] != null) snaps[id]!,
-    ];
-    t.update(
-      moriStageFor(visible),
-      trayTooltip(snaps, settings.visibleProviders),
-    );
+    t.setTooltip(trayTooltip(snaps, settings.visibleProviders));
   }
 
   /// The widget's right-click menu, drawn by the runner in its own
@@ -642,8 +664,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         if (prev?.widgetPin != next.widgetPin) {
           unawaited(_window?.applyPin(next.widgetPin));
         }
-        if (prev?.launchAtStartup != next.launchAtStartup) {
-          _applyAutostart(next.launchAtStartup);
+        if (prev != null && prev.launchAtStartup != next.launchAtStartup) {
+          unawaited(_applyAutostart(next.launchAtStartup, userChanged: true));
         }
         if (prev?.widgetLocked != next.widgetLocked ||
             prev?.themeMode != next.themeMode) {
@@ -688,29 +710,46 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     // dashboard until the native window is found); tests follow the saved
     // mode directly.
     final mode = widget.desktop ? _renderMode : settings.lastMode;
+    void menuKey() {
+      if (widget.desktop) unawaited(_showWidgetMenu());
+    }
+
     final Widget home = mode == WindowMode.widget
-        ? WidgetPage(
-            providers: providers,
-            showRemaining: settings.showRemaining,
-            mori: settings.showMori
-                ? Mori(
-                    stage: stage,
-                    summary: summary,
-                    height: 60,
-                    roam: false,
-                    lookUpKey: fetched,
-                    reaction: _reaction,
-                    say: _say,
-                    pokeLine: _chatter.pokeLine,
-                  )
-                : null,
-            onRingTap: _onCardTap,
-            onResetTap: _onResetTap,
-            onDoubleTap: () => _switchMode(WindowMode.dashboard),
-            onSecondaryTap: widget.desktop
-                ? (_) => unawaited(_showWidgetMenu())
-                : null,
-            onDragStart: () => _window?.startDragging(),
+        // The menu key or Shift+F10 opens the widget's menu (keyboard only
+        // users can unlock or pin it).
+        ? CallbackShortcuts(
+            bindings: {
+              const SingleActivator(LogicalKeyboardKey.contextMenu): menuKey,
+              const SingleActivator(LogicalKeyboardKey.f10, shift: true):
+                  menuKey,
+            },
+            child: Focus(
+              autofocus: true,
+              child: WidgetPage(
+                providers: providers,
+                showRemaining: settings.showRemaining,
+                mori: settings.showMori
+                    ? Mori(
+                        stage: stage,
+                        summary: summary,
+                        height: 60,
+                        roam: false,
+                        lookUpKey: fetched,
+                        reaction: _reaction,
+                        say: _say,
+                        pokeLine: _chatter.pokeLine,
+                      )
+                    : null,
+                // Without Mori there is no one to tell: not clickable at all.
+                onRingTap: settings.showMori ? _onRingTap : null,
+                onResetTap: settings.showMori ? _onResetTap : null,
+                onDoubleTap: () => _switchMode(WindowMode.dashboard),
+                onSecondaryTap: widget.desktop
+                    ? (_) => unawaited(_showWidgetMenu())
+                    : null,
+                onDragStart: () => _window?.startDragging(),
+              ),
+            ),
           )
         : DashboardPage(
             providers: providers,
@@ -729,7 +768,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
                     ),
                   )
                 : null,
-            onCardTap: _onCardTap,
+            onCardTap: settings.showMori ? _onCardTap : null,
             captionRightInset: _captionShown ? captionButtonsWidth : 0,
             banner: const UpdateBanner(),
             bannerShown: bannerShown(ref.watch(updateProvider)),
@@ -759,12 +798,13 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
               children: [
                 body,
                 Positioned(
-                  top: (caption.height - 34) / 2,
+                  top: (caption.height - captionButtonHeight) / 2,
                   right: 0,
                   child: WindowCaptionButtons(
                     maximized: w.maximized,
                     onMinimize: w.minimize,
                     onToggleMaximize: w.toggleMaximize,
+                    maxButton: w.maxButton,
                     onClose: () => _switchMode(WindowMode.widget),
                   ),
                 ),
