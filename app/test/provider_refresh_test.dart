@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori/app_state.dart';
 import 'package:tokmori/desktop/dashboard_page.dart';
+import 'package:tokmori/settings.dart';
 import 'package:tokmori/shared/provider_card.dart';
 import 'package:tokmori/shared/theme.dart';
 import 'package:tokmori_core/tokmori_core.dart';
@@ -60,6 +61,44 @@ void main() {
     await Future.wait([all, retry]);
     expect(claude.calls, 2);
     expect(codex.calls, 1);
+  });
+
+  test('turned off and on mid-refresh: the card can retry at once', () async {
+    final claude = GatedCollector(ProviderId.claude, claudeSnap());
+    final poller = UsagePoller(collectors: [claude]);
+    addTearDown(poller.dispose);
+    final c = ProviderContainer(
+      overrides: [pollerProvider.overrideWithValue(poller)],
+    );
+    addTearDown(c.dispose);
+    final refreshing = c.read(providerRefreshingProvider.notifier);
+
+    // A manual refresh hangs on a slow collection.
+    claude.gate = Completer<void>();
+    final old = refreshing.run(ProviderId.claude);
+    expect(c.read(providerRefreshingProvider), {ProviderId.claude});
+
+    // The user turns Claude off and on in the settings.
+    const on = Settings(enabled: {ProviderId.claude});
+    const off = Settings(enabled: {});
+    applySettingsToPoller(poller, on, off, onDisabled: refreshing.forget);
+    applySettingsToPoller(poller, off, on, onDisabled: refreshing.forget);
+    expect(c.read(providerRefreshingProvider), isEmpty);
+
+    // The new card's retry is not blocked by the old request.
+    final slow = claude.gate;
+    claude.gate = Completer<void>();
+    final retry = refreshing.run(ProviderId.claude);
+    expect(c.read(providerRefreshingProvider), {ProviderId.claude});
+    expect(claude.calls, 2);
+
+    // The old request ending does not clear the new one.
+    slow.complete();
+    await old;
+    expect(c.read(providerRefreshingProvider), {ProviderId.claude});
+    claude.gate.complete();
+    await retry;
+    expect(c.read(providerRefreshingProvider), isEmpty);
   });
 
   Widget host(Widget child) => MaterialApp(

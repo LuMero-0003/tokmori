@@ -47,22 +47,36 @@ final pollerProvider = Provider<UsagePoller>((ref) {
   }
   ref.listen(
     settingsProvider,
-    (prev, next) => applySettingsToPoller(poller, prev, next),
+    (prev, next) => applySettingsToPoller(
+      poller,
+      prev,
+      next,
+      onDisabled: (id) =>
+          ref.read(providerRefreshingProvider.notifier).forget(id),
+    ),
   );
   poller.start();
   ref.onDispose(poller.dispose);
   return poller;
 });
 
-/// Pushes interval and enabled-provider changes into [poller].
-void applySettingsToPoller(UsagePoller poller, Settings? prev, Settings next) {
+/// Pushes interval and enabled-provider changes into [poller];
+/// [onDisabled] hears of each provider turned off.
+void applySettingsToPoller(
+  UsagePoller poller,
+  Settings? prev,
+  Settings next, {
+  void Function(ProviderId id)? onDisabled,
+}) {
   if (prev?.pollMinutes != next.pollMinutes) {
     poller.interval = Duration(minutes: next.pollMinutes);
   }
   for (final id in ProviderId.values) {
     final was = prev?.enabled.contains(id);
     final now = next.enabled.contains(id);
-    if (was != now) poller.setEnabled(id, now);
+    if (was == now) continue;
+    poller.setEnabled(id, now);
+    if (!now) onDisabled?.call(id);
   }
 }
 
@@ -169,11 +183,17 @@ final refreshingProvider = NotifierProvider<Refreshing, bool>(Refreshing.new);
 /// is in flight. It shares a collection already running for the provider,
 /// also one of a global refresh; a repeat for the same provider is ignored.
 class ProviderRefreshing extends Notifier<Set<ProviderId>> {
+  /// The refresh each provider in [state] belongs to, so one that was
+  /// forgotten ([forget]) cannot end a newer one when it finally returns.
+  final _runs = <ProviderId, Object>{};
+
   @override
   Set<ProviderId> build() => const {};
 
   Future<void> run(ProviderId id) async {
     if (state.contains(id)) return;
+    final token = Object();
+    _runs[id] = token;
     state = {...state, id};
     try {
       await Future.wait([
@@ -181,8 +201,15 @@ class ProviderRefreshing extends Notifier<Set<ProviderId>> {
         Future<void>.delayed(Refreshing.minShown),
       ]);
     } finally {
-      state = {...state}..remove(id);
+      if (identical(_runs[id], token)) forget(id);
     }
+  }
+
+  /// Drops [id]'s refresh (the provider was turned off; the poller no
+  /// longer adopts its result), so the card can be refreshed again at once.
+  void forget(ProviderId id) {
+    _runs.remove(id);
+    if (state.contains(id)) state = {...state}..remove(id);
   }
 }
 
