@@ -1,12 +1,12 @@
 import 'dart:io';
 
-import 'package:tokmori_core/tokmori_core.dart';
 import 'package:tray_manager/tray_manager.dart';
 
-/// Tray icon file per Mori stage, relative to the Flutter asset bundle.
-String trayIconAsset(MoriStage s) => 'assets/tray/${s.name}.ico';
+/// The tray icon: the program icon (16-48 px layers, so Windows picks a
+/// sharp one at every scale), relative to the Flutter asset bundle.
+const trayIconAsset = 'assets/tray/app.ico';
 
-/// The tray icon: Mori's face by stage, a usage tooltip and the menu
+/// The tray icon: the program icon, a usage tooltip and the menu
 /// 대시보드 / 위젯 / 새로고침 / 종료. Left click toggles the window.
 class TrayController {
   TrayController({
@@ -26,7 +26,6 @@ class TrayController {
   TrayIcon? _icon;
   Menu? _menu;
   final List<MenuItem> _items = [];
-  MoriStage? _stage;
   String? _tooltip;
 
   /// Returns false when the platform refused to create the icon.
@@ -58,27 +57,22 @@ class TrayController {
     icon.addListener((e) {
       if (e is TrayIconClickedEvent) onToggle();
     });
+    final image = ImageAsset.fromAsset(trayIconAsset);
+    if (image != null) {
+      icon.icon = image;
+    } else {
+      stderr.writeln('tray: icon asset not found');
+    }
     _icon = icon;
     _menu = menu;
-    update(MoriStage.calm, '토큰모리');
+    setTooltip('토큰모리');
     icon.setVisible(true);
     return true;
   }
 
-  void update(MoriStage stage, String tooltip) {
+  void setTooltip(String tooltip) {
     final icon = _icon;
     if (icon == null) return;
-    if (stage != _stage) {
-      final image =
-          ImageAsset.fromAsset(trayIconAsset(stage)) ??
-          ImageAsset.fromAsset('assets/tray/${stage.name}.png');
-      if (image != null) {
-        icon.icon = image;
-        _stage = stage;
-      } else {
-        stderr.writeln('tray: icon asset for ${stage.name} not found');
-      }
-    }
     if (tooltip != _tooltip) {
       icon.setTooltip(tooltip);
       _tooltip = tooltip;
