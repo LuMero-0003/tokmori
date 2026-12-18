@@ -267,6 +267,17 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
 
   /// The only real exit (tray "종료", widget menu "종료", update restart,
   /// closing the dashboard with "대시보드를 닫으면 위젯으로 전환" off).
+  /// Runs [action] on the usage recorder. A failure there (no statistics
+  /// folder, a broken file) is logged and never reaches the dashboard.
+  void _stats(String what, Future<void> Function(UsageRecorder r) action) {
+    Future<void> run() async => action(ref.read(usageRecorderProvider));
+    unawaited(
+      run().catchError((Object e) {
+        stderr.writeln('stats: $what (${e.runtimeType})');
+      }),
+    );
+  }
+
   /// Stops new work, writes what is pending, then closes the window,
   /// which ends the process.
   Future<void> _quit() async {
@@ -279,7 +290,11 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     // No new collections start; one already running is abandoned (the
     // collectors bound their own child processes with deadlines).
     ref.read(pollerProvider).stop();
-    await ref.read(statsProvider.notifier).stop();
+    try {
+      await ref.read(statsProvider.notifier).stop();
+    } on Object catch (e) {
+      stderr.writeln('quit: statistics not stopped (${e.runtimeType})');
+    }
     try {
       await _window?.flushBounds();
       await _alerts?.flush();
@@ -770,13 +785,15 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         final snaps = next.value;
         // The recorder writes only while statistics are on.
         if (snaps != null) {
-          unawaited(ref.read(usageRecorderProvider).record(snaps.values));
+          _stats('usage not recorded', (r) => r.record(snaps.values));
         }
       });
       ref.listen(settingsProvider.select((s) => s.statsEnabled), (_, on) {
-        ref
-            .read(usageRecorderProvider)
-            .setEnabled(on, ref.read(snapshotsProvider).value?.values ?? []);
+        _stats(
+          'recording not switched',
+          (r) async =>
+              r.setEnabled(on, ref.read(snapshotsProvider).value?.values ?? []),
+        );
       });
       ref.listen(settingsProvider, (prev, next) {
         if (prev?.widgetPin != next.widgetPin) {

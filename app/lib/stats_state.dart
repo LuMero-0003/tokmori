@@ -356,22 +356,25 @@ class StatsController extends Notifier<StatsData> {
 
   Future<void> _scan() async {
     final generation = _generation;
-    final home = ref.read(homeDirProvider);
-    final dir = ref.read(statsDirProvider);
     final progress = ref.read(statsProgressProvider.notifier);
     state = state.copyWith(scanning: true, failed: false);
     progress.set(0, 0);
     final port = ReceivePort();
-    final flag = _StopFlag();
-    _stopFlag = flag;
-    final job = (
-      port: port.sendPort,
-      stop: flag.address,
-      dir: dir,
-      home: home,
-      roots: [for (final r in defaultLogRoots(home)) (r.provider, r.path)],
-    );
+    _StopFlag? flag;
+    // Any failure to start ends as "failed" on this page; it never
+    // reaches the rest of the app.
     try {
+      final home = ref.read(homeDirProvider);
+      final dir = ref.read(statsDirProvider);
+      flag = _StopFlag();
+      _stopFlag = flag;
+      final job = (
+        port: port.sendPort,
+        stop: flag.address,
+        dir: dir,
+        home: home,
+        roots: [for (final r in defaultLogRoots(home)) (r.provider, r.path)],
+      );
       Directory(dir).createSync(recursive: true);
       _isolate = await Isolate.spawn(
         _scanIsolate,
@@ -384,7 +387,7 @@ class StatsController extends Notifier<StatsData> {
       stderr.writeln('stats: scan not started (${e.runtimeType})');
       port.close();
       _stopFlag = null;
-      flag.free();
+      flag?.free();
       if (ref.mounted) state = state.copyWith(scanning: false, failed: true);
       return;
     }

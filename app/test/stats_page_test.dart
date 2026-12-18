@@ -357,7 +357,11 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  Future<void> pumpApp(WidgetTester t, Settings settings) async {
+  Future<void> pumpApp(
+    WidgetTester t,
+    Settings settings, {
+    bool statsDir = true,
+  }) async {
     t.view.physicalSize = const Size(900, 640);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -378,7 +382,7 @@ void main() {
           snapshotsProvider.overrideWith((ref) => Stream.value(snaps)),
           clockProvider.overrideWithValue(() => fixedNow),
           homeDirProvider.overrideWithValue(home),
-          statsDirProvider.overrideWithValue(dir),
+          if (statsDir) statsDirProvider.overrideWithValue(dir),
           statsSummarizerProvider.overrideWithValue(inPlace),
         ],
         child: const TokmoriApp(),
@@ -404,6 +408,23 @@ void main() {
     final c = ProviderScope.containerOf(t.element(find.byType(TokmoriApp)));
     await t.runAsync(() => c.read(statsProvider.notifier).stop());
     await t.pump();
+  });
+
+  testWidgets('a broken statistics setup stays on the statistics page', (
+    t,
+  ) async {
+    // No folder for the statistics at all: every use of it throws.
+    await pumpApp(t, const Settings(), statsDir: false);
+    expect(find.text('토큰모리'), findsOneWidget);
+    await t.tap(find.byTooltip('통계'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(t.takeException(), isNull);
+    expect(find.text('기록을 읽지 못했어요'), findsWidgets);
+    await t.pageBack();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text('토큰모리'), findsOneWidget);
   });
 
   testWidgets('no statistics button when turned off', (t) async {
