@@ -3,7 +3,7 @@
 // keeps it locked while it runs, like the app.
 //
 // Files next to it decide what it does:
-//   label.txt  "old" or "new": appended to ..\started.txt when started
+//   cnativeapi.dll  (a text file here) "old" or "new": appended to ..\started.txt when started
 //   crash      present: exits at once, before confirming its start
 // With --after-update it confirms its start like the app does (writes
 // `<install folder>.update-ok`), then runs three seconds. With --hold N it
@@ -17,7 +17,7 @@ void main(List<String> args) {
     sleep(Duration(seconds: int.parse(args[hold + 1])));
     return;
   }
-  final label = File('$dir\\label.txt').readAsStringSync().trim();
+  final label = File('$dir\\cnativeapi.dll').readAsStringSync().trim();
   File('${Directory(dir).parent.path}\\started.txt')
       .writeAsStringSync('$label\n', mode: FileMode.append, flush: true);
   if (File('$dir\\crash').existsSync()) exit(3);

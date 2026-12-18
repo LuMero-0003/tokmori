@@ -174,15 +174,15 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
 
   /// After a self-update the installer's Apps & features entry still names
   /// the installed version; this run's version replaces it (only the entry
-  /// whose InstallLocation is this exe's folder, see [staleUninstallEntry]).
+  /// whose InstallLocation is this exe's folder, see [uninstallVersionStale]).
   Future<void> _syncUninstallEntry(String version) async {
-    final stale = staleUninstallEntry(
-      await _shell.uninstallEntries(),
+    final stale = uninstallVersionStale(
+      await _shell.uninstallEntry(),
       installDir: File(Platform.resolvedExecutable).parent.path,
       version: version,
     );
-    if (stale == null) return;
-    if (!await _shell.setUninstallVersion(stale.key, version)) {
+    if (!stale) return;
+    if (!await _shell.setUninstallVersion(version)) {
       stderr.writeln('uninstall entry: version not updated');
     }
   }

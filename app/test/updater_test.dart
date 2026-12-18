@@ -87,7 +87,7 @@ class FakeInstall {
     } else {
       File(exe).writeAsBytesSync(exeBytes);
     }
-    File(p.join(install.path, 'label.txt')).writeAsStringSync('old');
+    File(p.join(install.path, 'cnativeapi.dll')).writeAsStringSync('old');
     File(p.join(install.path, 'data', 'app.so'))
       ..createSync(recursive: true)
       ..writeAsStringSync('old so');
@@ -200,31 +200,107 @@ void main() {
     );
   });
 
-  test('staleUninstallEntry matches this install folder only', () {
+  test('the installer knows exactly the payload names the updater does', () {
+    final iss = File(p.join('..', 'installer', 'tokenmori.iss'))
+        .readAsStringSync();
+    Set<String> define(String name) =>
+        RegExp('#define $name "([^"]*)"')
+            .firstMatch(iss)!
+            .group(1)!
+            .split('|')
+            .toSet();
+    expect(define('PayloadFiles'), payloadFileNames);
+    expect(define('PayloadData'), payloadDataNames);
+    // An upgrade removes every old payload name it will not reinstall
+    // (the exe is replaced anyway).
+    final installDelete = iss.split('[InstallDelete]')[1].split('[Files]')[0];
+    for (final n in payloadFileNames.difference({'tokmori.exe'})) {
+      expect(installDelete, contains('Name: "{app}\\$n"'), reason: n);
+    }
+    for (final n in payloadDataNames) {
+      expect(installDelete, contains('Name: "{app}\\data\\$n"'), reason: n);
+    }
+  });
+
+  test('drive roots, the profile and its shell folders are shared', () {
+    const env = {
+      'USERPROFILE': r'C:\Users\a',
+      'OneDrive': r'C:\Users\a\OneDrive',
+    };
+    for (final dir in [
+      r'C:\',
+      r'D:\',
+      r'C:\Users\a',
+      r'c:\users\a\Downloads\',
+      r'C:\Users\a\Desktop',
+      r'C:\Users\a\OneDrive\Desktop',
+      r'C:\Users\a\OneDrive\Documents',
+    ]) {
+      expect(isSharedFolder(dir, env), isTrue, reason: dir);
+    }
+    for (final dir in [
+      r'C:\Users\a\AppData\Local\Programs\Tokenmori',
+      r'C:\Users\a\Downloads\tokenmori-0.1.3',
+      r'D:\Apps\Tokenmori',
+    ]) {
+      expect(isSharedFolder(dir, env), isFalse, reason: dir);
+    }
+  });
+
+  test('namedMutexExists is false for a name nobody holds', () {
+    expect(namedMutexExists(r'Local\tokmori-test-no-such-mutex'), isFalse);
+  });
+
+  test('uninstallVersionStale: own entry of this folder only', () {
     const dir = r'C:\Users\a\AppData\Local\Programs\Tokenmori';
-    const mine = (key: '{A}_is1', location: '$dir\\', version: '0.1.3');
-    const other = (
-      key: '{B}_is1',
-      location: r'D:\scratch\Tokenmori',
-      version: '0.0.1',
-    );
-    const blank = (key: '{C}_is1', location: '', version: '0.0.1');
+    const mine = (location: '$dir\\', version: '0.1.3');
     expect(
-      staleUninstallEntry(
-        [other, blank, mine],
+      uninstallVersionStale(
+        mine,
         installDir: dir.toLowerCase(),
         version: '0.1.4',
       ),
-      mine,
+      isTrue,
     );
     expect(
-      staleUninstallEntry([other, mine], installDir: dir, version: '0.1.3'),
-      isNull,
+      uninstallVersionStale(mine, installDir: dir, version: '0.1.3'),
+      isFalse,
     );
     expect(
-      staleUninstallEntry([other, blank], installDir: dir, version: '0.1.4'),
-      isNull,
+      uninstallVersionStale(
+        (location: r'D:\scratch\Tokenmori', version: '0.0.1'),
+        installDir: dir,
+        version: '0.1.4',
+      ),
+      isFalse,
     );
+    expect(
+      uninstallVersionStale(
+        (location: '', version: '0.0.1'),
+        installDir: dir,
+        version: '0.1.4',
+      ),
+      isFalse,
+    );
+    expect(
+      uninstallVersionStale(null, installDir: dir, version: '0.1.4'),
+      isFalse,
+    );
+    // A folder whose name only starts like the install folder is another one.
+    expect(
+      uninstallVersionStale(
+        (location: '${dir}2', version: '0.1.3'),
+        installDir: dir,
+        version: '0.1.4',
+      ),
+      isFalse,
+    );
+  });
+
+  test('samePath', () {
+    expect(samePath(r'C:\A\b\', 'c:/a/B'), isTrue);
+    expect(samePath(r'C:\A\.\b\..\b', r'C:\a\b'), isTrue);
+    expect(samePath(r'C:\A\b', r'C:\A\bc'), isFalse);
   });
 
   test('deletes are limited to the owned folders', () {
@@ -264,6 +340,7 @@ void main() {
       List<(String, Map<String, String>)>? launched,
       int? scriptPid,
       bool Function(int)? isAlive,
+      bool Function()? setupRunning,
     }) => Updater(
       client: client,
       currentVersion: '0.1.0',
@@ -271,6 +348,7 @@ void main() {
       tempDir: fake.tempDir.path,
       pid: 1234,
       isAlive: isAlive,
+      setupRunning: setupRunning ?? () => false,
       launch: (script, env, cwd) async {
         launched?.add((script, env));
         return scriptPid;
@@ -297,14 +375,82 @@ void main() {
       expect(File(fake.exe).readAsStringSync(), FakeInstall.oldExe);
     });
 
+    test('a folder holding only the app is allowed', () {
+      File(p.join(fake.install.path, 'unins000.exe')).writeAsStringSync('u');
+      File(p.join(fake.install.path, 'version.txt')).writeAsStringSync('0');
+      File(p.join(fake.install.path, 'data', 'icudtl.dat'))
+          .writeAsStringSync('');
+      Directory(p.join(fake.install.path, 'data', 'flutter_assets', 'fonts'))
+          .createSync(recursive: true);
+      expect(foreignInstallEntries(fake.install.path), isEmpty);
+      expect(updater(serving(newZip)).whyCannotInstall(), isNull);
+    });
+
+    test('a foreign file refuses the update and nothing is touched', () async {
+      final mine = File(p.join(fake.install.path, '여행 사진.jpg'))
+        ..writeAsStringSync('photo');
+      final u = updater(serving(newZip));
+      expect(u.whyCannotInstall(), notOwnFolderMessage);
+      await expectLater(
+        u.prepare(releaseFor(newZip)),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            notOwnFolderMessage,
+          ),
+        ),
+      );
+      expect(fake.workDirs(), isEmpty);
+      expect(mine.readAsStringSync(), 'photo');
+      expect(File(fake.exe).readAsStringSync(), FakeInstall.oldExe);
+    });
+
+    test('foreign entries inside data are found too', () {
+      File(p.join(fake.install.path, 'data', 'notes.txt'))
+          .writeAsStringSync('');
+      Directory(p.join(fake.install.path, 'backup')).createSync();
+      expect(foreignInstallEntries(fake.install.path)..sort(), [
+        'backup',
+        p.join('data', 'notes.txt'),
+      ]);
+    });
+
+    test('a foreign file appearing after prepare refuses apply', () async {
+      final launched = <(String, Map<String, String>)>[];
+      final u = updater(serving(newZip), launched: launched);
+      final prepared = await u.prepare(releaseFor(newZip));
+      final mine = File(p.join(fake.install.path, 'report.docx'))
+        ..writeAsStringSync('mine');
+      await expectLater(u.apply(prepared), throwsA(isA<UpdateException>()));
+      expect(launched, isEmpty);
+      expect(Directory(fake.layout.stagingDir).existsSync(), isFalse);
+      expect(mine.readAsStringSync(), 'mine');
+      expect(File(fake.exe).readAsStringSync(), FakeInstall.oldExe);
+    });
+
+    test('while Setup runs nothing is swapped; the download is kept', () async {
+      final launched = <(String, Map<String, String>)>[];
+      var setup = true;
+      final u = updater(
+        serving(newZip),
+        launched: launched,
+        setupRunning: () => setup,
+      );
+      final prepared = await u.prepare(releaseFor(newZip));
+      expect(await u.apply(prepared), isFalse);
+      expect(launched, isEmpty);
+      expect(Directory(fake.layout.stagingDir).existsSync(), isFalse);
+      expect(File(prepared.zipPath).existsSync(), isTrue);
+      setup = false;
+      expect(await u.apply(prepared), isTrue);
+      expect(launched, hasLength(1));
+    });
+
     test('installer files are carried into the staged folder', () async {
       for (final n in ['unins000.exe', 'unins000.dat', 'UNINS001.MSG']) {
         File(p.join(fake.install.path, n)).writeAsStringSync('inno $n');
       }
-      // Not on the allow-list: never carried over.
-      File(p.join(fake.install.path, 'notes.txt')).writeAsStringSync('x');
-      File(p.join(fake.install.path, 'uninstall.exe')).writeAsStringSync('x');
-      Directory(p.join(fake.install.path, 'unins000.dat.d')).createSync();
       final u = updater(serving(newZip));
       expect(await u.apply(await u.prepare(releaseFor(newZip))), isTrue);
       final staged = fake.layout.stagingDir;
@@ -594,7 +740,7 @@ void main() {
 
     List<int> payload({bool crash = false}) => zipBytesOf({
       'tokmori.exe': appExe,
-      'label.txt': utf8.encode('new'),
+      'cnativeapi.dll': utf8.encode('new'),
       'data/app.so': utf8.encode('new so'),
       'version.txt': utf8.encode(version),
       if (crash) 'crash': const [],
@@ -650,7 +796,7 @@ void main() {
         File(p.join(fake.install.path, rel)).readAsStringSync();
 
     void expectOldKept(FakeInstall fake) {
-      expect(installed(fake, 'label.txt'), 'old');
+      expect(installed(fake, 'cnativeapi.dll'), 'old');
       expect(installed(fake, 'data/app.so'), 'old so');
       expect(File(fake.layout.failedMarker).readAsStringSync().trim(), version);
       expect(Directory(fake.layout.stagingDir).existsSync(), isFalse);
@@ -658,7 +804,7 @@ void main() {
     }
 
     Future<void> expectSwapped(FakeInstall fake) async {
-      expect(installed(fake, 'label.txt'), 'new');
+      expect(installed(fake, 'cnativeapi.dll'), 'new');
       expect(installed(fake, 'data/app.so'), 'new so');
       expect(Directory(fake.layout.stagingDir).existsSync(), isFalse);
       // Dropped by the script once the new version confirmed its start.
@@ -793,7 +939,7 @@ void main() {
         final u = updaterFor(fake, payload());
         expect(await u.apply(await u.prepare(releaseFor(payload()))), isTrue);
         expect(await finished(fake, const Duration(seconds: 60)), 'old');
-        expect(installed(fake, 'label.txt'), 'old');
+        expect(installed(fake, 'cnativeapi.dll'), 'old');
         expect(installed(fake, 'data/app.so'), 'old so');
         expect(
           File(fake.layout.failedMarker).readAsStringSync().trim(),

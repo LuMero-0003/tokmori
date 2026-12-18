@@ -3,8 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
-/// An Apps & features entry written by the installer (Inno Setup).
-typedef UninstallEntry = ({String key, String location, String version});
+/// Tokenmori's own Apps & features entry, written by its installer.
+typedef UninstallEntry = ({String location, String version});
 
 /// The Windows runner's `tokmori/window` channel (see
 /// `windows/runner/flutter_window.cpp`).
@@ -154,31 +154,29 @@ class NativeShell {
     }
   }
 
-  /// The per-user Apps & features entries of Inno Setup installs.
-  Future<List<UninstallEntry>> uninstallEntries() async {
+  /// Tokenmori's own Apps & features entry (installer AppId), or null.
+  Future<UninstallEntry?> uninstallEntry() async {
     try {
-      final list = await _channel.invokeListMethod<Object?>('uninstallEntries');
-      return [
-        for (final e in list ?? const [])
-          if (e is Map)
-            (
-              key: '${e['key'] ?? ''}',
-              location: '${e['location'] ?? ''}',
-              version: '${e['version'] ?? ''}',
-            ),
-      ];
+      final m = await _channel.invokeMapMethod<String, Object?>(
+        'uninstallEntry',
+      );
+      if (m == null) return null;
+      return (
+        location: '${m['location'] ?? ''}',
+        version: '${m['version'] ?? ''}',
+      );
     } on MissingPluginException {
-      return const [];
+      return null;
     }
   }
 
-  /// Sets the DisplayVersion of the existing entry [key].
-  Future<bool> setUninstallVersion(String key, String version) async {
+  /// Sets DisplayVersion of the app's existing Apps & features entry.
+  Future<bool> setUninstallVersion(String version) async {
     try {
-      return await _channel.invokeMethod<bool>('setUninstallVersion', {
-            'key': key,
-            'version': version,
-          }) ??
+      return await _channel.invokeMethod<bool>(
+            'setUninstallVersion',
+            version,
+          ) ??
           false;
     } on MissingPluginException {
       return false;

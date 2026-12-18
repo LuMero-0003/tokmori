@@ -72,23 +72,28 @@ bool isDevBuildPath(String exePath) {
   return norm.contains(r'\build\windows\');
 }
 
-/// The installer's entry for the app in [installDir] whose DisplayVersion
-/// is not [version] any more (a self-update replaced the files, not the
-/// entry), or null. Matched by InstallLocation, so an entry of another copy
-/// (or of a test install) is never touched.
-UninstallEntry? staleUninstallEntry(
-  Iterable<UninstallEntry> entries, {
+/// Whether the installer's entry ([UninstallEntry], always the app's own
+/// AppId) belongs to the copy in [installDir] and still names another
+/// version than [version]: a self-update replaced the files, not the entry.
+/// An entry of a copy in another folder is left alone.
+bool uninstallVersionStale(
+  UninstallEntry? entry, {
   required String installDir,
   required String version,
 }) {
-  String norm(String path) =>
-      p.normalize(path.trim()).replaceAll(RegExp(r'[\\/]+$'), '').toLowerCase();
-  final dir = norm(installDir);
-  for (final e in entries) {
-    if (e.location.trim().isEmpty || norm(e.location) != dir) continue;
-    return e.version == version ? null : e;
-  }
-  return null;
+  if (entry == null || entry.location.trim().isEmpty) return false;
+  return samePath(entry.location, installDir) && entry.version != version;
+}
+
+/// Whether two Windows paths name the same place (case, separators,
+/// `.`/`..` and a trailing separator ignored).
+bool samePath(String a, String b) {
+  String norm(String path) => p
+      .normalize(path.trim())
+      .replaceAll('/', r'\')
+      .replaceAll(RegExp(r'\\+$'), '')
+      .toLowerCase();
+  return norm(a) == norm(b);
 }
 
 /// Files the installer (Inno Setup) keeps in the install folder that no
@@ -388,6 +393,119 @@ bool processAlive(int pid) {
   }
 }
 
+/// Held by the installer (installer/tokenmori.iss) while Setup or the
+/// uninstaller works on the install folder; no swap starts meanwhile.
+const setupMutexName = r'Local\io.github.lumero.tokmori.setup';
+
+typedef _OpenMutexC = IntPtr Function(Uint32, Int32, Pointer<Uint16>);
+typedef _OpenMutexDart = int Function(int, int, Pointer<Uint16>);
+typedef _LocalAllocC = Pointer<Uint16> Function(Uint32, IntPtr);
+typedef _LocalAllocDart = Pointer<Uint16> Function(int, int);
+typedef _LocalFreeC = IntPtr Function(Pointer<Uint16>);
+typedef _LocalFreeDart = int Function(Pointer<Uint16>);
+
+/// Whether a mutex named [name] exists in this session (Windows; false
+/// elsewhere).
+bool namedMutexExists(String name) {
+  if (!Platform.isWindows) return false;
+  final k32 = DynamicLibrary.open('kernel32.dll');
+  final openMutex = k32.lookupFunction<_OpenMutexC, _OpenMutexDart>(
+    'OpenMutexW',
+  );
+  final alloc = k32.lookupFunction<_LocalAllocC, _LocalAllocDart>('LocalAlloc');
+  final free = k32.lookupFunction<_LocalFreeC, _LocalFreeDart>('LocalFree');
+  final close = k32.lookupFunction<_CloseC, _CloseDart>('CloseHandle');
+  const lptr = 0x0040; // LMEM_ZEROINIT | LMEM_FIXED
+  const synchronize = 0x00100000;
+  final units = name.codeUnits;
+  final buf = alloc(lptr, (units.length + 1) * 2);
+  if (buf.address == 0) throw StateError('LocalAlloc failed');
+  try {
+    buf.asTypedList(units.length + 1)
+      ..setAll(0, units)
+      ..[units.length] = 0;
+    final h = openMutex(synchronize, 0, buf);
+    if (h == 0) return false;
+    close(h);
+    return true;
+  } finally {
+    free(buf);
+  }
+}
+
+/// Top-level names the release folder has ever held (tool/release_windows.ps1
+/// checks every build against this list; never remove a name, an older
+/// install may still have it). `data` may only hold [payloadDataNames].
+const payloadFileNames = {
+  'tokmori.exe',
+  'version.txt',
+  'flutter_windows.dll',
+  'cnativeapi.dll',
+  'local_notifier_plugin.dll',
+};
+const payloadDataNames = {'app.so', 'icudtl.dat', 'flutter_assets'};
+
+/// Entries of [installDir] that are not the app's own: anything but
+/// [payloadFileNames] (as files), `data` (holding only [payloadDataNames])
+/// and the installer's files. The swap moves and later deletes the whole
+/// folder, so any of these would be lost.
+List<String> foreignInstallEntries(String installDir) {
+  final foreign = <String>[];
+  for (final e in Directory(installDir).listSync(followLinks: false)) {
+    final name = p.basename(e.path);
+    final lower = name.toLowerCase();
+    if (e is File &&
+        (payloadFileNames.contains(lower) || _installerFile.hasMatch(name))) {
+      continue;
+    }
+    if (e is Directory && lower == 'data') {
+      for (final d in e.listSync(followLinks: false)) {
+        final inner = p.basename(d.path).toLowerCase();
+        final ok = inner == 'flutter_assets'
+            ? d is Directory
+            : d is File && payloadDataNames.contains(inner);
+        if (!ok) foreign.add(p.join(name, p.basename(d.path)));
+      }
+      continue;
+    }
+    foreign.add(name);
+  }
+  return foreign;
+}
+
+/// Folders a user may unzip the app into that are never the app's own:
+/// a drive root, the profile and its shell folders (also under OneDrive).
+bool isSharedFolder(String dir, Map<String, String> env) {
+  String norm(String path) =>
+      p.normalize(path.trim()).replaceAll(RegExp(r'[\\/]+$'), '').toLowerCase();
+  final d = norm(dir);
+  if (d == norm(p.rootPrefix(dir)) || !d.contains(r'\')) return true;
+  const shell = [
+    'Desktop',
+    'Downloads',
+    'Documents',
+    'Pictures',
+    'Music',
+    'Videos',
+  ];
+  final roots = [
+    ?env['USERPROFILE'],
+    ?env['OneDrive'],
+    ?env['OneDriveConsumer'],
+    ?env['OneDriveCommercial'],
+    ?env['PUBLIC'],
+  ].where((r) => r.trim().isNotEmpty);
+  for (final r in roots) {
+    if (d == norm(r)) return true;
+    for (final s in shell) {
+      if (d == norm(p.join(r, s))) return true;
+    }
+  }
+  return false;
+}
+
+const notOwnFolderMessage = '앱 전용 폴더에 설치해야 자동 업데이트돼요. 새 버전은 릴리스 페이지에서 받아 주세요';
+
 /// A verified download waiting in its own work folder.
 class PreparedUpdate {
   final String version;
@@ -433,13 +551,17 @@ class Updater {
     int? pid,
     ScriptLauncher? launch,
     bool Function(int pid)? isAlive,
+    bool Function()? setupRunning,
+    Map<String, String>? environment,
     this.renameTries = 20,
     this.waitSeconds = 120,
   }) : layout = InstallLayout(exePath ?? Platform.resolvedExecutable),
        tempDir = tempDir ?? Directory.systemTemp.path,
        pid = pid ?? io.pid,
        _launch = launch ?? launchUpdateScript,
-       _isAlive = isAlive ?? processAlive;
+       _isAlive = isAlive ?? processAlive,
+       _setupRunning = setupRunning ?? (() => namedMutexExists(setupMutexName)),
+       _env = environment ?? Platform.environment;
 
   final http.Client client;
   final String currentVersion;
@@ -453,6 +575,8 @@ class Updater {
   final int waitSeconds;
   final ScriptLauncher _launch;
   final bool Function(int pid) _isAlive;
+  final bool Function() _setupRunning;
+  final Map<String, String> _env;
 
   String get exePath => layout.exePath;
   String get installDir => layout.installDir;
@@ -478,6 +602,10 @@ class Updater {
   /// Null when self-update is allowed, else the Korean reason.
   String? whyCannotInstall() {
     if (isDevBuildPath(exePath)) return '개발 빌드에서는 자동 업데이트를 하지 않아요';
+    if (isSharedFolder(installDir, _env) ||
+        foreignInstallEntries(installDir).isNotEmpty) {
+      return notOwnFolderMessage;
+    }
     for (final dir in [installDir, layout.parentDir]) {
       final probe = File(p.join(dir, '.tokmori-write-test-$pid'));
       try {
@@ -552,10 +680,11 @@ class Updater {
   /// Re-verifies [u], extracts it next to the install folder and starts the
   /// swap script. [stillWanted] is asked last, right before the script
   /// starts; when it says no, nothing is started and the staging folder is
-  /// removed. While an earlier swap script still runs, nothing is touched.
+  /// removed. While an earlier swap script still runs, or the installer
+  /// holds [setupMutexName], nothing is touched (false, kept for later).
   /// Returns whether the script was started (the caller then exits).
   Future<bool> apply(PreparedUpdate u, {bool Function()? stillWanted}) async {
-    if (swapInProgress()) return false;
+    if (swapInProgress() || _setupRunning()) return false;
     final why = whyCannotInstall();
     if (why != null) throw UpdateException(why);
     if (!isNewer(u.version)) {
@@ -585,6 +714,14 @@ class Updater {
       }
       carryOverInstallerFiles(layout.installDir, staging);
       if (stillWanted != null && !stillWanted()) {
+        deleteOwnedDir(staging, expected: layout.stagingDir);
+        return false;
+      }
+      // Checked again last: the folder may have changed while extracting.
+      final whyNow = whyCannotInstall();
+      if (whyNow != null) throw UpdateException(whyNow);
+      // Setup or the uninstaller works on the folder: kept for later.
+      if (_setupRunning()) {
         deleteOwnedDir(staging, expected: layout.stagingDir);
         return false;
       }
