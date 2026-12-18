@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
@@ -62,26 +60,10 @@ class WidgetPage extends ConsumerStatefulWidget {
 }
 
 class _WidgetPageState extends ConsumerState<WidgetPage> {
-  Timer? _tick;
-
-  @override
-  void initState() {
-    super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _tick?.cancel();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
-    final now = ref.watch(clockProvider)().toUtc();
+    final now = ref.watch(nowProvider).toUtc();
     final snaps = ref.watch(snapshotsProvider).value ?? const {};
     final visible = [
       for (final id in widget.providers)

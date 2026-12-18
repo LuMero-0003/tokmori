@@ -64,10 +64,45 @@ void main() {
     await t.pumpWidget(host(ProviderCard(snapshot: snap, now: fixedNow)));
     final ring = t.widget<UsageRing>(find.byType(UsageRing));
     expect(ring.stale, isTrue);
-    expect(ringColorFor(42, stale: ring.stale), TokColors.stale);
+    // What the painter actually draws: both arcs grey.
+    final painted = t.renderObject(
+      find.descendant(
+        of: find.byType(UsageRing),
+        matching: find.byType(CustomPaint),
+      ),
+    );
+    expect(
+      painted,
+      paints
+        ..circle()
+        ..arc(color: TokColors.stale)
+        ..circle()
+        ..arc(color: TokColors.stale),
+    );
     expect(find.text('Claude 사용량을 가져오지 못했어요'), findsOneWidget);
     // Last good value is still shown, never 0%.
     expect(find.text('42%'), findsOneWidget);
+  });
+
+  testWidgets('a fresh snapshot paints by usage, not grey', (t) async {
+    await t.pumpWidget(
+      host(ProviderCard(snapshot: claudeSnap(), now: fixedNow)),
+    );
+    final painted = t.renderObject(
+      find.descendant(
+        of: find.byType(UsageRing),
+        matching: find.byType(CustomPaint),
+      ),
+    );
+    expect(
+      painted,
+      paints
+        ..circle()
+        ..arc(color: ringColorFor(42, stale: false))
+        ..circle()
+        ..arc(color: ringColorFor(55, stale: false)),
+    );
+    expect(ringColorFor(42, stale: false), isNot(TokColors.stale));
   });
 
   testWidgets('antigravity with one window has one ring and no inner legend', (

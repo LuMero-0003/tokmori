@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -57,23 +56,7 @@ class DashboardPage extends ConsumerStatefulWidget {
 }
 
 class _DashboardPageState extends ConsumerState<DashboardPage> {
-  Timer? _tick;
   bool _refreshing = false;
-
-  @override
-  void initState() {
-    super.initState();
-    // Keeps "N분 전 갱신" and the countdowns current.
-    _tick = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _tick?.cancel();
-    super.dispose();
-  }
 
   Future<void> _refresh() async {
     if (_refreshing) return;
@@ -88,7 +71,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
   @override
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
-    final now = ref.watch(clockProvider)().toUtc();
+    final now = ref.watch(nowProvider).toUtc();
     final snaps = ref.watch(snapshotsProvider).value ?? const {};
     final updated = lastUpdated(snaps.values);
 

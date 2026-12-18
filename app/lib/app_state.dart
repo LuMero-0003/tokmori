@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -74,11 +75,39 @@ class AppVisible extends Notifier<bool> {
 
 final appVisibleProvider = NotifierProvider<AppVisible, bool>(AppVisible.new);
 
-/// Latest snapshot per enabled provider.
+/// "Now" for countdowns, "N분 전 갱신" and Mori's summary, shared by every
+/// page. Ticks every 30 s while the window is visible, stops while hidden
+/// and jumps to the current time as soon as the window is shown again.
+final nowProvider = NotifierProvider<NowTicker, DateTime>(NowTicker.new);
+
+class NowTicker extends Notifier<DateTime> {
+  static const period = Duration(seconds: 30);
+
+  @override
+  DateTime build() {
+    final clock = ref.watch(clockProvider);
+    if (ref.watch(appVisibleProvider)) {
+      final t = Timer.periodic(period, (_) => state = clock());
+      ref.onDispose(t.cancel);
+    }
+    return clock();
+  }
+}
+
+/// Latest snapshot per enabled provider. Subscribes before anything can
+/// be emitted: a collector that answers at once (not installed, a fake)
+/// would otherwise finish before the subscription and its result be lost
+/// until the next poll.
 final snapshotsProvider = StreamProvider<Map<ProviderId, ProviderSnapshot>>((
   ref,
-) async* {
+) {
   final poller = ref.watch(pollerProvider);
-  yield poller.current;
-  yield* poller.stream;
+  final out = StreamController<Map<ProviderId, ProviderSnapshot>>();
+  final sub = poller.stream.listen(out.add);
+  out.add(poller.current);
+  ref.onDispose(() async {
+    await sub.cancel();
+    await out.close();
+  });
+  return out.stream;
 });

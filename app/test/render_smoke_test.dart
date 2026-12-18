@@ -143,26 +143,97 @@ void main() {
     });
   }
 
-  testWidgets('settings page changes persist', (t) async {
-    await pumpApp(t, const Size(900, 560), const Settings());
+  testWidgets('settings page changes reach the real poller', (t) async {
+    // The real pollerProvider, only the collectors are fakes.
+    final collectors = [for (final s in allSnaps().values) FakeCollector(s)];
+    t.view.physicalSize = const Size(900, 560);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    await t.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
+          collectorsProvider.overrideWithValue(collectors),
+          clockProvider.overrideWithValue(() => fixedNow),
+        ],
+        child: const TokmoriApp(),
+      ),
+    );
+    // Mori keeps animating, so no pumpAndSettle here.
+    for (var i = 0; i < 5; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    final container = ProviderScope.containerOf(
+      t.element(find.byType(TokmoriApp)),
+    );
+    final poller = container.read(pollerProvider);
+    expect(poller.interval, const Duration(minutes: 5));
+    expect([for (final c in collectors) c.calls], [1, 1, 1]);
+    expect(find.text('42%'), findsOneWidget);
+
     await t.tap(find.byTooltip('설정'));
     await t.pumpAndSettle();
     await t.tap(find.text('15분'));
     await t.pumpAndSettle();
-    final prefs = await SharedPreferences.getInstance();
     expect(readSettings(prefs).pollMinutes, 15);
+    expect(identical(container.read(pollerProvider), poller), isTrue);
+    expect(poller.interval, const Duration(minutes: 15));
+    // Changing the interval does not collect again.
+    expect([for (final c in collectors) c.calls], [1, 1, 1]);
   });
 
-  testWidgets('dashboard shows minutes since last update', (t) async {
-    await pumpAt(
-      t,
-      const Size(900, 560),
-      Brightness.light,
-      const DashboardPage(),
-      allSnaps(),
-    );
-    expect(find.text('3분 전 갱신'), findsOneWidget);
-  });
+  testWidgets(
+    'time moves countdowns without a new fetch; paused while hidden',
+    (t) async {
+      var now = fixedNow;
+      t.view.physicalSize = const Size(900, 560);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final snaps = allSnaps();
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            snapshotsProvider.overrideWith((ref) => Stream.value(snaps)),
+            clockProvider.overrideWithValue(() => now),
+          ],
+          child: MaterialApp(
+            theme: tokTheme(Brightness.light),
+            home: const Column(
+              children: [
+                Expanded(child: DashboardPage()),
+                SizedBox(height: 120, width: 320, child: WidgetPage()),
+              ],
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      expect(find.text('3분 전 갱신'), findsOneWidget);
+      expect(find.text('리셋 35분'), findsOneWidget);
+
+      now = now.add(const Duration(minutes: 10));
+      await t.pump(NowTicker.period);
+      expect(find.text('13분 전 갱신'), findsOneWidget);
+      expect(find.text('리셋 25분'), findsOneWidget);
+
+      final container = ProviderScope.containerOf(
+        t.element(find.byType(DashboardPage)),
+      );
+      container.read(appVisibleProvider.notifier).set(false);
+      await t.pump();
+      now = now.add(const Duration(minutes: 10));
+      await t.pump(NowTicker.period * 3);
+      expect(find.text('13분 전 갱신'), findsOneWidget);
+
+      // Shown again: the current time at once, no wait for the next tick.
+      container.read(appVisibleProvider.notifier).set(true);
+      await t.pump();
+      expect(find.text('23분 전 갱신'), findsOneWidget);
+      expect(find.text('리셋 15분'), findsOneWidget);
+    },
+  );
 }
 
 class _AvailableUpdate extends UpdateNotifier {
