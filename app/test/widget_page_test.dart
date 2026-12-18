@@ -19,6 +19,7 @@ Future<void> pumpWidgetPage(
   VoidCallback? onResetTap,
   VoidCallback? onDoubleTap,
   Widget? mori,
+  VoidCallback? onDragStart,
 }) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
@@ -36,7 +37,7 @@ Future<void> pumpWidgetPage(
           onRingTap: onRingTap,
           onResetTap: onResetTap,
           onDoubleTap: onDoubleTap,
-          onDragStart: () {},
+          onDragStart: onDragStart ?? () {},
           mori: mori,
         ),
       ),
@@ -74,6 +75,81 @@ void main() {
     expect(find.text('87%'), findsNothing);
     // Without Codex the soonest window at 50 %+ is Claude's weekly.
     expect(find.text('3일 8시간'), findsOneWidget);
+  });
+
+  group('clicks', () {
+    late List<ProviderId> rings;
+    late int resets, doubles, drags;
+    Future<void> pump(WidgetTester t) async {
+      rings = [];
+      resets = doubles = drags = 0;
+      await pumpWidgetPage(
+        t,
+        allSnaps(),
+        onRingTap: rings.add,
+        onResetTap: () => resets++,
+        onDoubleTap: () => doubles++,
+        onDragStart: () => drags++,
+      );
+    }
+
+    Future<void> quick(WidgetTester t, Finder a, Finder b) async {
+      await t.tap(a);
+      await t.pump(const Duration(milliseconds: 150));
+      await t.tap(b);
+      await t.pump(const Duration(milliseconds: 500));
+    }
+
+    testWidgets('two different rings quickly: two clicks', (t) async {
+      await pump(t);
+      await quick(t, find.text('C'), find.text('X'));
+      expect(rings, [ProviderId.claude, ProviderId.codex]);
+      expect(doubles, 0);
+    });
+
+    testWidgets('a ring then the clock quickly: two clicks', (t) async {
+      await pump(t);
+      await quick(t, find.text('A'), find.text('35분'));
+      expect(rings, [ProviderId.antigravity]);
+      expect(resets, 1);
+      expect(doubles, 0);
+    });
+
+    testWidgets('the same ring twice: the dashboard, no ring click', (t) async {
+      await pump(t);
+      await quick(t, find.text('C'), find.text('C'));
+      expect(doubles, 1);
+      expect(rings, isEmpty);
+    });
+
+    testWidgets('a double click on the background opens the dashboard', (
+      t,
+    ) async {
+      await pump(t);
+      final card = t.getRect(find.byType(WidgetPage));
+      final empty = Offset(card.center.dx, card.top + 10);
+      await t.tapAt(empty);
+      await t.pump(const Duration(milliseconds: 50));
+      await t.tapAt(empty);
+      await t.pump(const Duration(milliseconds: 500));
+      expect(doubles, 1);
+    });
+
+    testWidgets('dragging from a ring or the background moves the widget', (
+      t,
+    ) async {
+      await pump(t);
+      await t.drag(find.text('X'), const Offset(40, 0));
+      await t.pump(const Duration(milliseconds: 400));
+      final card = t.getRect(find.byType(WidgetPage));
+      await t.dragFrom(
+        Offset(card.center.dx, card.top + 10),
+        const Offset(30, 5),
+      );
+      await t.pump(const Duration(milliseconds: 400));
+      expect(drags, 2);
+      expect(rings, isEmpty);
+    });
   });
 
   testWidgets('rings and the clock are clickable; circles on the centre '

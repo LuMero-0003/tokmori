@@ -50,7 +50,57 @@ void main() {
     });
   });
 
+  group('ringSummary (widget ring click)', () {
+    test('the window the ring shows, not the most used one', () {
+      // Claude's ring is the 5-hour window (42 %); the week is at 55 %.
+      expect(
+        ringSummary(ProviderId.claude, claudeSnap(), fixedNow),
+        'Claude 5시간 42% 사용 · 2시간 10분 뒤 리셋',
+      );
+      expect(
+        ringSummary(ProviderId.codex, codexSnap(), fixedNow),
+        'Codex 5시간 87% 사용 · 35분 뒤 리셋',
+      );
+    });
+
+    test('no window or a failure: as on the dashboard', () {
+      expect(
+        ringSummary(ProviderId.antigravity, null, fixedNow),
+        'Antigravity 사용량을 읽는 중이에요',
+      );
+      final login = claudeSnap(status: SnapshotStatus.needsLogin);
+      expect(
+        ringSummary(ProviderId.claude, login, fixedNow),
+        providerSummary(ProviderId.claude, login, fixedNow),
+      );
+    });
+  });
+
   group('resetSummary (widget clock click)', () {
+    test('old windows of a failed provider are not shown as current', () {
+      for (final status in [
+        SnapshotStatus.needsLogin,
+        SnapshotStatus.notInstalled,
+        SnapshotStatus.error,
+      ]) {
+        final text = resetSummary(
+          [ProviderId.claude],
+          {ProviderId.claude: claudeSnap(status: status)},
+          fixedNow,
+        );
+        expect(text, isNot(contains('뒤')), reason: '$status');
+        expect(text, startsWith('Claude '), reason: '$status');
+      }
+      // Stale data still shows, marked as an earlier value.
+      final stale = resetSummary(
+        [ProviderId.claude],
+        {ProviderId.claude: claudeSnap(status: SnapshotStatus.stale)},
+        fixedNow,
+      );
+      expect(stale, contains('뒤'));
+      expect(stale, endsWith('(이전 값)'));
+    });
+
     test('one line per shown provider, soonest reset', () {
       final text = resetSummary(
         [ProviderId.claude, ProviderId.codex],

@@ -25,6 +25,25 @@ String providerSummary(
   return copy == null ? '$name 사용량을 못 읽었어요' : '$name · ${copy.title}';
 }
 
+/// What Mori says when a widget ring is clicked: the window that ring
+/// shows (its outer window, see `selectRings`), e.g. "Claude 5시간 42% 사용
+/// · 2시간 10분 뒤 리셋"; like [providerSummary] when there is none.
+String ringSummary(
+  ProviderId provider,
+  ProviderSnapshot? snap,
+  DateTime now, {
+  bool showRemaining = false,
+}) {
+  final shown = snap != null && _readable(snap)
+      ? selectRings(snap.windows).outer
+      : null;
+  if (shown == null) {
+    return providerSummary(provider, snap, now, showRemaining: showRemaining);
+  }
+  final line = windowLine(shown, now, showRemaining: showRemaining);
+  return '${providerName(provider)} $line';
+}
+
 /// "87% 사용 · 35분 뒤 리셋" for one window.
 String windowLine(UsageWindow w, DateTime now, {bool showRemaining = false}) {
   final pct = percentText(w.usedPercent, showRemaining: showRemaining);
@@ -61,10 +80,14 @@ String resetSummary(
       out.add('$name 불러오는 중');
       continue;
     }
+    // Windows kept from before a failure (signed out, not installed, an
+    // error) belong to a state that no longer holds: say why instead.
     DateTime? soonest;
-    for (final w in s.windows) {
-      final r = w.resetAt;
-      if (r != null && (soonest == null || r.isBefore(soonest))) soonest = r;
+    if (_readable(s)) {
+      for (final w in s.windows) {
+        final r = w.resetAt;
+        if (r != null && (soonest == null || r.isBefore(soonest))) soonest = r;
+      }
     }
     if (soonest == null) {
       out.add('$name ${statusCopy(s, now)?.title ?? '리셋 시각 없음'}');
@@ -77,9 +100,7 @@ String resetSummary(
         : clock.contains('/')
         ? '$name $left 뒤'
         : '$name $left 뒤 · $clock';
-    out.add(
-      _readable(s) && s.status != SnapshotStatus.ok ? '$line (이전 값)' : line,
-    );
+    out.add(s.status == SnapshotStatus.stale ? '$line (이전 값)' : line);
   }
   return out.isEmpty ? '켜진 서비스가 없어요' : out.join('\n');
 }

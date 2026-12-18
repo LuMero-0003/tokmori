@@ -158,6 +158,9 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
   /// wait a while after it.
   DateTime? _userAt;
   static const _idleAfterUser = Duration(seconds: 12);
+
+  /// How long a bubble stays once the pointer left it.
+  static const _afterHover = Duration(seconds: 2);
   final _taps = <DateTime>[];
   final _focus = FocusNode(debugLabel: 'Mori');
 
@@ -385,7 +388,11 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     sprite = OverlayPortal.overlayChildLayoutBuilder(
       controller: _bubble,
       overlayChildBuilder: (context, info) => Positioned.fill(
+        // What the user asked for takes the mouse: the wheel scrolls a
+        // long answer in the small widget, and it stays open while
+        // hovered. Other bubbles let every click through.
         child: IgnorePointer(
+          ignoring: !_userOpened,
           child: CustomSingleChildLayout(
             delegate: _BubbleLayout(
               MatrixUtils.transformRect(
@@ -411,12 +418,20 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
                   ),
                 );
               },
-              child: RepaintBoundary(
-                child: _Bubble(
-                  text: text,
-                  extra: _extra,
-                  icon: _shownIcon,
-                  compact: !widget.roam,
+              child: MouseRegion(
+                onEnter: (_) => _bubbleTimer?.cancel(),
+                onExit: (_) {
+                  if (!_bubble.isShowing) return;
+                  _bubbleTimer?.cancel();
+                  _bubbleTimer = Timer(_afterHover, () => _closeBubble());
+                },
+                child: RepaintBoundary(
+                  child: _Bubble(
+                    text: text,
+                    extra: _extra,
+                    icon: _shownIcon,
+                    compact: !widget.roam,
+                  ),
                 ),
               ),
             ),

@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/gestures.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -341,6 +343,72 @@ void main() {
       await t.pump(const Duration(milliseconds: 300));
       await t.pump();
       expect(find.text('Claude 5시간 42% 사용'), findsNothing);
+    });
+
+    testWidgets('a long answer in the small widget can be scrolled and stays '
+        'while hovered', (t) async {
+      t.view.physicalSize = const Size(240, 90);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      Widget small(MoriSay? say) => MaterialApp(
+        theme: tokTheme(Brightness.light),
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(240, 90),
+            textScaler: TextScaler.linear(1.6),
+          ),
+          child: Scaffold(
+            body: Align(
+              alignment: Alignment.centerLeft,
+              child: SizedBox.square(
+                dimension: 40,
+                child: Mori(
+                  stage: MoriStage.calm,
+                  summary: 's',
+                  say: say,
+                  roam: false,
+                  height: 40,
+                  manifest: manifest,
+                  random: Random(1),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      const long =
+          'Claude 4시간 57분 뒤 · 08:20\nCodex 2시간 9분 뒤 · 05:32\n'
+          'Antigravity 6일 23시간 뒤';
+      await t.pumpWidget(small(null));
+      await t.pumpWidget(small(const MoriSay(1, long, userAsked: true)));
+      await t.pump(const Duration(milliseconds: 300));
+      final scroll = find.descendant(
+        of: find.byType(SingleChildScrollView),
+        matching: find.byType(Scrollable),
+      );
+      final pos = t.state<ScrollableState>(scroll).position;
+      expect(pos.maxScrollExtent, greaterThan(0), reason: 'it overflows');
+      final gesture = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: t.getCenter(scroll));
+      await t.pump();
+      await gesture.moveTo(t.getCenter(scroll));
+      t.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: t.getCenter(scroll),
+          scrollDelta: const Offset(0, 40),
+        ),
+      );
+      await t.pump(const Duration(milliseconds: 100));
+      expect(pos.pixels, greaterThan(0), reason: 'the wheel scrolls it');
+      // Hovered: it does not close under the pointer.
+      await t.pump(const Duration(seconds: 6));
+      expect(find.textContaining('Antigravity'), findsOneWidget);
+      await gesture.moveTo(Offset.zero);
+      await t.pump(const Duration(seconds: 3));
+      await t.pump(const Duration(milliseconds: 300));
+      await t.pump();
+      expect(find.textContaining('Antigravity'), findsNothing);
+      await gesture.removePointer();
     });
 
     testWidgets('an idle line never covers what the user asked for', (t) async {

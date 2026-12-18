@@ -138,9 +138,18 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
       ),
     );
 
+    // A double click counts only on one target: each ring, the clock, Mori
+    // and the card's background have their own detector, so two quick
+    // clicks on different rings are two clicks, not a double click.
+    // Dragging and right-clicking are handled once for the whole widget
+    // (the outer detector below), wherever they start.
     Widget tappable(Widget child, VoidCallback? onTap, String label) =>
         onTap == null
-        ? child
+        ? GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onDoubleTap: widget.onDoubleTap,
+            child: child,
+          )
         : Semantics(
             button: true,
             label: label,
@@ -149,6 +158,7 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: onTap,
+                onDoubleTap: widget.onDoubleTap,
                 child: child,
               ),
             ),
@@ -260,13 +270,24 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
         child: Stack(
           alignment: Alignment.center,
           children: [
+            // The card's background (anything not a ring, the clock or
+            // Mori): its own double click.
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onDoubleTap: widget.onDoubleTap,
+              ),
+            ),
             Row(
               children: [
                 if (widget.mori != null)
-                  RepaintBoundary(
-                    child: SizedBox.square(
-                      dimension: WidgetLayout.mori,
-                      child: widget.mori,
+                  GestureDetector(
+                    onDoubleTap: widget.onDoubleTap,
+                    child: RepaintBoundary(
+                      child: SizedBox.square(
+                        dimension: WidgetLayout.mori,
+                        child: widget.mori,
+                      ),
                     ),
                   ),
                 const Spacer(),
@@ -283,7 +304,6 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
       type: MaterialType.transparency,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onDoubleTap: widget.onDoubleTap,
         onSecondaryTapUp: widget.onSecondaryTap == null
             ? null
             : (d) => widget.onSecondaryTap!(d.globalPosition),

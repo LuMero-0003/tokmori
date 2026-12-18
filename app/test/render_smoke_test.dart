@@ -162,6 +162,52 @@ void main() {
     expect(container.read(settingsProvider).launchWidgetAtStartup, isTrue);
   });
 
+  testWidgets('widget: a ring click tells the window the ring shows', (
+    t,
+  ) async {
+    await pumpApp(
+      t,
+      const Size(320, 120),
+      const Settings(lastMode: WindowMode.widget),
+    );
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('C'));
+    await t.pump(const Duration(milliseconds: 400));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('Claude 5시간 42% 사용'), findsOneWidget);
+    await t.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('without Mori, cards and rings are not buttons', (t) async {
+    await pumpApp(t, const Size(900, 560), const Settings(showMori: false));
+    await t.pump(const Duration(seconds: 1));
+    final handle = t.ensureSemantics();
+    expect(
+      find.bySemanticsLabel(RegExp('Codex')).evaluate().where((e) {
+        final node = t.getSemantics(find.byWidget(e.widget));
+        return node.flagsCollection.isButton;
+      }),
+      isEmpty,
+    );
+    handle.dispose();
+    await pumpApp(
+      t,
+      const Size(320, 120),
+      const Settings(lastMode: WindowMode.widget, showMori: false),
+    );
+    await t.pump(const Duration(seconds: 1));
+    expect(find.bySemanticsLabel('리셋 시각'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(WidgetPage),
+        matching: find.byWidgetPredicate(
+          (w) => w is MouseRegion && w.cursor == SystemMouseCursors.click,
+        ),
+      ),
+      findsNothing,
+    );
+  });
+
   testWidgets('clicking a card makes Mori tell its usage', (t) async {
     await pumpApp(t, const Size(900, 560), const Settings());
     await t.pump(const Duration(seconds: 1));

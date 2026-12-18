@@ -271,9 +271,7 @@ class _ProviderCardState extends State<ProviderCard> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Expanded(
-                  child: title,
-                ),
+                Expanded(child: title),
               ],
             ),
           ),
