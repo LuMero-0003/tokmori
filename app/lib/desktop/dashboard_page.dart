@@ -11,6 +11,7 @@ import '../shared/provider_card.dart';
 import '../shared/provider_meta.dart';
 import '../shared/refresh_glyph.dart';
 import '../shared/theme.dart';
+import '../shared/tok_menu.dart';
 
 export '../shared/provider_meta.dart' show updatedAgoText;
 
@@ -295,20 +296,14 @@ class _CardsState extends ConsumerState<_Cards> {
 
   /// Right-click on a card: refresh only that provider.
   Future<void> _cardMenu(ProviderId id, Offset at) async {
-    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
-    final local = overlay.globalToLocal(at);
-    final choice = await showMenu<String>(
+    final choice = await showTokMenu<String>(
       context: context,
-      position: RelativeRect.fromLTRB(
-        local.dx,
-        local.dy,
-        overlay.size.width - local.dx,
-        overlay.size.height - local.dy,
-      ),
+      position: at,
       items: [
-        PopupMenuItem(
+        TokMenuItem(
           value: 'refresh',
-          child: Text('${providerName(id)} 새로고침'),
+          label: '${providerName(id)} 새로고침',
+          icon: const Icon(Icons.refresh_rounded),
         ),
       ],
     );

@@ -297,12 +297,15 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       await _saveMode(m);
       return;
     }
-    // Leave the settings page without its pop animation (hidden anyway).
+    // Leave the settings page without its pop animation (hidden anyway),
+    // and close a menu or other popup the old mode left open (a
+    // card's menu), so it never sits over the other mode.
     final route = _settingsRoute;
     if (route != null && route.isActive) {
       _navigatorKey.currentState?.removeRoute(route);
     }
     _settingsRoute = null;
+    _navigatorKey.currentState?.popUntil((r) => r.isFirst);
     _settingsOpen = false;
     await w.place(m);
     if (!mounted) return;

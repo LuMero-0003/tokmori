@@ -28,6 +28,26 @@ Color colorForLevel(UsageLevel level) => switch (level) {
   UsageLevel.stale => TokColors.stale,
 };
 
+/// The surface of the app's menus and tooltips, the same as the native
+/// widget menu (`windows/runner/popup_menu.cpp`): the card colour, a thin
+/// edge, a soft shadow.
+BoxDecoration menuDecoration(
+  TokPalette palette, {
+  required bool dark,
+  double radius = 12,
+}) => BoxDecoration(
+  color: palette.card,
+  borderRadius: BorderRadius.circular(radius),
+  border: Border.all(color: dark ? palette.cardOutline : palette.divider),
+  boxShadow: [
+    BoxShadow(
+      color: Colors.black.withValues(alpha: dark ? 0.45 : 0.18),
+      blurRadius: 12,
+      offset: const Offset(0, 3),
+    ),
+  ],
+);
+
 /// Theme-dependent colours that Material's scheme does not name.
 @immutable
 class TokPalette extends ThemeExtension<TokPalette> {
@@ -244,20 +264,20 @@ ThemeData tokTheme(Brightness brightness) {
             s.contains(WidgetState.selected) ? TokColors.accent : palette.track,
       ),
     ),
+    // Drawn like the app's menus (the widget menu, a card's menu): the
+    // card colour, a thin edge and a soft shadow, rounded.
     tooltipTheme: TooltipThemeData(
       waitDuration: const Duration(milliseconds: 500),
       constraints: const BoxConstraints(maxWidth: 240),
-      padding: const EdgeInsets.all(8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       margin: const EdgeInsets.all(8),
       textStyle: TextStyle(
-        fontSize: 12,
-        height: 18 / 12,
-        color: dark ? TokColors.lightText : TokColors.darkText,
+        fontSize: 12.5,
+        height: 18 / 12.5,
+        fontWeight: FontWeight.w600,
+        color: palette.text,
       ),
-      decoration: BoxDecoration(
-        color: dark ? TokColors.darkText : TokColors.lightText,
-        borderRadius: BorderRadius.circular(8),
-      ),
+      decoration: menuDecoration(palette, dark: dark, radius: 10),
     ),
   );
 }

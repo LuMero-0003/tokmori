@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori/shared/provider_card.dart';
@@ -45,31 +46,46 @@ void main() {
     expect(find.text('5%'), findsOneWidget);
   });
 
-  testWidgets('hovering a reset time shows when it is (local time)', (
-    t,
-  ) async {
+  testWidgets('hovering a reset time shows when it is (local time)', (t) async {
     await t.pumpWidget(
       host(ProviderCard(snapshot: claudeSnap(), now: fixedNow)),
     );
     await settle(t);
     final at = fixedNow.add(const Duration(hours: 2, minutes: 10));
-    final tip = t.widget<Tooltip>(
-      find.ancestor(
-        of: find.text('리셋 2시간 10분'),
-        matching: find.byType(Tooltip),
-      ),
+    final label = resetClockLabel(at, fixedNow);
+    expect(find.text(label), findsNothing);
+
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(t.getCenter(find.text('리셋 2시간 10분')));
+    await t.pump(const Duration(milliseconds: 600));
+    await t.pump(const Duration(milliseconds: 200));
+    expect(find.text(label), findsOneWidget);
+    // Drawn like the app's menus: the card colour, not an inverted box.
+    final box = t.widget<Container>(
+      find
+          .ancestor(of: find.text(label), matching: find.byType(Container))
+          .first,
     );
-    expect(tip.message, resetClockLabel(at, fixedNow));
-    // A passed reset has no time to show.
+    final deco = box.decoration! as BoxDecoration;
+    expect(deco.color, TokPalette.light.card);
+    expect(deco.boxShadow, isNotEmpty);
+
+    // A passed reset says so and has no time to show.
+    await mouse.moveTo(Offset.zero);
+    await t.pump(const Duration(seconds: 1));
     final passed = claudeSnap().copyWith(
       windows: [win('5h', '5시간', 42, resetIn: const Duration(minutes: -1))],
     );
     await t.pumpWidget(host(ProviderCard(snapshot: passed, now: fixedNow)));
     await settle(t);
-    expect(
-      find.ancestor(of: find.text('갱신 대기'), matching: find.byType(Tooltip)),
-      findsNothing,
-    );
+    expect(find.text('갱신 대기'), findsOneWidget);
+    await mouse.moveTo(t.getCenter(find.text('갱신 대기')));
+    await t.pump(const Duration(milliseconds: 600));
+    await t.pump(const Duration(milliseconds: 200));
+    expect(find.byType(Tooltip), findsNothing);
+    expect(find.textContaining('오늘'), findsNothing);
   });
 
   testWidgets('showRemaining shows 58% in the centre and legend', (t) async {

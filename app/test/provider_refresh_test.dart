@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart' show kSecondaryButton;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +10,7 @@ import 'package:tokmori/desktop/dashboard_page.dart';
 import 'package:tokmori/settings.dart';
 import 'package:tokmori/shared/provider_card.dart';
 import 'package:tokmori/shared/theme.dart';
+import 'package:tokmori/shared/tok_menu.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'support/fixtures.dart';
@@ -40,12 +42,14 @@ void main() {
     );
     addTearDown(c.dispose);
 
-    final one = c.read(providerRefreshingProvider.notifier).run(
-      ProviderId.claude,
-    );
+    final one = c
+        .read(providerRefreshingProvider.notifier)
+        .run(ProviderId.claude);
     expect(c.read(providerRefreshingProvider), {ProviderId.claude});
     // A second click while it runs is ignored.
-    unawaited(c.read(providerRefreshingProvider.notifier).run(ProviderId.claude));
+    unawaited(
+      c.read(providerRefreshingProvider.notifier).run(ProviderId.claude),
+    );
     await one;
     expect(c.read(providerRefreshingProvider), isEmpty);
     expect(claude.calls, 1);
@@ -54,9 +58,9 @@ void main() {
     // During a global refresh a retry shares its collection.
     claude.gate = Completer<void>();
     final all = c.read(refreshingProvider.notifier).run();
-    final retry = c.read(providerRefreshingProvider.notifier).run(
-      ProviderId.claude,
-    );
+    final retry = c
+        .read(providerRefreshingProvider.notifier)
+        .run(ProviderId.claude);
     claude.gate.complete();
     await Future.wait([all, retry]);
     expect(claude.calls, 2);
@@ -158,9 +162,7 @@ void main() {
     expect(at, centre);
   });
 
-  testWidgets('dashboard: a card menu refreshes only that provider', (
-    t,
-  ) async {
+  testWidgets('dashboard: a card menu refreshes only that provider', (t) async {
     t.view.physicalSize = const Size(900, 560);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -168,10 +170,7 @@ void main() {
     final codex = GatedCollector(ProviderId.codex, codexSnap());
     final poller = UsagePoller(
       collectors: [claude, codex],
-      initial: {
-        ProviderId.claude: claudeSnap(),
-        ProviderId.codex: codexSnap(),
-      },
+      initial: {ProviderId.claude: claudeSnap(), ProviderId.codex: codexSnap()},
     );
     addTearDown(poller.dispose);
     await t.pumpWidget(
@@ -190,7 +189,31 @@ void main() {
     );
     await t.pump(const Duration(seconds: 2));
     final card = find.byType(ProviderCard).at(1);
-    await t.tapAt(t.getCenter(card), buttons: kSecondaryButton);
+    final at = t.getCenter(card);
+    await t.tapAt(at, buttons: kSecondaryButton);
+    await t.pumpAndSettle();
+    // The app's menu style (like the widget menu), opened at the click.
+    final menu = find.byType(TokMenu<String>);
+    expect(menu, findsOneWidget);
+    expect(t.getTopLeft(menu), at);
+    final deco =
+        t
+                .widget<DecoratedBox>(
+                  find
+                      .descendant(of: menu, matching: find.byType(DecoratedBox))
+                      .first,
+                )
+                .decoration
+            as BoxDecoration;
+    expect(deco.color, TokPalette.light.card);
+    expect(deco.borderRadius, BorderRadius.circular(12));
+    // Escape closes it without a refresh.
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(menu, findsNothing);
+    expect(codex.calls, 0);
+
+    await t.tapAt(at, buttons: kSecondaryButton);
     await t.pumpAndSettle();
     await t.tap(find.text('Codex 새로고침'));
     await t.pump(const Duration(seconds: 1));
