@@ -359,6 +359,15 @@ void main() {
     expect(sha256For(text, 'missing.zip'), isNull);
   });
 
+  test('sha256OfStream', () async {
+    expect(
+      await sha256OfStream(
+        Stream.fromIterable([utf8.encode('a'), utf8.encode('bc')]),
+      ),
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    );
+  });
+
   test('verifySha256', () {
     const abc =
         'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';

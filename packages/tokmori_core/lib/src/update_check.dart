@@ -211,6 +211,17 @@ class _DigestSink implements Sink<Digest> {
   void close() {}
 }
 
+/// SHA-256 (lower-case hex) of everything [data] emits.
+Future<String> sha256OfStream(Stream<List<int>> data) async {
+  final digest = _DigestSink();
+  final hasher = sha256.startChunkedConversion(digest);
+  await for (final chunk in data) {
+    hasher.add(chunk);
+  }
+  hasher.close();
+  return digest.value.toString();
+}
+
 /// Downloads [url] and hands every chunk to [onChunk] while hashing it.
 /// Returns the SHA-256 (lower-case hex) of what was received.
 ///
