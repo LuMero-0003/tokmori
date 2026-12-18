@@ -21,6 +21,14 @@ Claude, Codex, Antigravity의 사용량 한도를 한 화면에서 보는 Window
 - 2단계 (Gist 동기화, Android 앱과 홈·잠금화면 위젯): 예정
 - 3단계 (토큰·비용 통계): 예정
 
+## 설치
+
+[Releases](https://github.com/LuMero-0003/tokmori/releases)에서 `tokenmori-<버전>-setup.exe`를 받아 실행합니다. 관리자 권한 없이 `%LOCALAPPDATA%\Programs\Tokenmori`에 설치되고, 제거는 Windows 설정의 "설치된 앱"에서 합니다.
+
+- 설치 파일은 코드 서명이 되어 있지 않아 Windows SmartScreen이 "Windows의 PC 보호" 창을 띄울 수 있습니다. **추가 정보 → 실행**을 누르면 설치됩니다. 파일 해시는 같은 릴리스의 `SHA256SUMS.txt`로 확인할 수 있습니다.
+- 설치 없이 쓰려면 `tokenmori-<버전>-windows-x64.zip`을 원하는 폴더에 풀고 `tokmori.exe`를 실행합니다.
+- 설치 후에는 앱이 새 버전을 스스로 받아 업데이트합니다.
+
 ## 빌드
 
 Flutter(stable)와 Visual Studio "C++를 사용한 데스크톱 개발"이 필요합니다.

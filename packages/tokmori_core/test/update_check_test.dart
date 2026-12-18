@@ -359,6 +359,20 @@ void main() {
     expect(sha256For(text, 'missing.zip'), isNull);
   });
 
+  test('sha256For picks the zip line of a release with an installer', () {
+    // dist\\SHA256SUMS.txt as tool/release_windows.ps1 writes it.
+    final zip = '0a' * 32;
+    final setup = '1b' * 32;
+    final text =
+        '$zip  tokenmori-0.1.4-windows-x64.zip\n'
+        '$setup  tokenmori-0.1.4-setup.exe\n';
+    expect(sha256For(text, 'tokenmori-0.1.4-windows-x64.zip'), zip);
+    expect(sha256For(text, 'tokenmori-0.1.4-setup.exe'), setup);
+    // In either order.
+    final swapped = const LineSplitter().convert(text).reversed.join('\n');
+    expect(sha256For(swapped, 'tokenmori-0.1.4-windows-x64.zip'), zip);
+  });
+
   test('sha256OfStream', () async {
     expect(
       await sha256OfStream(
