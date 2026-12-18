@@ -25,13 +25,28 @@ void ActivateRunningInstance() {
   }
 }
 
-// Whether this launch came from the Windows startup entry.
-bool IsAutostartLaunch(const std::vector<std::string>& args) {
+bool HasArgument(const std::vector<std::string>& args, const char* name) {
   for (const auto& a : args) {
-    if (a == "--autostart") return true;
+    if (a == name) return true;
   }
   return false;
 }
+
+// Whether this launch came from the Windows startup entry.
+bool IsAutostartLaunch(const std::vector<std::string>& args) {
+  return HasArgument(args, "--autostart");
+}
+
+// Whether the self-update script started this process (updater.dart,
+// afterUpdateArg). The version it replaces or restarts has exited, but its
+// mutex may be released a moment later than its exe file.
+bool IsAfterUpdateLaunch(const std::vector<std::string>& args) {
+  return HasArgument(args, "--after-update");
+}
+
+// How long a launch by the update script waits for the previous instance
+// to release the single-instance mutex.
+constexpr DWORD kAfterUpdateMutexWaitMs = 30000;
 
 }  // namespace
 
@@ -43,7 +58,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       GetCommandLineArguments();
   HANDLE instance_mutex =
       ::CreateMutexW(nullptr, TRUE, kSingleInstanceMutexName);
-  if (instance_mutex && ::GetLastError() == ERROR_ALREADY_EXISTS) {
+  bool already_running =
+      instance_mutex && ::GetLastError() == ERROR_ALREADY_EXISTS;
+  if (already_running && IsAfterUpdateLaunch(command_line_arguments)) {
+    // Owning the mutex once the previous instance is gone (an abandoned
+    // mutex is owned as well) makes this the instance.
+    DWORD waited =
+        ::WaitForSingleObject(instance_mutex, kAfterUpdateMutexWaitMs);
+    already_running = waited != WAIT_OBJECT_0 && waited != WAIT_ABANDONED;
+  }
+  if (already_running) {
     // A late sign-in launch while the user already runs the app leaves it
     // exactly as it is; only a manual launch brings up the dashboard.
     if (!IsAutostartLaunch(command_line_arguments)) ActivateRunningInstance();

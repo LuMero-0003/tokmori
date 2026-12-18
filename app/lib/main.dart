@@ -165,6 +165,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         unawaited(_notify('토큰모리 업데이트', '새 버전으로 바꾸고 다시 켤게요'));
         unawaited(_quit());
       },
+      afterUpdate: widget.launchArgs.contains(afterUpdateArg),
     );
   }
 
@@ -245,7 +246,9 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     if (_quitting) return;
     _quitting = true;
     _windowRetry?.cancel();
-    ref.read(updateProvider.notifier).stop();
+    // An install that has not started its swap script gives up, so a quit
+    // by the user is not followed by a restart into the new version.
+    await ref.read(updateProvider.notifier).stop();
     // No new collections start; one already running is abandoned (the
     // collectors bound their own child processes with deadlines).
     ref.read(pollerProvider).stop();

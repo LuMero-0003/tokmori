@@ -79,6 +79,11 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
   VoidCallback? _exit;
   PreparedUpdate? _prepared;
 
+  /// Set once the app quits: nothing new starts, and an install that has
+  /// not started the swap script yet gives up (see [stop]).
+  bool _stopped = false;
+  Future<bool>? _applying;
+
   /// Set by the app: true while the window is hidden (tray only).
   bool Function() isHidden = () => false;
 
@@ -95,10 +100,13 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
       ref.read(settingsProvider).updatePolicy == UpdatePolicy.auto;
 
   /// Starts checking. `onReadyToExit` is called after the swap script
-  /// started; the app must then exit.
+  /// started; the app must then exit. [afterUpdate]: this run was started
+  /// by the swap script ([afterUpdateArg]), which waits for its
+  /// confirmation.
   Future<void> start(
     Updater updater, {
     required VoidCallback onReadyToExit,
+    bool afterUpdate = false,
   }) async {
     _updater = updater;
     _exit = onReadyToExit;
@@ -106,32 +114,38 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
       currentVersion: updater.currentVersion,
       blocked: updater.whyCannotInstall(),
     );
-    _finishPreviousSwap(updater);
+    _finishPreviousSwap(updater, afterUpdate: afterUpdate);
     _daily?.cancel();
     _daily = Timer.periodic(const Duration(hours: 24), (_) => checkNow());
     if (await _resumePending(updater)) return;
     unawaited(checkNow());
   }
 
-  void stop() {
+  /// The app is quitting (by the user or for an update). Nothing new
+  /// starts; an install that has not started the swap script yet gives up
+  /// and keeps its download for the next start. Completes once such an
+  /// install has settled, so the app does not exit halfway through it.
+  Future<void> stop() async {
+    _stopped = true;
     _daily?.cancel();
     _daily = null;
+    await _applying;
   }
 
-  /// Reports a swap that failed (the script left a marker) or removes the
-  /// backup of the previous version after a successful one.
-  void _finishPreviousSwap(Updater u) {
+  /// Confirms a start by the swap script, reports a swap that failed (the
+  /// script left a marker) and, unless a swap script still runs, removes
+  /// what the last swap left behind.
+  void _finishPreviousSwap(Updater u, {required bool afterUpdate}) {
     try {
+      if (afterUpdate) u.confirmStarted();
       final failed = u.takeFailedVersion();
       if (failed != null) {
         _recordFailure(failed);
         state = state.copyWith(
           error: '업데이트 실패: $failed 버전으로 바꾸지 못해서 이전 버전으로 다시 켰어요',
         );
-      } else {
-        u.removeBackup();
       }
-      u.removeStaleStaging();
+      if (!u.swapInProgress()) u.cleanUpAfterSwap(keepBackup: failed != null);
     } on FileSystemException catch (e) {
       stderr.writeln(
         'update: cleanup after swap failed (${e.osError?.errorCode})',
@@ -172,7 +186,7 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
 
   Future<void> checkNow() async {
     final u = _updater;
-    if (u == null || state.phase != UpdatePhase.idle) return;
+    if (u == null || _stopped || state.phase != UpdatePhase.idle) return;
     // An error (also "the last swap failed") stays until a new download or
     // install starts, so a background check does not hide it.
     state = state.copyWith(phase: UpdatePhase.checking);
@@ -238,22 +252,36 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
     return true;
   }
 
-  /// Swaps in the prepared update. With [auto] the policy and the hidden
-  /// window are checked again right before the script starts.
-  Future<bool> _apply({required bool auto}) async {
+  /// Swaps in the prepared update. Right before the script starts, a quit
+  /// ([stop]) and, with [auto], the policy and the hidden window are
+  /// checked again.
+  Future<bool> _apply({required bool auto}) {
+    final f = _applyNow(auto: auto);
+    _applying = f;
+    return f;
+  }
+
+  Future<bool> _applyNow({required bool auto}) async {
     final u = _updater;
     final prepared = _prepared;
-    if (u == null || prepared == null || state.phase != UpdatePhase.ready) {
+    if (u == null ||
+        prepared == null ||
+        _stopped ||
+        state.phase != UpdatePhase.ready) {
       return false;
     }
     state = state.copyWith(phase: UpdatePhase.installing, clearError: true);
     try {
       final started = await u.apply(
         prepared,
-        stillWanted: auto ? () => _autoPolicy && isHidden() : null,
+        stillWanted: () => !_stopped && (!auto || _autoPolicy && isHidden()),
       );
       if (!started) {
         state = state.copyWith(phase: UpdatePhase.ready);
+        // Kept for later, or for the next start after a quit.
+        await ref
+            .read(sharedPrefsProvider)
+            .setString(pendingUpdateKey, jsonEncode(prepared.toJson()));
         return false;
       }
       await ref.read(sharedPrefsProvider).remove(pendingUpdateKey);

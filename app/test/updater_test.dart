@@ -14,10 +14,13 @@ import 'package:tokmori_core/tokmori_core.dart';
 const version = '9.9.9';
 const assetBase = 'https://github.com/LuMero-0003/tokmori/releases/download/v';
 
-List<int> zipOf(Map<String, String> files) {
+List<int> zipOf(Map<String, String> files) =>
+    zipBytesOf({for (final e in files.entries) e.key: utf8.encode(e.value)});
+
+List<int> zipBytesOf(Map<String, List<int>> files) {
   final a = Archive();
   for (final e in files.entries) {
-    a.addFile(ArchiveFile.bytes(e.key, utf8.encode(e.value)));
+    a.addFile(ArchiveFile.bytes(e.key, e.value));
   }
   return ZipEncoder().encodeBytes(a);
 }
@@ -66,25 +69,32 @@ MockClient serving(List<int> zip, {String? digest, String v = version}) {
 }
 
 /// A fake install whose path has spaces and Korean characters, like
-/// `C:\Users\...\설치 폴더\토큰모리 앱\tokmori.exe`.
+/// `C:\Users\...\설치 폴더\토큰모리 앱\tokmori.exe`. With [exeBytes] (the
+/// compiled fake app, see `support/fake_app.dart`) the exe really runs.
 class FakeInstall {
-  FakeInstall({String exeName = 'tokmori.exe'}) {
-    root = Directory.systemTemp.createTempSync('tokmori 업데이트 테스트 ');
-    tempDir = Directory(p.join(root.path, '임시 폴더'))..createSync();
+  FakeInstall({
+    List<int>? exeBytes,
+    String rootName = 'tokmori 업데이트 테스트 ',
+    String tempName = '임시 폴더',
+  }) {
+    root = Directory.systemTemp.createTempSync(rootName);
+    tempDir = Directory(p.join(root.path, tempName))..createSync();
     install = Directory(p.join(root.path, '설치 폴더', '토큰모리 앱'))
       ..createSync(recursive: true);
-    exe = p.join(install.path, exeName);
-    File(exe).writeAsStringSync(oldExe);
+    exe = p.join(install.path, 'tokmori.exe');
+    if (exeBytes == null) {
+      File(exe).writeAsStringSync(oldExe);
+    } else {
+      File(exe).writeAsBytesSync(exeBytes);
+    }
+    File(p.join(install.path, 'label.txt')).writeAsStringSync('old');
     File(p.join(install.path, 'data', 'app.so'))
       ..createSync(recursive: true)
       ..writeAsStringSync('old so');
     startLog = p.join(install.parent.path, 'started.txt');
   }
 
-  /// The fake "exe" is a batch file (see the script tests) that records
-  /// which version was started, next to the install folder.
-  static const oldExe = '@echo old>"%~dp0..\\started.txt"\r\n';
-  static const newExe = '@echo new>"%~dp0..\\started.txt"\r\n';
+  static const oldExe = 'old exe';
 
   late final Directory root;
   late final Directory tempDir;
@@ -97,7 +107,8 @@ class FakeInstall {
   List<FileSystemEntity> workDirs() => tempDir.listSync();
 
   void dispose() {
-    for (var i = 0; i < 20; i++) {
+    // A fake app the script started may still run for a few seconds.
+    for (var i = 0; i < 40; i++) {
       try {
         root.deleteSync(recursive: true);
         return;
@@ -105,6 +116,8 @@ class FakeInstall {
         sleep(const Duration(milliseconds: 250));
       }
     }
+    // Still there: fail the test rather than leave it in the temp folder.
+    root.deleteSync(recursive: true);
   }
 }
 
@@ -120,13 +133,16 @@ void main() {
   test('the swap script is plain ASCII and takes no paths', () {
     expect(updateScript.codeUnits.every((c) => c < 128), isTrue);
     expect(updateScript, isNot(contains(':\\')));
-    // Read by PowerShell, which gets them from the environment as well.
-    expect(updateScript, contains(r'$env:TM_PID'));
-    expect(updateScript, contains(r'$env:TM_WAIT'));
-    // tasklist prints nothing without a console: the wait never ended.
+    // No PowerShell (policies block it), and tasklist prints nothing
+    // without a console: the wait is the exe's write lock.
+    expect(updateScript.toLowerCase(), isNot(contains('powershell')));
     expect(updateScript.toLowerCase(), isNot(contains('tasklist')));
     expect(updateScript.toLowerCase(), isNot(contains('find.exe')));
+    expect(updateScript, contains(afterUpdateArg));
     for (final v in [
+      'TM_WAIT',
+      'TM_OK',
+      'TM_LOCK',
       'TM_INSTALL',
       'TM_NEW',
       'TM_OLD',
@@ -151,6 +167,15 @@ void main() {
     expect(l.stagingDir, r'C:\Apps\토큰 모리.update-new');
     expect(l.backupDir, r'C:\Apps\토큰 모리.update-old');
     expect(l.failedMarker, r'C:\Apps\토큰 모리.update-failed');
+    expect(l.okMarker, r'C:\Apps\토큰 모리.update-ok');
+    expect(l.lockFile, r'C:\Apps\토큰 모리.update-lock');
+  });
+
+  test('the launcher hands cmd only the script name', () async {
+    await expectLater(
+      launchUpdateScript(r'C:\a\apply.cmd', const {}, r'C:\b'),
+      throwsArgumentError,
+    );
   });
 
   test('deletes are limited to the owned folders', () {
@@ -188,13 +213,19 @@ void main() {
     Updater updater(
       http.Client client, {
       List<(String, Map<String, String>)>? launched,
+      int? scriptPid,
+      bool Function(int)? isAlive,
     }) => Updater(
       client: client,
       currentVersion: '0.1.0',
       exePath: fake.exe,
       tempDir: fake.tempDir.path,
       pid: 1234,
-      launch: (script, env, cwd) async => launched?.add((script, env)),
+      isAlive: isAlive,
+      launch: (script, env, cwd) async {
+        launched?.add((script, env));
+        return scriptPid;
+      },
     );
 
     test('verified download is staged and the script started', () async {
@@ -207,8 +238,9 @@ void main() {
 
       final (script, env) = launched.single;
       expect(p.basename(script), 'apply.cmd');
-      expect(env['TM_PID'], '1234');
       expect(env['TM_INSTALL'], fake.install.path);
+      expect(env['TM_OK'], fake.layout.okMarker);
+      expect(env['TM_LOCK'], fake.layout.lockFile);
       expect(env['TM_NEW'], fake.layout.stagingDir);
       expect(env['TM_VERSION'], version);
       final staged = fake.layout.stagingDir;
@@ -257,7 +289,7 @@ void main() {
         currentVersion: '0.1.0',
         exePath: fake.exe,
         tempDir: fake.tempDir.path,
-        launch: (_, _, _) async {},
+        launch: (_, _, _) async => null,
       );
       await expectLater(
         u.prepare(releaseFor(newZip, v: '0.1.0')),
@@ -332,30 +364,83 @@ void main() {
       expect(fake.workDirs(), isEmpty);
     });
 
-    test('failure marker and backup are handled at the next start', () {
+    test('failure marker is read once at the next start', () {
       final u = updater(serving(newZip));
       expect(u.takeFailedVersion(), isNull);
       File(fake.layout.failedMarker).writeAsStringSync('$version \r\n');
       expect(u.takeFailedVersion(), version);
       expect(File(fake.layout.failedMarker).existsSync(), isFalse);
-      Directory(p.join(fake.layout.backupDir, 'data'))
-          .createSync(recursive: true);
-      u.removeBackup();
-      expect(Directory(fake.layout.backupDir).existsSync(), isFalse);
     });
 
-    test('a stale staged folder is removed at start, a fresh one kept', () {
-      final u = updater(serving(newZip));
+    test('the started script is recorded in the lock', () async {
+      final u = updater(serving(newZip), scriptPid: 4242, isAlive: (_) => true);
+      expect(await u.apply(await u.prepare(releaseFor(newZip))), isTrue);
+      expect(File(fake.layout.lockFile).readAsStringSync(), '4242');
+      expect(u.swapInProgress(), isTrue);
+    });
+
+    test('a live swap script keeps its folders; a dead one does not', () async {
+      var alive = true;
+      final launched = <(String, Map<String, String>)>[];
+      final u = updater(
+        serving(newZip),
+        launched: launched,
+        isAlive: (pid) => pid == 4242 && alive,
+      );
       final staging = Directory(p.join(fake.layout.stagingDir, 'data'))
         ..createSync(recursive: true);
-      // Younger than any running swap script could be: left alone.
-      expect(u.removeStaleStaging(), isFalse);
+      Directory(fake.layout.backupDir).createSync();
+      File(fake.layout.lockFile).writeAsStringSync('4242');
+
+      expect(u.swapInProgress(), isTrue);
+      // A second install (an app started by hand meanwhile) waits.
+      final prepared = await u.prepare(releaseFor(newZip));
+      expect(await u.apply(prepared), isFalse);
+      expect(launched, isEmpty);
       expect(staging.existsSync(), isTrue);
-      final later = DateTime.now().add(const Duration(minutes: 11));
-      expect(u.removeStaleStaging(now: later), isTrue);
+
+      // Hours later it is still the same script: a long sleep does not
+      // count against it, only a reused process id would.
+      final later = DateTime.now().add(const Duration(minutes: 20));
+      expect(u.swapInProgress(now: later), isTrue);
+
+      alive = false;
+      expect(u.swapInProgress(), isFalse);
+      expect(File(fake.layout.lockFile).existsSync(), isFalse);
+      File(fake.layout.okMarker).writeAsStringSync('ok');
+      u.cleanUpAfterSwap();
       expect(Directory(fake.layout.stagingDir).existsSync(), isFalse);
-      expect(u.removeStaleStaging(now: later), isFalse);
+      expect(Directory(fake.layout.backupDir).existsSync(), isFalse);
+      expect(File(fake.layout.okMarker).existsSync(), isFalse);
     });
+
+    test('a lock older than any script is not trusted', () {
+      final u = updater(serving(newZip), isAlive: (_) => true);
+      File(fake.layout.lockFile).writeAsStringSync('4242');
+      final later = DateTime.now().add(
+        Updater.lockMaxAge + const Duration(minutes: 1),
+      );
+      expect(u.swapInProgress(now: later), isFalse);
+    });
+
+    test('the backup is kept after a failed swap', () {
+      final u = updater(serving(newZip));
+      Directory(fake.layout.backupDir).createSync();
+      u.cleanUpAfterSwap(keepBackup: true);
+      expect(Directory(fake.layout.backupDir).existsSync(), isTrue);
+    });
+
+    test('confirming a start writes the marker the script waits for', () {
+      updater(serving(newZip)).confirmStarted();
+      expect(File(fake.layout.okMarker).existsSync(), isTrue);
+    });
+
+    test('process check: this process is alive, an ended one is not', () async {
+      expect(processAlive(pid), isTrue);
+      final ended = await Process.start('cmd.exe', ['/d', '/c', 'exit']);
+      await ended.exitCode;
+      expect(processAlive(ended.pid), isFalse);
+    }, skip: !Platform.isWindows);
 
     test('UpdateException.from classifies errors in Korean', () {
       expect(
@@ -374,197 +459,70 @@ void main() {
     });
   });
 
-  // Runs the real swap script with cmd.exe against a fake install whose
-  // path has spaces and Korean characters. The "exe" is a batch file that
-  // records which version got started.
-  group('swap script on Windows', () {
-    late FakeInstall fake;
-    late Future<int> scriptExit;
-    final scriptOutput = <int>[];
-    final lockers = <Process>[];
-
-    setUp(() => fake = FakeInstall(exeName: 'tokmori.cmd'));
-    tearDown(() {
-      for (final l in lockers) {
-        l.kill();
-      }
-      lockers.clear();
-      fake.dispose();
-    });
-
-    final newZip = zipOf({
-      'tokmori.cmd': FakeInstall.newExe,
-      'data/app.so': 'new so',
-      'version.txt': version,
-    });
-
-    /// A process whose current directory is [dir]: Windows then refuses to
-    /// rename [dir], like a file in use would.
-    Future<void> lock(String dir) async {
-      final l = await Process.start('ping', [
-        '-n',
-        '60',
-        '127.0.0.1',
-      ], workingDirectory: dir);
-      unawaited(l.stdout.drain<void>());
-      unawaited(l.stderr.drain<void>());
-      lockers.add(l);
-    }
-
-    Future<String?> runSwap() async {
-      // The app being replaced: exits after about two seconds.
-      final app = await Process.start('ping', ['-n', '3', '127.0.0.1']);
-      unawaited(app.stdout.drain<void>());
-      final u = Updater(
-        client: serving(newZip),
-        currentVersion: '0.1.0',
-        exePath: fake.exe,
-        tempDir: fake.tempDir.path,
-        pid: app.pid,
-        renameTries: 2,
-        launch: (script, env, cwd) async {
-          // Decoys first on PATH, like Git's or MSYS's `find` and `ping`
-          // for a user (or a test run from Git Bash): the script must
-          // still use the Windows tools.
-          final decoys = Directory(p.join(fake.root.path, 'decoys'))
-            ..createSync();
-          for (final tool in ['find', 'tasklist', 'ping']) {
-            File(
-              p.join(decoys.path, '$tool.bat'),
-            ).writeAsStringSync('@exit /b 1\r\n');
-          }
-          final path = Platform.environment['PATH'] ?? '';
-          final proc = await Process.start(
-            'cmd.exe',
-            ['/d', '/c', script],
-            environment: {
-              ...env,
-              'PATH': '${decoys.path};$path',
-            },
-            workingDirectory: cwd,
-          );
-          proc.stdout.listen(scriptOutput.addAll);
-          proc.stderr.listen(scriptOutput.addAll);
-          scriptExit = proc.exitCode;
-        },
-      );
-      final prepared = await u.prepare(releaseFor(newZip));
-      expect(await u.apply(prepared), isTrue);
-      final watch = Stopwatch()..start();
-      await scriptExit.timeout(const Duration(seconds: 90));
-      // The script must have waited for the app to exit.
-      expect(watch.elapsed, greaterThan(const Duration(milliseconds: 1200)));
-      final log = File(fake.startLog);
-      for (var i = 0; i < 100 && !log.existsSync(); i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      }
-      // The work folder (with the script itself) is gone.
-      expect(
-        fake.workDirs(),
-        isEmpty,
-        reason: const SystemEncoding().decode(scriptOutput),
-      );
-      return log.existsSync() ? log.readAsStringSync().trim() : null;
-    }
-
-    String installed(String rel) =>
-        File(p.join(fake.install.path, rel)).readAsStringSync();
-
-    test(
-      'success: new version in place, backup kept, new exe started',
-      () async {
-        expect(await runSwap(), 'new');
-        expect(installed('tokmori.cmd'), FakeInstall.newExe);
-        expect(installed('data/app.so'), 'new so');
-        expect(installed('version.txt'), version);
-        expect(
-          File(p.join(fake.layout.backupDir, 'data', 'app.so'))
-              .readAsStringSync(),
-          'old so',
-        );
-        expect(Directory(fake.layout.stagingDir).existsSync(), isFalse);
-        expect(File(fake.layout.failedMarker).existsSync(), isFalse);
-      },
-      timeout: const Timeout(Duration(minutes: 2)),
-    );
-
-    test(
-      'install folder in use: untouched, marker written, old restarted',
-      () async {
-        await lock(fake.install.path);
-        expect(await runSwap(), 'old');
-        expect(installed('tokmori.cmd'), FakeInstall.oldExe);
-        expect(installed('data/app.so'), 'old so');
-        expect(
-          File(fake.layout.failedMarker).readAsStringSync().trim(),
-          version,
-        );
-        expect(Directory(fake.layout.stagingDir).existsSync(), isFalse);
-        expect(Directory(fake.layout.backupDir).existsSync(), isFalse);
-      },
-      timeout: const Timeout(Duration(minutes: 2)),
-    );
-
-    test(
-      'new folder cannot move in: old folder restored, old restarted',
-      () async {
-        // Locks the staged folder once apply() has created it, before the
-        // script runs (the app process takes about two seconds to exit).
-        final staging = fake.layout.stagingDir;
-        unawaited(() async {
-          while (!File(p.join(staging, 'version.txt')).existsSync()) {
-            await Future<void>.delayed(const Duration(milliseconds: 20));
-          }
-          await lock(staging);
-        }());
-        expect(await runSwap(), 'old');
-        expect(installed('tokmori.cmd'), FakeInstall.oldExe);
-        expect(installed('data/app.so'), 'old so');
-        expect(
-          File(fake.layout.failedMarker).readAsStringSync().trim(),
-          version,
-        );
-        expect(Directory(fake.layout.backupDir).existsSync(), isFalse);
-      },
-      timeout: const Timeout(Duration(minutes: 2)),
-    );
-  }, skip: !Platform.isWindows);
-
-  // Launched exactly like the app does it (the production launcher), while
-  // a real process runs an exe from the install folder and exits later.
-  // Windows lets a folder be renamed while an exe in it runs (when the
-  // process's current folder is elsewhere), so only the script's wait keeps
-  // the swap after the exit.
+  // The real swap script, started by the production launcher
+  // (launchUpdateScript), against fake installs whose exe is a real
+  // program (support/fake_app.dart): Windows locks it while it runs, it
+  // records which version started and confirms its start like the app.
   group('swap script launched like the app', () {
-    late FakeInstall fake;
+    late List<int> appExe;
+    late Directory build;
     final apps = <Process>[];
 
-    setUp(() => fake = FakeInstall(exeName: 'tokmori.cmd'));
-    tearDown(() {
-      for (final a in apps) {
-        a.kill();
-      }
-      apps.clear();
-      fake.dispose();
+    setUpAll(() async {
+      // flutter_tester.exe sits in bin/cache/artifacts/engine/<platform>;
+      // dart.exe in bin/cache/dart-sdk/bin.
+      final cache = p.normalize(
+        p.join(p.dirname(Platform.resolvedExecutable), '..', '..', '..'),
+      );
+      final dart = p.join(cache, 'dart-sdk', 'bin', 'dart.exe');
+      build = Directory.systemTemp.createTempSync('tokmori_fake_app');
+      final src = File(p.join('test', 'support', 'fake_app.dart'))
+          .copySync(p.join(build.path, 'fake_app.dart'));
+      final out = p.join(build.path, 'fake_app.exe');
+      final r = await Process.run(dart, [
+        'compile',
+        'exe',
+        src.path,
+        '-o',
+        out,
+      ], workingDirectory: build.path);
+      expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+      appExe = File(out).readAsBytesSync();
+    });
+    tearDownAll(() => build.deleteSync(recursive: true));
+
+    FakeInstall install({String? rootName, String? tempName}) {
+      final f = FakeInstall(
+        exeBytes: appExe,
+        rootName: rootName ?? 'tokmori 업데이트 테스트 ',
+        tempName: tempName ?? '임시 폴더',
+      );
+      // The running apps and folder lockers end first, or the folders they
+      // hold could not be removed.
+      addTearDown(() {
+        for (final a in apps) {
+          a.kill();
+        }
+        apps.clear();
+        f.dispose();
+      });
+      return f;
+    }
+
+    List<int> payload({bool crash = false}) => zipBytesOf({
+      'tokmori.exe': appExe,
+      'label.txt': utf8.encode('new'),
+      'data/app.so': utf8.encode('new so'),
+      'version.txt': utf8.encode(version),
+      if (crash) 'crash': const [],
     });
 
-    final newZip = zipOf({
-      'tokmori.cmd': FakeInstall.newExe,
-      'data/app.so': 'new so',
-      'version.txt': version,
-    });
-
-    /// The running app: a copy of PING.EXE started from the install folder
-    /// that exits after about [seconds] seconds.
-    Future<Process> runningApp(int seconds) async {
-      final exe = p.join(fake.install.path, 'helper.exe');
-      File(
-        p.join(Platform.environment['SystemRoot']!, 'System32', 'PING.EXE'),
-      ).copySync(exe);
-      final app = await Process.start(exe, [
-        '-n',
-        '${seconds + 1}',
-        '127.0.0.1',
+    /// The running app, started from the install folder (its current
+    /// folder elsewhere): exits after about [seconds] seconds.
+    Future<Process> runningApp(FakeInstall fake, int seconds) async {
+      final app = await Process.start(fake.exe, [
+        '--hold',
+        '$seconds',
       ], workingDirectory: fake.root.path);
       unawaited(app.stdout.drain<void>());
       unawaited(app.stderr.drain<void>());
@@ -572,46 +530,65 @@ void main() {
       return app;
     }
 
-    /// Which version the script started, once it has finished (its work
-    /// folder is gone), or null if it did not finish within [limit].
-    Future<String?> finished(Duration limit) async {
+    /// The versions the script started, in order, once it has finished
+    /// (work folder and lock gone), or null if it did not within [limit].
+    Future<String?> finished(FakeInstall fake, Duration limit) async {
       final log = File(fake.startLog);
       final watch = Stopwatch()..start();
       while (watch.elapsed < limit) {
-        if (fake.workDirs().isEmpty && log.existsSync()) {
+        if (fake.workDirs().isEmpty &&
+            !File(fake.layout.lockFile).existsSync()) {
           await Future<void>.delayed(const Duration(milliseconds: 300));
-          return log.readAsStringSync().trim();
+          return log.existsSync()
+              ? log.readAsLinesSync().where((l) => l.isNotEmpty).join(' ')
+              : '';
         }
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
       return null;
     }
 
-    Updater updaterFor(Process app, {int waitSeconds = 120}) => Updater(
-      client: serving(newZip),
+    Updater updaterFor(
+      FakeInstall fake,
+      List<int> zip, {
+      int waitSeconds = 120,
+      ScriptLauncher? launch,
+    }) => Updater(
+      client: serving(zip),
       currentVersion: '0.1.0',
       exePath: fake.exe,
       tempDir: fake.tempDir.path,
-      pid: app.pid,
       renameTries: 2,
       waitSeconds: waitSeconds,
+      launch: launch,
     );
 
-    String installed(String rel) =>
+    String installed(FakeInstall fake, String rel) =>
         File(p.join(fake.install.path, rel)).readAsStringSync();
 
-    void expectOldKept() {
-      expect(installed('tokmori.cmd'), FakeInstall.oldExe);
-      expect(installed('data/app.so'), 'old so');
+    void expectOldKept(FakeInstall fake) {
+      expect(installed(fake, 'label.txt'), 'old');
+      expect(installed(fake, 'data/app.so'), 'old so');
       expect(File(fake.layout.failedMarker).readAsStringSync().trim(), version);
       expect(Directory(fake.layout.stagingDir).existsSync(), isFalse);
       expect(Directory(fake.layout.backupDir).existsSync(), isFalse);
     }
 
+    Future<void> expectSwapped(FakeInstall fake) async {
+      expect(installed(fake, 'label.txt'), 'new');
+      expect(installed(fake, 'data/app.so'), 'new so');
+      expect(Directory(fake.layout.stagingDir).existsSync(), isFalse);
+      // Dropped by the script once the new version confirmed its start.
+      expect(Directory(fake.layout.backupDir).existsSync(), isFalse);
+      expect(File(fake.layout.okMarker).existsSync(), isFalse);
+      expect(File(fake.layout.failedMarker).existsSync(), isFalse);
+    }
+
     test(
-      'success: swapped only after the app exited, new exe started',
+      'success: swapped after the app exited, new version confirmed',
       () async {
-        final app = await runningApp(3);
+        final fake = install();
+        final app = await runningApp(fake, 3);
         var running = true;
         var swappedWhileRunning = false;
         unawaited(app.exitCode.then((_) => running = false));
@@ -622,35 +599,95 @@ void main() {
         });
         addTearDown(probe.cancel);
 
-        final u = updaterFor(app);
-        expect(await u.apply(await u.prepare(releaseFor(newZip))), isTrue);
-        expect(await finished(const Duration(seconds: 40)), 'new');
+        // Decoys first on PATH, like Git's or MSYS's `find` and `ping`
+        // for a user (or a test run from Git Bash): the script must still
+        // use the Windows tools.
+        final decoys = Directory(p.join(fake.root.path, 'decoys'))
+          ..createSync();
+        for (final tool in ['find', 'tasklist', 'ping', 'powershell']) {
+          File(p.join(decoys.path, '$tool.bat'))
+              .writeAsStringSync('@exit /b 1\r\n');
+        }
+        final path = Platform.environment['PATH'] ?? '';
+        final u = updaterFor(
+          fake,
+          payload(),
+          launch: (script, env, cwd) => launchUpdateScript(script, {
+            ...env,
+            'PATH': '${decoys.path};$path',
+          }, cwd),
+        );
+        expect(await u.apply(await u.prepare(releaseFor(payload()))), isTrue);
+        expect(File(fake.layout.lockFile).existsSync(), isTrue);
+        expect(await finished(fake, const Duration(seconds: 60)), 'new');
         expect(swappedWhileRunning, isFalse);
         expect(running, isFalse);
-        expect(installed('tokmori.cmd'), FakeInstall.newExe);
-        expect(installed('data/app.so'), 'new so');
-        expect(Directory(fake.layout.stagingDir).existsSync(), isFalse);
-        expect(File(fake.layout.failedMarker).existsSync(), isFalse);
+        await expectSwapped(fake);
       },
-      timeout: const Timeout(Duration(minutes: 1)),
+      timeout: const Timeout(Duration(minutes: 2)),
     );
 
     test(
-      'app never exits: swap abandoned, old kept, marker, old started',
+      'new version ends before confirming: old put back and started',
       () async {
-        final app = await runningApp(120);
-        final u = updaterFor(app, waitSeconds: 3);
-        expect(await u.apply(await u.prepare(releaseFor(newZip))), isTrue);
-        expect(await finished(const Duration(seconds: 40)), 'old');
-        expectOldKept();
+        final fake = install();
+        await runningApp(fake, 2);
+        final zip = payload(crash: true);
+        final u = updaterFor(fake, zip);
+        expect(await u.apply(await u.prepare(releaseFor(zip))), isTrue);
+        expect(await finished(fake, const Duration(seconds: 60)), 'new old');
+        expectOldKept(fake);
+        // The failure marker keeps this version from being retried.
+        expect(u.takeFailedVersion(), version);
       },
-      timeout: const Timeout(Duration(minutes: 1)),
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
+
+    test(
+      'app exits late: nothing swapped, old started once it has exited',
+      () async {
+        final fake = install();
+        // Exits after the wait for it (3 s) but within the wait for a
+        // restart (3 s more).
+        final app = await runningApp(fake, 4);
+        DateTime? exitedAt;
+        unawaited(app.exitCode.then((_) => exitedAt = DateTime.now()));
+        final u = updaterFor(fake, payload(), waitSeconds: 3);
+        expect(await u.apply(await u.prepare(releaseFor(payload()))), isTrue);
+        expect(await finished(fake, const Duration(seconds: 60)), 'old');
+        expect(exitedAt, isNotNull);
+        expect(
+          File(fake.startLog)
+              .lastModifiedSync()
+              .isAfter(exitedAt!.subtract(const Duration(milliseconds: 500))),
+          isTrue,
+          reason: 'started only after the app had exited',
+        );
+        expectOldKept(fake);
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
+
+    test(
+      'app never exits: nothing swapped, no second instance started',
+      () async {
+        final fake = install();
+        await runningApp(fake, 10);
+        final u = updaterFor(fake, payload(), waitSeconds: 2);
+        expect(await u.apply(await u.prepare(releaseFor(payload()))), isTrue);
+        // A start now would only meet the running app's single-instance
+        // check; the running app stays the instance.
+        expect(await finished(fake, const Duration(seconds: 60)), '');
+        expectOldKept(fake);
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
     );
 
     test(
       'new folder cannot move in: old folder restored, old started',
       () async {
-        final app = await runningApp(3);
+        final fake = install();
+        await runningApp(fake, 3);
         // Keeps the staged folder in use once apply() has extracted it.
         final staging = fake.layout.stagingDir;
         unawaited(() async {
@@ -665,18 +702,30 @@ void main() {
           unawaited(locker.stdout.drain<void>());
           apps.add(locker);
         }());
-        final u = updaterFor(app);
-        expect(await u.apply(await u.prepare(releaseFor(newZip))), isTrue);
-        expect(await finished(const Duration(seconds: 40)), 'old');
-        expect(installed('tokmori.cmd'), FakeInstall.oldExe);
-        expect(installed('data/app.so'), 'old so');
+        final u = updaterFor(fake, payload());
+        expect(await u.apply(await u.prepare(releaseFor(payload()))), isTrue);
+        expect(await finished(fake, const Duration(seconds: 60)), 'old');
+        expect(installed(fake, 'label.txt'), 'old');
+        expect(installed(fake, 'data/app.so'), 'old so');
         expect(
           File(fake.layout.failedMarker).readAsStringSync().trim(),
           version,
         );
         expect(Directory(fake.layout.backupDir).existsSync(), isFalse);
       },
-      timeout: const Timeout(Duration(minutes: 1)),
+      timeout: const Timeout(Duration(minutes: 2)),
     );
+
+    test('paths with CMD special characters still swap', () async {
+      final fake = install(
+        rootName: 'tm a&b^c %TM_WAIT% (1)!x ',
+        tempName: 'tmp&x^y %PATH% (2)',
+      );
+      await runningApp(fake, 2);
+      final u = updaterFor(fake, payload());
+      expect(await u.apply(await u.prepare(releaseFor(payload()))), isTrue);
+      expect(await finished(fake, const Duration(seconds: 60)), 'new');
+      await expectSwapped(fake);
+    }, timeout: const Timeout(Duration(minutes: 2)));
   }, skip: !Platform.isWindows);
 }
