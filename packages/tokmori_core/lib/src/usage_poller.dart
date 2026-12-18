@@ -75,6 +75,12 @@ class UsagePoller {
   Future<void> refreshNow() =>
       Future.wait([for (final id in _enabledIds()) _collectOne(id)]);
 
+  /// Collects [id] now (a manual retry: its backoff does not apply). Shares
+  /// a collection of [id] already in flight, also one a [refreshNow]
+  /// started; does nothing for a provider that is not enabled.
+  Future<void> refreshOne(ProviderId id) =>
+      _enabled.contains(id) ? _collectOne(id) : Future<void>.value();
+
   /// Collects immediately, then on the interval (with per-provider backoff).
   void start() {
     if (_running) return;

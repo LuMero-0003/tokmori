@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -289,6 +290,31 @@ class _CardsState extends ConsumerState<_Cards> {
     super.dispose();
   }
 
+  void _refreshOne(ProviderId id) =>
+      unawaited(ref.read(providerRefreshingProvider.notifier).run(id));
+
+  /// Right-click on a card: refresh only that provider.
+  Future<void> _cardMenu(ProviderId id, Offset at) async {
+    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final local = overlay.globalToLocal(at);
+    final choice = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        local.dx,
+        local.dy,
+        overlay.size.width - local.dx,
+        overlay.size.height - local.dy,
+      ),
+      items: [
+        PopupMenuItem(
+          value: 'refresh',
+          child: Text('${providerName(id)} 새로고침'),
+        ),
+      ],
+    );
+    if (choice == 'refresh' && mounted) _refreshOne(id);
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
@@ -307,6 +333,8 @@ class _CardsState extends ConsumerState<_Cards> {
     }
     final now = ref.watch(nowProvider).toUtc();
     final snaps = ref.watch(snapshotsProvider).value ?? const {};
+    final allBusy = ref.watch(refreshingProvider);
+    final busy = ref.watch(providerRefreshingProvider);
     final compact = widget.compact;
     final pad = compact ? 16.0 : 20.0;
 
@@ -365,6 +393,9 @@ class _CardsState extends ConsumerState<_Cards> {
                           compact: compact,
                           fillDelay: Motion.step * (start + i),
                           legendHeight: legendHeightFor(extras),
+                          refreshing: allBusy || busy.contains(ids[i]),
+                          onRefresh: () => _refreshOne(ids[i]),
+                          onSecondaryTap: (at) => _cardMenu(ids[i], at),
                         ),
                       ),
                     ],

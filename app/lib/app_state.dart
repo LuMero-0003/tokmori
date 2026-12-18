@@ -164,3 +164,29 @@ class Refreshing extends Notifier<bool> {
 }
 
 final refreshingProvider = NotifierProvider<Refreshing, bool>(Refreshing.new);
+
+/// Providers whose own refresh (a card's retry button or its "새로고침")
+/// is in flight. It shares a collection already running for the provider,
+/// also one of a global refresh; a repeat for the same provider is ignored.
+class ProviderRefreshing extends Notifier<Set<ProviderId>> {
+  @override
+  Set<ProviderId> build() => const {};
+
+  Future<void> run(ProviderId id) async {
+    if (state.contains(id)) return;
+    state = {...state, id};
+    try {
+      await Future.wait([
+        ref.read(pollerProvider).refreshOne(id),
+        Future<void>.delayed(Refreshing.minShown),
+      ]);
+    } finally {
+      state = {...state}..remove(id);
+    }
+  }
+}
+
+final providerRefreshingProvider =
+    NotifierProvider<ProviderRefreshing, Set<ProviderId>>(
+      ProviderRefreshing.new,
+    );

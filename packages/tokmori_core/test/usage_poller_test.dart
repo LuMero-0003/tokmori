@@ -122,6 +122,51 @@ void main() {
     expect(a.calls, 2);
   });
 
+  test('refreshOne collects one provider and joins one in flight', () async {
+    final gate = Completer<void>();
+    final a = FakeCollector(ProviderId.claude, (_) async {
+      await gate.future;
+      return okSnap(ProviderId.claude, 1);
+    });
+    final b = FakeCollector(
+      ProviderId.codex,
+      (_) async => okSnap(ProviderId.codex, 2),
+    );
+    final poller = UsagePoller(collectors: [a, b]);
+    // A global refresh is running; a retry of one provider shares it.
+    final all = poller.refreshNow();
+    final one = poller.refreshOne(ProviderId.claude);
+    gate.complete();
+    await Future.wait([all, one]);
+    expect(a.calls, 1);
+    expect(b.calls, 1);
+    // On its own it collects only that provider.
+    await poller.refreshOne(ProviderId.claude);
+    expect(a.calls, 2);
+    expect(b.calls, 1);
+    // A disabled provider is not collected.
+    poller.setEnabled(ProviderId.codex, false);
+    await poller.refreshOne(ProviderId.codex);
+    expect(b.calls, 1);
+  });
+
+  test('a manual refreshOne goes through while the provider backs off', () async {
+    final bad = FakeCollector(
+      ProviderId.codex,
+      (_) async => throw StateError('boom'),
+    );
+    final poller = UsagePoller(
+      collectors: [bad],
+      interval: const Duration(hours: 1),
+    );
+    poller.start();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(bad.calls, 1);
+    await poller.refreshOne(ProviderId.codex);
+    expect(bad.calls, 2);
+    poller.stop();
+  });
+
   test('setEnabled(false) removes the provider from current', () async {
     final a = FakeCollector(
       ProviderId.claude,

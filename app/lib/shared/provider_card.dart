@@ -3,6 +3,7 @@ import 'package:tokmori_core/tokmori_core.dart';
 
 import 'motion.dart';
 import 'provider_meta.dart';
+import 'refresh_glyph.dart';
 import 'theme.dart';
 import 'usage_motion.dart';
 import 'usage_ring.dart';
@@ -59,6 +60,9 @@ class ProviderCard extends StatefulWidget {
     this.fillDelay = Duration.zero,
     this.legendHeight = 0,
     this.onTap,
+    this.onRefresh,
+    this.refreshing = false,
+    this.onSecondaryTap,
   }) : assert(snapshot != null || provider != null),
        _provider = provider;
 
@@ -86,6 +90,16 @@ class ProviderCard extends StatefulWidget {
 
   /// Click on the card (Mori tells this provider's usage).
   final VoidCallback? onTap;
+
+  /// Refreshes this provider only: the retry button of a failed or old
+  /// card.
+  final VoidCallback? onRefresh;
+
+  /// This provider is being refreshed (the retry button spins).
+  final bool refreshing;
+
+  /// Right-click on the card, at this global position.
+  final ValueChanged<Offset>? onSecondaryTap;
 
   ProviderId get provider => snapshot?.provider ?? _provider!;
 
@@ -260,6 +274,27 @@ class _ProviderCardState extends State<ProviderCard> {
       }
     }
 
+    final canRetry =
+        widget.onRefresh != null &&
+        (snap?.status == SnapshotStatus.error ||
+            snap?.status == SnapshotStatus.stale);
+    final retry = !canRetry
+        ? null
+        : SizedBox.square(
+            dimension: compact ? 24 : 28,
+            child: IconButton(
+              tooltip: '다시 시도',
+              padding: EdgeInsets.zero,
+              iconSize: compact ? 18 : 20,
+              onPressed: widget.refreshing ? null : widget.onRefresh,
+              icon: RefreshGlyph(
+                busy: widget.refreshing,
+                size: compact ? 18 : 20,
+                color: palette.mutedText,
+              ),
+            ),
+          );
+
     final fast = Motion.of(context, Motion.fast);
     final body = Padding(
       padding: compact
@@ -284,6 +319,7 @@ class _ProviderCardState extends State<ProviderCard> {
                 ),
                 const SizedBox(width: 8),
                 Expanded(child: title),
+                ?retry,
               ],
             ),
           ),
@@ -330,6 +366,9 @@ class _ProviderCardState extends State<ProviderCard> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: tap,
+        onSecondaryTapUp: widget.onSecondaryTap == null
+            ? null
+            : (d) => widget.onSecondaryTap!(d.globalPosition),
         onTapDown: tap == null ? null : (_) => setState(() => _pressed = true),
         onTapUp: tap == null ? null : (_) => setState(() => _pressed = false),
         onTapCancel: tap == null
