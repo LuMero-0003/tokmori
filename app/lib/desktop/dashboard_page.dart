@@ -36,6 +36,7 @@ class DashboardPage extends ConsumerStatefulWidget {
     this.providers = ProviderId.values,
     this.showRemaining = false,
     this.bottom,
+    this.banner,
   });
 
   final VoidCallback? onOpenSettings;
@@ -46,6 +47,9 @@ class DashboardPage extends ConsumerStatefulWidget {
 
   /// Content of the bottom strip's left side (Mori lives here).
   final Widget? bottom;
+
+  /// Shown under the header (update notice).
+  final Widget? banner;
 
   @override
   ConsumerState<DashboardPage> createState() => _DashboardPageState();
@@ -97,6 +101,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
               onRefresh: _refresh,
               onOpenSettings: widget.onOpenSettings,
             ),
+            ?widget.banner,
             Expanded(
               child: _Cards(
                 providers: widget.providers,

@@ -31,10 +31,7 @@ void main() {
   });
 
   test('moriSummary names the highest window', () {
-    expect(
-      moriSummary(allSnaps(), fixedNow),
-      'Codex 5시간 한도 87%, 35분 뒤 리셋',
-    );
+    expect(moriSummary(allSnaps(), fixedNow), 'Codex 5시간 한도 87%, 35분 뒤 리셋');
     expect(moriSummary(const {}, fixedNow), '아직 사용량을 못 읽었어요');
   });
 

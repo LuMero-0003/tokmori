@@ -45,6 +45,9 @@ dependencies:
   launch_at_startup: ^0.6.0
   nativeapi: ^0.6.3
   local_notifier: ^0.1.6
+  package_info_plus: ^10.2.2
+  archive: ^4.7.1
+  path: ^1.9.1
 
 dev_dependencies:
   flutter_test:
@@ -56,6 +59,7 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  crypto: ^3.0.8
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec

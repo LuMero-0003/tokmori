@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:local_notifier/local_notifier.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori_core/tokmori_core.dart';
@@ -14,6 +15,8 @@ import 'desktop/dashboard_page.dart';
 import 'desktop/notifier.dart';
 import 'desktop/settings_page.dart';
 import 'desktop/tray_controller.dart';
+import 'desktop/update_controller.dart';
+import 'desktop/updater.dart';
 import 'desktop/widget_page.dart';
 import 'desktop/window_controller.dart';
 import 'settings.dart';
@@ -92,6 +95,23 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
     );
     _alerts = AlertService(prefs: ref.read(sharedPrefsProvider), send: _notify);
     _evaluateAlerts();
+
+    final info = await PackageInfo.fromPlatform();
+    if (!mounted) return;
+    final updates = ref.read(updateProvider.notifier)
+      ..dashboardVisible = () =>
+          ref.read(settingsProvider).lastMode == WindowMode.dashboard &&
+          ref.read(appVisibleProvider);
+    updates.start(
+      Updater(
+        client: ref.read(httpClientProvider),
+        currentVersion: info.version,
+      ),
+      onReadyToExit: () {
+        unawaited(_notify('토큰모리 업데이트', '새 버전으로 바꾸고 다시 켤게요'));
+        Timer(const Duration(milliseconds: 800), _quit);
+      },
+    );
   }
 
   Future<void> _notify(String title, String body) async {
@@ -115,6 +135,16 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
       thresholds: settings.thresholds,
       notify: settings.notifications,
     );
+  }
+
+  void _maybeAutoUpdate() {
+    ref
+        .read(updateProvider.notifier)
+        .maybeAutoInstall(
+          dashboardVisible:
+              ref.read(settingsProvider).lastMode == WindowMode.dashboard &&
+              ref.read(appVisibleProvider),
+        );
   }
 
   void _refresh() => unawaited(ref.read(pollerProvider).refreshNow());
@@ -240,7 +270,12 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
           _applyAutostart(next.launchAtStartup);
         }
         if (prev?.enabled != next.enabled) _updateTray();
+        if (prev?.lastMode != next.lastMode ||
+            prev?.updatePolicy != next.updatePolicy) {
+          _maybeAutoUpdate();
+        }
       });
+      ref.listen(appVisibleProvider, (_, _) => _maybeAutoUpdate());
     }
 
     final providers = settings.visibleProviders;
@@ -271,10 +306,12 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
                     child: Mori(stage: stage, summary: summary, height: 72),
                   )
                 : null,
+            banner: const UpdateBanner(),
             onOpenSettings: () => _navigatorKey.currentState?.push(
               MaterialPageRoute<void>(
                 builder: (_) => SettingsPage(
                   onSwitchToWidget: () => _switchMode(WindowMode.widget),
+                  extra: const UpdateSettingsTile(),
                 ),
               ),
             ),

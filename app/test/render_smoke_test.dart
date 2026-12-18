@@ -5,6 +5,7 @@ import 'package:tokmori/app_state.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori/desktop/dashboard_page.dart';
 import 'package:tokmori/desktop/settings_page.dart';
+import 'package:tokmori/desktop/update_controller.dart';
 import 'package:tokmori/desktop/widget_page.dart';
 import 'package:tokmori/main.dart';
 import 'package:tokmori/settings.dart';
@@ -133,6 +134,15 @@ void main() {
     });
   }
 
+  for (final size in [const Size(900, 560), const Size(640, 420)]) {
+    testWidgets('dashboard with update banner $size', (t) async {
+      await pumpApp(t, size, const Settings(), update: true);
+      expect(find.text('새 버전 0.2.0이 있어요'), findsOneWidget);
+      expect(find.text('지금 업데이트'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('settings page changes persist', (t) async {
     await pumpApp(t, const Size(900, 560), const Settings());
     await t.tap(find.byTooltip('설정'));
@@ -155,7 +165,20 @@ void main() {
   });
 }
 
-Future<void> pumpApp(WidgetTester t, Size size, Settings settings) async {
+class _AvailableUpdate extends UpdateNotifier {
+  @override
+  UpdateStatus build() => UpdateStatus(
+    currentVersion: '0.1.0',
+    available: const ReleaseInfo(version: '0.2.0', notes: '', assets: []),
+  );
+}
+
+Future<void> pumpApp(
+  WidgetTester t,
+  Size size,
+  Settings settings, {
+  bool update = false,
+}) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
@@ -175,6 +198,7 @@ Future<void> pumpApp(WidgetTester t, Size size, Settings settings) async {
         pollerProvider.overrideWithValue(poller),
         snapshotsProvider.overrideWith((ref) => Stream.value(snaps)),
         clockProvider.overrideWithValue(() => fixedNow),
+        if (update) updateProvider.overrideWith(_AvailableUpdate.new),
       ],
       child: const TokmoriApp(),
     ),

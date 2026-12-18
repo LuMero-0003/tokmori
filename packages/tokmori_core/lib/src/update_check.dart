@@ -1,0 +1,150 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
+
+class ReleaseAsset {
+  final String name;
+  final Uri url;
+  final int size;
+  const ReleaseAsset({
+    required this.name,
+    required this.url,
+    required this.size,
+  });
+
+  @override
+  String toString() => 'ReleaseAsset($name, $size)';
+}
+
+class ReleaseInfo {
+  /// Without the leading "v".
+  final String version;
+  final String notes;
+  final List<ReleaseAsset> assets;
+  const ReleaseInfo({
+    required this.version,
+    required this.notes,
+    required this.assets,
+  });
+}
+
+String _stripV(String v) {
+  final t = v.trim();
+  return t.startsWith('v') || t.startsWith('V') ? t.substring(1) : t;
+}
+
+/// Semantic-ish compare: leading "v" and "+build" are ignored, missing
+/// numeric parts count as 0, and "1.0.0-beta" sorts before "1.0.0".
+int compareVersions(String a, String b) {
+  (List<int>, String?) parse(String v) {
+    var s = _stripV(v);
+    final plus = s.indexOf('+');
+    if (plus >= 0) s = s.substring(0, plus);
+    String? pre;
+    final dash = s.indexOf('-');
+    if (dash >= 0) {
+      pre = s.substring(dash + 1);
+      s = s.substring(0, dash);
+    }
+    final nums = [
+      for (final p in s.split('.'))
+        int.tryParse(p.replaceAll(RegExp(r'\D'), '')) ?? 0,
+    ];
+    return (nums, pre);
+  }
+
+  final (na, pa) = parse(a);
+  final (nb, pb) = parse(b);
+  final len = na.length > nb.length ? na.length : nb.length;
+  for (var i = 0; i < len; i++) {
+    final x = i < na.length ? na[i] : 0;
+    final y = i < nb.length ? nb[i] : 0;
+    if (x != y) return x.compareTo(y);
+  }
+  if (pa == pb) return 0;
+  if (pa == null) return 1;
+  if (pb == null) return -1;
+  return pa.compareTo(pb);
+}
+
+/// `GET /repos/<owner>/<repo>/releases/latest`. Any failure (404 when there
+/// is no release, 403 rate limit, network, bad JSON) returns null.
+Future<ReleaseInfo?> fetchLatestRelease(
+  http.Client c, {
+  required String owner,
+  required String repo,
+  Duration timeout = const Duration(seconds: 15),
+}) async {
+  final uri = Uri.https(
+    'api.github.com',
+    '/repos/$owner/$repo/releases/latest',
+  );
+  try {
+    final res = await c
+        .get(
+          uri,
+          headers: const {
+            'Accept': 'application/vnd.github+json',
+            'User-Agent': 'tokmori-updater',
+          },
+        )
+        .timeout(timeout);
+    if (res.statusCode != 200) return null;
+    final json = jsonDecode(utf8.decode(res.bodyBytes));
+    if (json is! Map<String, dynamic>) return null;
+    final tag = json['tag_name'];
+    if (tag is! String || tag.isEmpty) return null;
+    final body = json['body'];
+    final rawAssets = json['assets'];
+    final assets = <ReleaseAsset>[];
+    if (rawAssets is List) {
+      for (final a in rawAssets) {
+        if (a is! Map) continue;
+        final name = a['name'];
+        final url = a['browser_download_url'];
+        final size = a['size'];
+        if (name is! String || url is! String) continue;
+        final parsed = Uri.tryParse(url);
+        if (parsed == null) continue;
+        assets.add(
+          ReleaseAsset(name: name, url: parsed, size: size is int ? size : 0),
+        );
+      }
+    }
+    return ReleaseInfo(
+      version: _stripV(tag),
+      notes: body is String ? body : '',
+      assets: assets,
+    );
+  } on http.ClientException {
+    return null;
+  } on TimeoutException {
+    return null;
+  } on FormatException {
+    return null;
+  }
+}
+
+ReleaseAsset? pickAsset(ReleaseInfo r, {required String suffix}) {
+  for (final a in r.assets) {
+    if (a.name.endsWith(suffix)) return a;
+  }
+  return null;
+}
+
+/// Parses `sha256sum` style lines (`<hex>  <name>` or `<hex> *<name>`) and
+/// returns the lower-case digest for [fileName].
+String? sha256For(String checksumsText, String fileName) {
+  for (final raw in const LineSplitter().convert(checksumsText)) {
+    final line = raw.trim();
+    final m = RegExp(r'^([0-9a-fA-F]+)\s+\*?(.+)$').firstMatch(line);
+    if (m == null) continue;
+    if (m.group(2)!.trim() == fileName) return m.group(1)!.toLowerCase();
+  }
+  return null;
+}
+
+bool verifySha256(List<int> bytes, String expectedHex) =>
+    sha256.convert(bytes).toString() == expectedHex.trim().toLowerCase();
