@@ -347,10 +347,7 @@ class _CardsState extends ConsumerState<_Cards> {
           (c.maxWidth - pad * 2 - _gap * (cols - 1)) / cols,
         );
         final window = MediaQuery.sizeOf(context);
-        // Every card is at least as tall as the viewport allows.
-        final minHeight = compact
-            ? 0.0
-            : math.max(0.0, c.maxHeight - _vpad * 2);
+        final viewport = math.max(0.0, c.maxHeight - _vpad * 2);
 
         final rows = <Widget>[];
         for (var start = 0; start < n; start += cols) {
@@ -366,6 +363,11 @@ class _CardsState extends ConsumerState<_Cards> {
                   extras: extras,
                   window: window,
                 );
+          // Every card is as tall as the viewport allows, up to about its
+          // content on a very large window (then the rows sit centred).
+          final minHeight = compact
+              ? 0.0
+              : math.min(viewport, cardHeightCap(ring: ring, extras: extras));
           if (rows.isNotEmpty) rows.add(const SizedBox(height: _gap));
           rows.add(
             ConstrainedBox(
@@ -412,9 +414,13 @@ class _CardsState extends ConsumerState<_Cards> {
           child: SingleChildScrollView(
             controller: _scroll,
             padding: EdgeInsets.fromLTRB(pad, _vpad, pad, _vpad),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: rows,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: viewport),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: rows,
+              ),
             ),
           ),
         );

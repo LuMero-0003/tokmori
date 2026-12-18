@@ -370,13 +370,21 @@ class _MiniRing extends StatelessWidget {
             stroke: snap == null ? 2 : 4.5,
             showCenter: false,
           ),
-          if (outer == null)
-            Text('—', style: _valueStyle(palette.mutedText))
-          else
-            UsagePercent(
-              outer.id,
-              style: _valueStyle(stale ? palette.mutedText : palette.text),
+          // One line inside the ring at any text size: shrunk, not wrapped.
+          SizedBox(
+            width: WidgetLayout.ring - 10,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: outer == null
+                  ? Text('—', style: _valueStyle(palette.mutedText))
+                  : UsagePercent(
+                      outer.id,
+                      style: _valueStyle(
+                        stale ? palette.mutedText : palette.text,
+                      ),
+                    ),
             ),
+          ),
         ],
       );
     }

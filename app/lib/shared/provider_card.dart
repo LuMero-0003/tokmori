@@ -41,6 +41,13 @@ double cardRingSize({
   return even < 72 ? 72 : even;
 }
 
+/// The tallest a card grows on a large window: its content (title, ring
+/// of [ring] px, legend with [extras] model rows: the 152 px of
+/// [cardRingSize]) with half the ring as room around the ring. A window
+/// up to 900x560 never reaches it, so its cards still fill the height.
+double cardHeightCap({required double ring, int extras = 0}) =>
+    ring * 1.5 + 152 + 24 * extras;
+
 /// Legend height for a card with [extras] model rows: two 32 px rows and a
 /// divider, then 24 px per extra row.
 double legendHeightFor(int extras) => 65.0 + 24 * extras;
@@ -455,10 +462,7 @@ class _LimitRow extends StatelessWidget {
   Widget _resetTip(Widget child) {
     final r = window.resetAt;
     if (r == null || !r.isAfter(now)) return child;
-    return Tooltip(
-      message: resetClockLabel(r, now),
-      child: child,
-    );
+    return Tooltip(message: resetClockLabel(r, now), child: child);
   }
 
   @override
@@ -526,8 +530,7 @@ class _LimitRow extends StatelessWidget {
                     ),
                   ],
                 ),
-                if (time.isNotEmpty)
-                  _resetTip(Text(time, style: timeStyle)),
+                if (time.isNotEmpty) _resetTip(Text(time, style: timeStyle)),
               ],
             ),
           ),

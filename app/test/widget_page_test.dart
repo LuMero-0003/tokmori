@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -20,10 +21,13 @@ Future<void> pumpWidgetPage(
   VoidCallback? onDoubleTap,
   Widget? mori,
   VoidCallback? onDragStart,
+  double textScale = 1,
 }) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
+  t.platformDispatcher.textScaleFactorTestValue = textScale;
+  addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
   await t.pumpWidget(
     ProviderScope(
       overrides: [
@@ -270,6 +274,45 @@ void main() {
     expect(name.left, greaterThanOrEqualTo(clock.left - 0.5));
     expect(name.right, lessThanOrEqualTo(clock.right + 0.5));
   });
+
+  for (final scale in [1.5, 2.0]) {
+    for (final size in const [Size(320, 120), Size(240, 90)]) {
+      testWidgets('text at ${scale}x, $size: numbers stay in their rings', (
+        t,
+      ) async {
+        final full = {
+          ProviderId.claude: claudeSnap(fiveHour: 100, week: 100),
+          ProviderId.codex: codexSnap(fiveHour: 100, week: 100),
+          ProviderId.antigravity: agySnap(week: 100),
+        };
+        await pumpWidgetPage(t, full, size: size, textScale: scale);
+        expect(t.takeException(), isNull);
+        final rings = find.byType(UsageRing);
+        final numbers = find.text('100%');
+        expect(numbers, findsNWidgets(3));
+        for (var i = 0; i < 3; i++) {
+          final ring = t.getRect(rings.at(i));
+          final number = t.getRect(numbers.at(i));
+          // One line, not wrapped into "100" and "%" ...
+          final text = t.renderObject<RenderParagraph>(numbers.at(i));
+          expect(
+            text.size.width,
+            greaterThanOrEqualTo(text.getMaxIntrinsicWidth(1e6) - 0.5),
+          );
+          expect(
+            text.size.height,
+            greaterThanOrEqualTo(text.getMinIntrinsicHeight(1e6) - 0.5),
+          );
+          // ... and drawn inside the ring.
+          expect(ring.inflate(0.5).contains(number.topLeft), isTrue);
+          expect(ring.inflate(0.5).contains(number.bottomRight), isTrue);
+        }
+        // The card itself still fits the window.
+        final card = t.getRect(find.byType(WidgetPage));
+        expect(card.bottom, lessThanOrEqualTo(size.height + 0.5));
+      });
+    }
+  }
 
   testWidgets('a resized widget scales its content', (t) async {
     await pumpWidgetPage(t, allSnaps(), size: const Size(480, 180));

@@ -90,37 +90,52 @@ class _RingView extends StatelessWidget {
       center = Center(
         child: Padding(
           padding: EdgeInsets.all(size * 0.16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              outer == null
-                  ? Text('—', style: _numberStyle(size, palette.mutedText))
-                  : UsagePercent(
-                      outer.id,
-                      style: _numberStyle(
-                        size,
-                        muted ? palette.mutedText : palette.text,
+          // Large text shrinks to the inner circle instead of overflowing
+          // it; the label still wraps at the circle's width.
+          child: LayoutBuilder(
+            builder: (context, c) => FittedBox(
+              fit: BoxFit.scaleDown,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: c.maxWidth),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    outer == null
+                        ? Text(
+                            '—',
+                            style: _numberStyle(size, palette.mutedText),
+                          )
+                        : UsagePercent(
+                            outer.id,
+                            style: _numberStyle(
+                              size,
+                              muted ? palette.mutedText : palette.text,
+                            ),
+                          ),
+                    if (label.isNotEmpty)
+                      AnimatedSwitcher(
+                        duration: Motion.of(context, Motion.fast),
+                        switchInCurve: Motion.blend,
+                        switchOutCurve: Motion.blend,
+                        child: Text(
+                          label,
+                          key: ValueKey(label),
+                          textAlign: TextAlign.center,
+                          maxLines: 2,
+                          style: TextStyle(
+                            fontSize: big
+                                ? (size * 14 / 180).clamp(14, 18)
+                                : 12,
+                            height: 18 / 14,
+                            fontWeight: FontWeight.w600,
+                            color: palette.mutedText,
+                          ),
+                        ),
                       ),
-                    ),
-              if (label.isNotEmpty)
-                AnimatedSwitcher(
-                  duration: Motion.of(context, Motion.fast),
-                  switchInCurve: Motion.blend,
-                  switchOutCurve: Motion.blend,
-                  child: Text(
-                    label,
-                    key: ValueKey(label),
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    style: TextStyle(
-                      fontSize: big ? (size * 14 / 180).clamp(14, 18) : 12,
-                      height: 18 / 14,
-                      fontWeight: FontWeight.w600,
-                      color: palette.mutedText,
-                    ),
-                  ),
+                  ],
                 ),
-            ],
+              ),
+            ),
           ),
         ),
       );
