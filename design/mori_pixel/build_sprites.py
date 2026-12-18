@@ -52,22 +52,6 @@ lines(BASE,4,"""
 10 oooooooooowwwco
 11 ooooooooooowwco
 11 oooooooooeeewwc
-10 ooooooooooewecccc
-9 ooooocccccceeecccbb
-8 oooccccccccceeecccbc
-7 oooccckkcpppccccccckc
-6 ooocccccccpppcckccckc
-6 oooccckkcccccccckkkc
-5 ooooooccccccccccccs
-4 ooooooocccccccccss
-4 ooooooccccccccss
-3 rooooocccccccccpp
-3 roooocccccckccpppb
-3 rroocccccccckkbb
-2 ckrrsccccccccck
-2 skssccccccccccs
-4 rssccccccccss
-7 sssssssss
 """)
 put(BASE,9,4,"""
 --oooo
@@ -79,52 +63,75 @@ rppppbo
 -rbbboo
 .-kkro
 """)
+# Leave room in front of the nose for the expanding pouch.
+for y in range(4,13):
+    BASE[y]=BASE[y][3:]+ '...'
+lines(BASE,13,"""
+7 ooooooooooewecccc
+7 oooocccccceeecccbb
+6 ooocccccccceeecccbc
+6 ooocccpppccccccckc
+6 ooocccpppcccckcckc
+6 oooccccccccccckkc
+5 ooooocccccccccss
+4 oooooocccccccss
+4 ooooooccccccss
+3 rooooocccccckppp
+3 rooooccccccckpppb
+3 rrooccccccccckbb
+2 ckrrscccccccccs
+2 skssccccccccccs
+""")
 PUFF = """
-10 oooscccccceeecwcc
-9 ooscccccccceeecccbb
-8 ooscccccccccccccccbcc
-7 oosccppbppcccccccckccp
-6 oosccppbppbccccckcckccp
-6 oosccccpppccccccckkkccc
-5 oooscccccccccccckcckcccs
-4 ooooscccccccccccsccccccs
-4 oooooscccccccccrcccccss
-3 roooooossccccrrscccss
-3 rooooccccrrrrssss
+7 ooooooooooewecccc
+7 oooocccccceeecccbbc
+6 ooocccccccceeecccbccc
+6 ooscccccccccccccckcccc
+6 oscccppbppcccckcckccccc
+6 osccppbppbpcccckkcccccc
+5 oosccpppppcccccccccccccc
+4 ooooscccccccccccccccccccs
+4 oooooscccccccccccccccccs
+3 rooooccrssccccccccccccss
+3 rooooccckprrssccccccss
+3 rroocccckpppbkrrssss
+2 ckrrscccckkbbs
+2 skssccccccccccs
 """
 BIG = """
-11 bbbooooeeoowwco
-11 kkroooooeeewwcc
-10 oooccccccooeeccccc
-9 oocccccccceeeccccbb
-8 oocccccccceeccccccbcp
-7 oocccppbppbccccccckccpp
-6 oscccppbppbppccckcckcccp
-6 sccccppbppbcccccckkkcccc
-5 osccccccccccccccckcckcccs
-4 oosccccccccccccccccccccccs
-4 oooscccccccccccccsccccccs
-3 rooooscccccccccccrcccccss
-3 rooooossccccccccrscccss
-3 rrooccccrrssssrrssss
+8 kkroooeeoowwco
+8 oooooooeeewwccc
+7 oooocccccceeeccccc
+6 ooocccccceeeccccccbbc
+5 ooccccccceeecccccccbccc
+4 oscccccccccccccccccckcccc
+3 oscccccppbpppccccckcckccccc
+3 scccccppbppbppccccckkccccccc
+3 scccccppbppbppcccccccccccccc
+3 sccccccppppppccccccccccccccc
+3 oscccccccccccccccccccccccccs
+3 roscccccccccccccccccccccccs
+3 roossscccccccccccccccccccss
+2 ckroockrrssscccccccccccss
+2 sksscckpppbkrrssssss
 """
-# Lower rows include the belly so the toes stay attached throughout the step.
+# Deep contact stance and a raised, bent far foot on passing frames.
 FEET = [
     """4 rssccccccccss
 6 ppppsssssspppp
-6 ppppb------ppppb""",
-    """4 rssccccccccss
-4 ppppssssssssssbbbbbb
-4 bpppb---------sbbbb""",
-    """4 rssccccccccsspp
-6 ssssbbbbss
+6 ppppb-----pppp""",
+    """4 rsppccccccssbb
+3 ppppp--------bbbbb
+2 ppppb----------bbbbb""",
+    """4 rssccccccssppp
+7 sssbbbb---pp
 10 bbbbb""",
-    """4 rssccccccccss
-5 bbbbsssssssssspppp
-5 bbbbb--------spppp""",
-    """4 rssccccccccss
-6 bbsssspppp
-12 ppppb""",
+    """4 rssbbccccccssp
+4 bbbbb--------ppppp
+4 bbbbb---------ppppb""",
+    """4 rbbbcccccccss
+3 bbbb----pppp
+11 ppppb""",
 ]
 SLEEP = blank()
 lines(SLEEP,13,"""
@@ -160,29 +167,20 @@ def sprite(state,frame):
         return g
     g=BASE.copy()
     if state=='puffed':
+        g[13:]=blank()[13:]
         lines(g,13,PUFF)
-        put(g,20,11,'eeewwc eweccc')
-        put(g,21,14,'--cbbbc --ccbcc cccckcc ckcckcc cckkkcc ckcckcc')
     if state=='bursting':
-        lines(g,10,BIG)
-        put(g,21,13,'--cbbbcc --ccbccp cccckccpp ckcckccpp cckkkcccc ckcckcccc')
-
-    if state!='calm':
-        put(g,13,23,'cckpppks ckppppb cckbb cccs')
+        g[11:]=blank()[11:]
+        lines(g,11,BIG)
+        g=['.'*32]+g[:-1]
     if low:
         g=['.'*32]+g[:-1]
     g[27:] = ['.'*32]*5
     lines(g,27,FEET[frame])
-    if frame in (1,3):
-        n=STATES.index(state)
-        for y in (28,29):
-            row=g[y]
-            g[y]=row[:14]+row[14+n:]+'.'*n
-        if n==0:
-            put(g,21,27,'bb' if frame==1 else 'p')
     g=rim(g)
     if state=='bursting':
-        put(g,27,2+int(low),'-dd dwad daad dad d')
+        x,y=((0,2) if low else (0,0))
+        put(g,x,y,'--d -dad -dad dwaad daaad -ddd')
     return g
 
 def save(im,path):
@@ -190,6 +188,22 @@ def save(im,path):
     im.save(path)
 
 def tray(state):
+    g=blank(16)
+    # Grow each cheek one pixel per step, mirrored across the nose.
+    top=['---oo','--oppo','--oppooo','---oooww']
+    halves={
+        'calm':['---oocow','---oeecw','---ceecw','---cppcb','---cckck','----cckk','-----ssc'],
+        'puffed':['---oocow','--ooeecw','--cceecw','--cppccb','--pbpkck','--cccckk','--sccccc','---sssss'],
+        'bursting':['--ooeeow','-cooccew','-ccceecc','-cpppccb','-pbppkck','-ppccckk','-scccccc','-ssccccc','---sssss'],
+    }
+    if state=='asleep':
+        return sleep_tray()
+    for y,h in enumerate(top+halves[state],2):
+        h=h.ljust(8,'-')
+        put(g,0,y,h+h[::-1])
+    return render(rim(g))
+
+def sleep_tray():
     g=blank(16)
     lines(g,2,"""
 3 oo------oo
@@ -205,20 +219,11 @@ def tray(state):
 4 sccccccs
 6 ssss
 """)
-    put(g,5,10,'kckkck ckkkkc')
-    if state in ('puffed','bursting'):
-        put(g,1,8,'-c----------c cpbp------pbpc cppc------cppc sccc------cccs -scc------ccs --ssssssssss')
-    if state=='bursting':
-        put(g,3,6,'ee------ee ooee--eeoo eecc--ccee')
-        put(g,12,2,'.. .. ..')
-    elif state=='asleep':
-        put(g,3,7,'eoooowoooe ceecwwceec')
-        put(g,11,2,'... ... ...')
-    g=rim(g)
-    if state=='bursting':
-        put(g,13,1,'-d dad da d')
-    if state=='asleep':
-        put(g,12,0,'kkk --k -k kkk')
+    put(g,5,10,'cckkcc cckkcc')
+    put(g,3,7,'ccccwwcccc eeccwwccee')
+    put(g,10,2,'.... .... .... ...')
+    g=rim(['.'*16]+g[:-1])
+    put(g,12,0,'kkkk --k -k kkkk')
     return render(g)
 
 def app():
@@ -286,6 +291,7 @@ def icons():
 def build():
     icons()
     sheet=Image.new('RGB',(1400,1024),'#FFF8EC')
+    silhouettes=Image.new('RGB',(1024,256),'#FFF8EC')
     draw=ImageDraw.Draw(sheet)
     for j,state in enumerate(STATES):
         draw.text((12,128+j*256),state,fill='#502539',font=ImageFont.load_default(23),anchor='lm')
@@ -297,12 +303,15 @@ def build():
             save(im,ROOT/'native'/name)
             save(big,ROOT/'x8'/name)
             sheet.paste(big,(120+i*256,j*256),big)
+            if not i:
+                silhouettes.paste('#502539',(256*j,0,256*j+256,256),big.getchannel('A'))
             if i:
                 bg=Image.new('RGB',big.size,'#FFF8EC')
                 bg.paste(big,mask=big)
                 frames.append(bg)
         frames[0].save(ROOT/f'walk_preview_{state}.gif',save_all=True,
                        append_images=frames[1:],duration=[170,160,170,170],loop=0)
+    silhouettes.save(ROOT/'silhouette_sheet.png')
     sheet.save(ROOT/'contact_sheet.png')
 
 if __name__=='__main__':

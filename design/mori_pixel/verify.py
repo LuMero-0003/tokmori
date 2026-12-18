@@ -65,6 +65,8 @@ def icon(im,path,sizes):
 
 assert len(list((ROOT/'native').glob('*.png')))==20
 assert len(list((ROOT/'x8').glob('*.png')))==20
+sil=Image.open(ROOT/'silhouette_sheet.png')
+assert sil.size==(1024,256)
 sheet=Image.open(ROOT/'contact_sheet.png')
 assert sheet.size==(1400,1024)
 for j,state in enumerate(STATES):
@@ -83,8 +85,25 @@ for j,state in enumerate(STATES):
         bg.paste(big,mask=big)
         x,y=120+256*i,256*j
         exact(bg,sheet.crop((x,y,x+256,y+256)),name)
-        if i:
+        if not i:
+            mask=Image.new('RGB',big.size,'#FFF8EC')
+            mask.paste('#502539',(0,0,256,256),big.getchannel('A'))
+            exact(mask,sil.crop((256*j,0,256*j+256,256)),state)
+            if j<3:
+                assert native.crop((0,14,32,22)).getbbox()[2]==(26,30,32)[j]
+        else:
             frames.append(bg)
+            if j<3:
+                feet=[x for x,t in enumerate(grid[29]) if t in 'pb']
+                if i in (1,3):
+                    assert feet[-1]-feet[0]>=12
+                    assert grid[29][feet[0]]==('p' if i==1 else 'b')
+                else:
+                    assert feet[-1]-feet[0]<=5
+            if state=='bursting':
+                drop=[(x,y) for y,row in enumerate(grid) for x,t in enumerate(row) if t=='d']
+                assert min(y for x,y in drop)==(0 if i%2 else 2)
+                assert sum(row[:5].count('w') for row in grid[:8])==1
     assert [h-heights[0] for h in heights[1:]]==([0,0,1,1] if state=='asleep' else [0,1,0,1])
     assert len({im.tobytes() for im in frames})==4
     with Image.open(ROOT/f'walk_preview_{state}.gif') as gif:
@@ -95,10 +114,13 @@ for j,state in enumerate(STATES):
             exact(gif,im,(state,idx))
     stem='tray/tray_'+state
     t=read(stem+'.png',16)
+    if j<3:
+        assert t.crop((0,10,16,11)).getbbox()==(2-j,0,14+j,1)
     exact(read(stem+'_x16.png',256),t.resize((256,256),NN),stem)
     icon(t,stem+'.ico',(16,24,32,48))
 app=read('app_icon_32.png',32)
 exact(read('app_icon_1024.png',1024),app.resize((1024,1024),NN),'app')
 icon(app,'app_icon.ico',(16,32,48,256))
 assert len(seen)<=12
-print(f'PASS: 20 native + 20 exact x8, {len(seen)} opaque colors, binary alpha, y=30, outlines, clusters, bob, sheet, 4 GIFs, 5 icon sets.')
+print(f'PASS: 20 native + 20 exact x8, {len(seen)} opaque colors, binary alpha, y=30, outlines, clusters, bob, stride, drop, both sheets, 4 GIFs, 5 icon sets.')
+
