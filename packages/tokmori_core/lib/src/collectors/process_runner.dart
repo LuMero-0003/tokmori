@@ -51,6 +51,16 @@ class ExecutableNotFound implements Exception {
 /// - On timeout kills the whole tree (`taskkill /T /F` on Windows).
 ProcessRunner defaultProcessRunner() => _run;
 
+/// Captured output per stream is truncated after this many bytes; the rest
+/// is read and dropped so the child never blocks on a full pipe.
+const maxCapturedBytes = 1024 * 1024;
+
+/// How long to wait for stdout/stderr to close after the process exited.
+const _pipeGrace = Duration(seconds: 2);
+
+/// Limit for each helper command (taskkill, the orphan query).
+const _helperTimeout = Duration(seconds: 10);
+
 Future<ProcessOutput> _run(
   String executable,
   List<String> args, {
@@ -65,6 +75,12 @@ Future<ProcessOutput> _run(
   final ext = p.extension(resolved).toLowerCase();
   final viaShell = Platform.isWindows && (ext == '.cmd' || ext == '.bat');
 
+  // One deadline for the whole run, started before the process so that
+  // feeding stdin cannot postpone it.
+  final deadline = Completer<void>();
+  final timer = Timer(timeout, deadline.complete);
+  final startedAt = DateTime.now().toUtc();
+
   final Process process;
   try {
     process = await Process.start(
@@ -75,17 +91,17 @@ Future<ProcessOutput> _run(
       runInShell: viaShell,
     );
   } on ProcessException catch (e) {
+    timer.cancel();
     // errorCode 2 = file not found (ENOENT / ERROR_FILE_NOT_FOUND).
     if (e.errorCode == 2) throw ExecutableNotFound(executable);
     rethrow;
   }
 
-  final out = StringBuffer();
-  final err = StringBuffer();
+  final out = _Capture();
+  final err = _Capture();
   final stopped = Completer<void>();
   final pending = StringBuffer();
   void onOut(String chunk) {
-    out.write(chunk);
     if (stopWhen == null || stopped.isCompleted) return;
     pending.write(chunk);
     final lines = pending.toString().split('\n');
@@ -95,66 +111,155 @@ Future<ProcessOutput> _run(
     if (lines.any((l) => stopWhen(l.trimRight()))) stopped.complete();
   }
 
-  final outDone = process.stdout
-      .transform(const Utf8Decoder(allowMalformed: true))
-      .listen(onOut)
-      .asFuture<void>();
-  final errDone = process.stderr
-      .transform(const Utf8Decoder(allowMalformed: true))
-      .listen(err.write)
-      .asFuture<void>();
+  final outSub = out.listen(process.stdout, onOut);
+  final errSub = err.listen(process.stderr, null);
+  final pipesClosed = Future.wait([
+    outSub.asFuture<void>(),
+    errSub.asFuture<void>(),
+  ]);
 
+  // Not awaited before the deadline: a child that never reads stdin must
+  // not keep us from timing out.
+  unawaited(_feedStdin(process, stdin, err));
+
+  Future<void> cancelPipes() async {
+    await outSub.cancel();
+    await errSub.cancel();
+  }
+
+  ProcessOutput result(int code, {bool timedOut = false}) => ProcessOutput(
+    exitCode: code,
+    stdout: out.text,
+    stderr: err.text,
+    timedOut: timedOut,
+  );
+
+  final outcome = await Future.any<_Outcome>([
+    process.exitCode.then(_Exited.new),
+    stopped.future.then((_) => const _Stopped()),
+    deadline.future.then((_) => const _TimedOut()),
+  ]);
+  timer.cancel();
+
+  switch (outcome) {
+    case _Stopped():
+      await killProcessTree(process);
+      await cancelPipes();
+      return result(0);
+    case _TimedOut():
+      await killProcessTree(process);
+      await cancelPipes();
+      return result(-1, timedOut: true);
+    case _Exited(:final code):
+      // Grandchildren may keep the pipes open; do not wait forever for them.
+      var closed = true;
+      await pipesClosed.timeout(
+        _pipeGrace,
+        onTimeout: () {
+          closed = false;
+          return const [];
+        },
+      );
+      if (!closed && Platform.isWindows) {
+        await _killOrphans(process.pid, startedAt);
+      }
+      await cancelPipes();
+      return result(code);
+  }
+}
+
+Future<void> _feedStdin(Process process, String? stdin, _Capture err) async {
   try {
     if (stdin != null) process.stdin.write(stdin);
     await process.stdin.close();
   } on Object catch (e) {
-    // The process may exit before reading stdin. Its exit code and output
-    // still describe what happened; note the failure in stderr.
-    err.writeln('[tokmori] stdin write failed: ${e.runtimeType}');
-  }
-
-  try {
-    final first = await Future.any<int?>([
-      process.exitCode,
-      stopped.future.then((_) => null),
-    ]).timeout(timeout);
-    if (first == null) {
-      await _killTree(process);
-      return ProcessOutput(
-        exitCode: 0,
-        stdout: out.toString(),
-        stderr: err.toString(),
-      );
-    }
-    final code = first;
-    // Grandchildren may keep the pipes open; do not wait forever for them.
-    await Future.wait([outDone, errDone])
-        .timeout(const Duration(seconds: 2), onTimeout: () => const []);
-    return ProcessOutput(
-      exitCode: code,
-      stdout: out.toString(),
-      stderr: err.toString(),
-    );
-  } on TimeoutException {
-    await _killTree(process);
-    return ProcessOutput(
-      exitCode: -1,
-      stdout: out.toString(),
-      stderr: err.toString(),
-      timedOut: true,
-    );
+    // The process may exit (or be killed) before reading stdin. Its exit
+    // code and output still describe what happened; note it in stderr.
+    err.note('[tokmori] stdin write failed: ${e.runtimeType}');
   }
 }
 
-Future<void> _killTree(Process process) async {
+sealed class _Outcome {
+  const _Outcome();
+}
+
+class _Exited extends _Outcome {
+  final int code;
+  const _Exited(this.code);
+}
+
+class _Stopped extends _Outcome {
+  const _Stopped();
+}
+
+class _TimedOut extends _Outcome {
+  const _TimedOut();
+}
+
+/// Decodes one output stream, keeping at most [maxCapturedBytes] bytes.
+class _Capture {
+  final _buf = StringBuffer();
+  var _bytes = 0;
+  var _truncated = false;
+
+  String get text => _truncated
+      ? '$_buf\n[tokmori] output truncated at $maxCapturedBytes bytes'
+      : _buf.toString();
+
+  void note(String line) => _buf.writeln(line);
+
+  StreamSubscription<String> listen(
+    Stream<List<int>> stream,
+    void Function(String chunk)? onChunk,
+  ) {
+    final capped = stream
+        .map((chunk) {
+          final room = maxCapturedBytes - _bytes;
+          if (room <= 0) {
+            _truncated = true;
+            return const <int>[];
+          }
+          if (chunk.length > room) {
+            _truncated = true;
+            _bytes = maxCapturedBytes;
+            return chunk.sublist(0, room);
+          }
+          _bytes += chunk.length;
+          return chunk;
+        })
+        .where((c) => c.isNotEmpty);
+    return capped.transform(const Utf8Decoder(allowMalformed: true)).listen((
+      s,
+    ) {
+      _buf.write(s);
+      onChunk?.call(s);
+    });
+  }
+}
+
+/// Kills [process] and its descendants (`taskkill /T /F` on Windows), then
+/// waits briefly for it to exit. Never throws: when [taskkill] cannot be
+/// run, fails or hangs, the process itself is killed directly.
+Future<void> killProcessTree(
+  Process process, {
+  String taskkill = 'taskkill',
+}) async {
   if (Platform.isWindows) {
-    final r = await Process.run('taskkill', [
-      '/T',
-      '/F',
-      '/PID',
-      '${process.pid}',
-    ]);
-    if (r.exitCode != 0) process.kill(ProcessSignal.sigkill);
+    var treeKilled = false;
+    try {
+      final r = await Process.run(taskkill, [
+        '/T',
+        '/F',
+        '/PID',
+        '${process.pid}',
+      ]).timeout(_helperTimeout);
+      treeKilled = r.exitCode == 0;
+    } on TimeoutException {
+      treeKilled = false;
+    } on ProcessException {
+      treeKilled = false;
+    }
+    if (!treeKilled) process.kill(ProcessSignal.sigkill);
   } else {
     process.kill(ProcessSignal.sigkill);
   }
@@ -162,6 +267,52 @@ Future<void> _killTree(Process process) async {
     const Duration(seconds: 5),
     onTimeout: () => -1,
   );
+}
+
+/// Best effort for Windows: after [parentPid] exited while its children
+/// still hold our pipes, kills the trees of its direct children that were
+/// created after [since]. Skipped when [parentPid] is in use again, so a
+/// reused pid never leads to killing unrelated processes.
+Future<void> _killOrphans(int parentPid, DateTime since) async {
+  final script =
+      "if (Get-Process -Id $parentPid -ErrorAction SilentlyContinue) { exit 0 }; "
+      "\$since = [datetime]::Parse('${since.toIso8601String()}')"
+      ".ToUniversalTime().AddSeconds(-1); "
+      "Get-CimInstance Win32_Process -Filter 'ParentProcessId=$parentPid' | "
+      r"Where-Object { $_.CreationDate.ToUniversalTime() -ge $since } | "
+      r"ForEach-Object { $_.ProcessId }";
+  final List<int> pids;
+  try {
+    final r = await Process.run('powershell', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      script,
+    ]).timeout(_helperTimeout);
+    if (r.exitCode != 0) return;
+    pids = [
+      for (final line in r.stdout.toString().split(RegExp(r'\s+')))
+        ?int.tryParse(line),
+    ];
+  } on TimeoutException {
+    return; // Could not list them in time; nothing more can be done safely.
+  } on ProcessException {
+    return; // No PowerShell: the orphans cannot be found.
+  }
+  for (final pid in pids) {
+    try {
+      await Process.run('taskkill', [
+        '/T',
+        '/F',
+        '/PID',
+        '$pid',
+      ]).timeout(_helperTimeout);
+    } on TimeoutException {
+      continue; // Try the remaining children.
+    } on ProcessException {
+      return; // taskkill missing: the others would fail the same way.
+    }
+  }
 }
 
 /// Absolute path for [executable], or null if it cannot be found.

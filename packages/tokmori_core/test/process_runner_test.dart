@@ -5,7 +5,27 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+import 'package:tokmori_core/src/collectors/process_runner.dart'
+    show killProcessTree;
 import 'package:tokmori_core/tokmori_core.dart';
+
+/// True when a process with [pid] is listed by `tasklist`. Fails the test
+/// when `tasklist` itself fails, so a broken check cannot pass silently.
+Future<bool> isAlive(Object pid) async {
+  final list = await Process.run('tasklist', [
+    '/FI',
+    'PID eq $pid',
+    '/NH',
+    '/FO',
+    'CSV',
+  ]);
+  expect(list.exitCode, 0, reason: 'tasklist must succeed');
+  return list.stdout.toString().contains('"$pid"');
+}
+
+/// Best-effort cleanup for a pid a test started.
+Future<void> forceKill(Object pid) =>
+    Process.run('taskkill', ['/F', '/T', '/PID', '$pid']);
 
 /// Exercises [defaultProcessRunner] with Windows built-ins and the Dart VM
 /// only. No real provider CLI is ever started.
@@ -83,14 +103,7 @@ Future<void> main() async {
     final pid = match!.group(1)!;
     // Give taskkill a moment to finish.
     await Future<void>.delayed(const Duration(seconds: 1));
-    final list = await Process.run('tasklist', [
-      '/FI',
-      'PID eq $pid',
-      '/NH',
-      '/FO',
-      'CSV',
-    ]);
-    expect(list.stdout.toString(), isNot(contains('"$pid"')));
+    expect(await isAlive(pid), isFalse);
   }, timeout: const Timeout(Duration(seconds: 60)));
 
   test('stopWhen stops reading and terminates the process', () async {
@@ -98,6 +111,7 @@ Future<void> main() async {
       ..writeAsStringSync('''
 import 'dart:io';
 Future<void> main() async {
+  stdout.writeln('PID \$pid');
   stdout.writeln('{"id":1}');
   stdout.writeln('{"id":2,"result":{}}');
   await stdout.flush();
@@ -115,5 +129,127 @@ Future<void> main() async {
     expect(o.exitCode, 0);
     expect(o.stdout, contains('"id":2'));
     expect(sw.elapsed, lessThan(const Duration(seconds: 30)));
+    // review #17: the process is really gone, not just abandoned.
+    final pid = RegExp(r'PID (\d+)').firstMatch(o.stdout)!.group(1)!;
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(await isAlive(pid), isFalse);
   }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test(
+    'review #3: a child that never reads a large stdin still times out',
+    () async {
+      final sw = Stopwatch()..start();
+      // ping never reads stdin; 8 MiB cannot fit into the pipe buffer.
+      final o = await run(
+        'ping',
+        ['-n', '60', '127.0.0.1'],
+        stdin: 'x' * (8 * 1024 * 1024),
+        timeout: const Duration(seconds: 3),
+      );
+      sw.stop();
+      expect(o.timedOut, isTrue);
+      expect(sw.elapsed, lessThan(const Duration(seconds: 20)));
+    },
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
+
+  test(
+    'review #3: killProcessTree falls back to kill when taskkill fails',
+    () async {
+      final p = await Process.start('ping', ['-n', '60', '127.0.0.1']);
+      final drain = p.stdout.drain<void>();
+      await killProcessTree(p, taskkill: 'tokmori-no-such-taskkill-xyz');
+      expect(await isAlive(p.pid), isFalse);
+      await drain;
+    },
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
+
+  test('review #4: a .cmd shim exits but its child keeps the pipes open -> '
+      'returns and kills the child', () async {
+    // 127.0.0.117 only marks this ping so the test can find it.
+    final shim = File(p.join(tmp.path, 'orphan.cmd'))
+      ..writeAsStringSync(
+        '@echo off\r\nstart /b ping -n 120 127.0.0.117\r\necho started\r\n',
+      );
+    Future<List<String>> markedPings() async {
+      final r = await Process.run('powershell', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\" | "
+            "Where-Object { \$_.CommandLine -like '*127.0.0.117*' } | "
+            r'ForEach-Object { $_.ProcessId }',
+      ]);
+      expect(r.exitCode, 0, reason: 'process query must succeed');
+      return r.stdout
+          .toString()
+          .split(RegExp(r'\s+'))
+          .where((l) => l.isNotEmpty)
+          .toList();
+    }
+
+    final sw = Stopwatch()..start();
+    final o = await run(
+      shim.path,
+      const [],
+      timeout: const Duration(seconds: 40),
+    );
+    sw.stop();
+    final left = await markedPings();
+    for (final pid in left) {
+      await forceKill(pid);
+    }
+    expect(o.timedOut, isFalse);
+    expect(o.exitCode, 0);
+    expect(o.stdout, contains('started'));
+    expect(sw.elapsed, lessThan(const Duration(seconds: 30)));
+    expect(left, isEmpty, reason: 'the orphaned child must be killed');
+  }, timeout: const Timeout(Duration(seconds: 90)));
+
+  test('review #4: captured output is capped at 1 MiB per stream', () async {
+    final script = File(p.join(tmp.path, 'flood.dart'))
+      ..writeAsStringSync('''
+import 'dart:io';
+Future<void> main() async {
+  final line = '\${'y' * 1023}\\n';
+  for (var i = 0; i < 3 * 1024; i++) {
+    stdout.write(line);
+    stderr.write(line);
+  }
+  await stdout.flush();
+  await stderr.flush();
+}
+''');
+    final o = await run(Platform.resolvedExecutable, [
+      script.path,
+    ], timeout: const Duration(seconds: 40));
+    expect(o.timedOut, isFalse);
+    expect(o.exitCode, 0);
+    // 1 MiB of output plus the truncation note.
+    expect(o.stdout.length, lessThanOrEqualTo(1024 * 1024 + 100));
+    expect(o.stdout.length, greaterThan(1000 * 1024));
+    expect(o.stdout, endsWith('output truncated at 1048576 bytes'));
+    expect(o.stderr.length, lessThanOrEqualTo(1024 * 1024 + 100));
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('.cmd shim in a path with spaces', () async {
+    final dir = Directory(p.join(tmp.path, 'with space'))..createSync();
+    final shim = File(p.join(dir.path, 'tool.cmd'))
+      ..writeAsStringSync('@echo off\r\necho shim says %1\r\n');
+    final o = await run(shim.path, ['hi']);
+    expect(o.exitCode, 0);
+    expect(o.stdout, contains('shim says hi'));
+  });
+
+  test('PATH with an extensionless POSIX shim next to .cmd picks the .cmd', () {
+    final dir = Directory(p.join(tmp.path, 'bin dir'))..createSync();
+    File(p.join(dir.path, 'tool')).writeAsStringSync('#!/bin/sh\necho x\n');
+    File(p.join(dir.path, 'tool.cmd')).writeAsStringSync('@echo x\r\n');
+    final found = resolveExecutable(
+      'tool',
+      env: {'Path': dir.path, 'PATHEXT': '.COM;.EXE;.BAT;.CMD'},
+    );
+    expect(found, p.join(dir.path, 'tool.cmd'));
+  });
 }
