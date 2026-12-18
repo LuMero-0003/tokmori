@@ -19,13 +19,15 @@ String alertTitle(AlertEvent e) {
   };
 }
 
-/// "35분 뒤 리셋돼요" for thresholds, current use for resets.
+/// "35분 뒤 리셋돼요" for thresholds, current use for resets. A reset time
+/// already past (the provider still reports the old use) says so.
 String alertBody(AlertEvent e, DateTime now) {
   final using = '지금 ${percentText(e.window.usedPercent)} 사용 중이에요';
   if (e.kind == AlertKind.reset) return using;
   final left = formatCountdown(e.window.resetAt, now);
   if (left.isEmpty) return using;
-  if (left == resetSoonText || left == resetPassedText) return '곧 리셋돼요';
+  if (left == resetPassedText) return '리셋 시각이 지나 갱신을 기다리고 있어요';
+  if (left == resetSoonText) return '곧 리셋돼요';
   return '$left 뒤 리셋돼요';
 }
 

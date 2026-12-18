@@ -166,22 +166,18 @@ void main() {
       resetSummary(const [ProviderId.codex], snaps, fixedNow),
       'Codex 갱신 대기',
     );
-    // Notifications keep their wording.
-    expect(
-      alertBody(
-        AlertEvent(
-          provider: ProviderId.codex,
-          window: w,
-          kind: AlertKind.threshold,
-          threshold: 80,
-        ),
-        fixedNow,
-      ),
-      '곧 리셋돼요',
+    AlertEvent alert(UsageWindow w) => AlertEvent(
+      provider: ProviderId.codex,
+      window: w,
+      kind: AlertKind.threshold,
+      threshold: 80,
     );
+    // A notification does not promise a reset that is already past.
+    expect(alertBody(alert(w), fixedNow), '리셋 시각이 지나 갱신을 기다리고 있어요');
     // Under a minute ahead is still "about to reset".
     final soon = win('5h', '5시간', 90, resetIn: const Duration(seconds: 30));
     expect(resetText(soon, fixedNow), '곧 갱신');
     expect(windowLine(soon, fixedNow), '5시간 90% 사용 · 곧 리셋');
+    expect(alertBody(alert(soon), fixedNow), '곧 리셋돼요');
   });
 }
