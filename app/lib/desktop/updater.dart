@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:io' as io show pid;
+import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
 import 'package:http/http.dart' as http;
@@ -15,9 +16,48 @@ class UpdateException implements Exception {
   final String message;
   const UpdateException(this.message);
 
+  /// Turns anything thrown while updating into a Korean message.
+  factory UpdateException.from(Object e) {
+    if (e is UpdateException) return e;
+    if (e is DownloadException) {
+      return UpdateException(switch (e.kind) {
+        DownloadFailure.network => '업데이트를 내려받지 못했어요',
+        DownloadFailure.timeout => '업데이트를 내려받는 시간이 너무 오래 걸렸어요',
+        DownloadFailure.status => '업데이트를 내려받지 못했어요 (${e.statusCode})',
+        DownloadFailure.redirect => '허용되지 않은 주소로 연결돼서 업데이트를 취소했어요',
+        DownloadFailure.tooLarge ||
+        DownloadFailure.size => '업데이트 파일 크기가 맞지 않아 취소했어요',
+      });
+    }
+    if (e is FormatException) {
+      return const UpdateException('업데이트 파일이 손상돼서 설치를 취소했어요');
+    }
+    if (e is FileSystemException) {
+      return const UpdateException('업데이트 파일을 쓰지 못했어요. 디스크 공간과 권한을 확인해 주세요');
+    }
+    if (e is ProcessException) {
+      return const UpdateException('업데이트를 시작하지 못했어요');
+    }
+    return const UpdateException('업데이트 중 문제가 생겼어요');
+  }
+
   @override
   String toString() => 'UpdateException($message)';
 }
+
+/// Hard limits for a release download and its contents.
+const maxZipBytes = 200 * 1024 * 1024;
+const maxChecksumBytes = 64 * 1024;
+const maxExtractedBytes = 600 * 1024 * 1024;
+const maxZipEntries = 5000;
+
+/// Fixed local names; nothing from the release ends up in a path.
+const payloadName = 'payload.zip';
+const scriptName = 'apply.cmd';
+const versionFileName = 'version.txt';
+const workDirPrefix = 'tokmori-update-';
+
+String windowsZipName(String version) => 'tokenmori-$version-windows-x64.zip';
 
 /// True when the exe runs from a Flutter `build\` output (a dev run).
 bool isDevBuildPath(String exePath) {
@@ -25,43 +65,184 @@ bool isDevBuildPath(String exePath) {
   return norm.contains(r'\build\windows\');
 }
 
-/// A `.cmd` that waits for [pid] to exit, copies [stagingDir] over
-/// [installDir], restarts [exePath], removes the staging dir and itself.
-String buildUpdateScript({
+/// The install folder and the siblings the swap uses. All of them sit in
+/// the same parent folder, so the swap is a pair of renames on one volume.
+class InstallLayout {
+  InstallLayout(this.exePath);
+
+  final String exePath;
+  String get installDir => p.dirname(exePath);
+  String get exeName => p.basename(exePath);
+  String get parentDir => p.dirname(installDir);
+  String get _base => p.basename(installDir);
+
+  /// The new version, fully extracted, waiting to be renamed in.
+  String get stagingDir => p.join(parentDir, '$_base.update-new');
+
+  /// The previous version after the swap; removed at the next good start.
+  String get backupDir => p.join(parentDir, '$_base.update-old');
+
+  /// Written by the script when the swap failed; holds the version.
+  String get failedMarker => p.join(parentDir, '$_base.update-failed');
+}
+
+/// Deletes [dir] recursively, but only if it is exactly [expected] and a
+/// real folder (not a link), so a bad path can never widen a delete.
+void deleteOwnedDir(String dir, {required String expected}) {
+  if (!p.equals(p.normalize(dir), p.normalize(expected))) {
+    throw StateError('refusing to delete $dir');
+  }
+  if (FileSystemEntity.isLinkSync(dir)) {
+    throw StateError('refusing to delete a link: $dir');
+  }
+  final d = Directory(dir);
+  if (d.existsSync()) d.deleteSync(recursive: true);
+}
+
+/// Deletes a per-update work folder: a direct child of [tempRoot] whose
+/// name starts with [workDirPrefix].
+void deleteWorkDir(String dir, {required String tempRoot}) {
+  final ok =
+      p.equals(p.dirname(p.normalize(dir)), p.normalize(tempRoot)) &&
+      p.basename(dir).startsWith(workDirPrefix);
+  if (!ok) throw StateError('refusing to delete $dir');
+  deleteOwnedDir(dir, expected: dir);
+}
+
+/// The swap script. It contains no paths: everything comes from the
+/// environment (see [updateScriptEnvironment]), so release data or unusual
+/// characters in paths cannot change what the script does.
+///
+/// It waits for the app (TM_PID) to exit, renames the install folder to
+/// the backup name and the staged folder to the install name, then starts
+/// the new exe. If either rename fails the old folder is put back, a
+/// failure marker is written and the old exe is started again.
+const updateScript = r'''@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+rem Tokenmori self-update. Inputs: TM_PID TM_INSTALL TM_NEW TM_OLD TM_EXE
+rem TM_FAILED TM_VERSION TM_WORK TM_TRIES (see updater.dart).
+set /a WAITED=0
+:wait
+tasklist /FI "PID eq %TM_PID%" /NH 2>NUL | find " %TM_PID% " >NUL
+if errorlevel 1 goto gone
+set /a WAITED+=1
+if %WAITED% GEQ 120 goto abandon
+ping -n 2 127.0.0.1 >NUL
+goto wait
+:gone
+if not exist "%TM_NEW%\%TM_EXE%" goto untouched
+if exist "%TM_OLD%" rmdir /s /q "%TM_OLD%"
+if exist "%TM_OLD%" goto untouched
+set /a N=0
+:backup
+move "%TM_INSTALL%" "%TM_OLD%" >NUL 2>&1
+if not errorlevel 1 goto install
+set /a N+=1
+if %N% GEQ %TM_TRIES% goto untouched
+ping -n 2 127.0.0.1 >NUL
+goto backup
+:install
+move "%TM_NEW%" "%TM_INSTALL%" >NUL 2>&1
+if errorlevel 1 goto restore
+goto launch
+:restore
+set /a N=0
+:restore_try
+move "%TM_OLD%" "%TM_INSTALL%" >NUL 2>&1
+if not errorlevel 1 goto untouched
+set /a N+=1
+if %N% GEQ 30 goto failed
+ping -n 2 127.0.0.1 >NUL
+goto restore_try
+:untouched
+if exist "%TM_NEW%" rmdir /s /q "%TM_NEW%"
+:failed
+>"%TM_FAILED%" echo %TM_VERSION%
+:launch
+rem "(goto)" ends the batch first, so the started app does not inherit an
+rem open handle to this file. Ending the batch also restores the starting
+rem folder (the work folder), hence the cd after it.
+(goto) 2>NUL & cd /d "%TEMP%" & start "" /d "%TM_INSTALL%" /b "%TM_INSTALL%\%TM_EXE%" & rmdir /s /q "%TM_WORK%"
+:abandon
+if exist "%TM_NEW%" rmdir /s /q "%TM_NEW%"
+(goto) 2>NUL & cd /d "%TEMP%" & rmdir /s /q "%TM_WORK%"
+''';
+
+/// Inputs of [updateScript].
+Map<String, String> updateScriptEnvironment({
   required int pid,
-  required String stagingDir,
-  required String installDir,
-  required String exePath,
-}) {
-  return [
-    '@echo off',
-    'chcp 65001 >NUL',
-    'setlocal',
-    ':wait',
-    'tasklist /FI "PID eq $pid" /NH 2>NUL | find " $pid " >NUL',
-    'if not errorlevel 1 (',
-    '  timeout /t 1 /nobreak >NUL',
-    '  goto wait',
-    ')',
-    'robocopy "$stagingDir" "$installDir" /E /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >NUL',
-    'set RC=%ERRORLEVEL%',
-    'start "" "$exePath"',
-    'if %RC% LSS 8 rmdir /S /Q "$stagingDir"',
-    '(goto) 2>NUL & del "%~f0"',
-    '',
-  ].join('\r\n');
+  required InstallLayout layout,
+  required String version,
+  required String workDir,
+  int renameTries = 20,
+}) => {
+  'TM_PID': '$pid',
+  'TM_INSTALL': layout.installDir,
+  'TM_NEW': layout.stagingDir,
+  'TM_OLD': layout.backupDir,
+  'TM_EXE': layout.exeName,
+  'TM_FAILED': layout.failedMarker,
+  'TM_VERSION': version,
+  'TM_WORK': workDir,
+  'TM_TRIES': '$renameTries',
+};
+
+typedef ScriptLauncher = Future<void> Function(
+  String scriptPath,
+  Map<String, String> environment,
+  String workingDirectory,
+);
+
+Future<void> launchDetachedScript(
+  String scriptPath,
+  Map<String, String> environment,
+  String workingDirectory,
+) async {
+  await Process.start(
+    'cmd.exe',
+    ['/d', '/c', scriptPath],
+    mode: ProcessStartMode.detached,
+    environment: environment,
+    workingDirectory: workingDirectory,
+  );
 }
 
-typedef ScriptLauncher = Future<void> Function(String scriptPath);
+/// A verified download waiting in its own work folder.
+class PreparedUpdate {
+  final String version;
+  final String workDir;
 
-Future<void> launchDetachedScript(String scriptPath) async {
-  await Process.start('cmd.exe', [
-    '/c',
-    scriptPath,
-  ], mode: ProcessStartMode.detached);
+  /// SHA-256 of `payload.zip`, checked again right before the swap.
+  final String sha256;
+
+  const PreparedUpdate({
+    required this.version,
+    required this.workDir,
+    required this.sha256,
+  });
+
+  String get zipPath => p.join(workDir, payloadName);
+
+  Map<String, Object> toJson() => {
+    'version': version,
+    'workDir': workDir,
+    'sha256': sha256,
+  };
+
+  static PreparedUpdate? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final v = json['version'];
+    final w = json['workDir'];
+    final h = json['sha256'];
+    if (v is! String || w is! String || h is! String) return null;
+    if (parseReleaseVersion(v) != v) return null;
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(h)) return null;
+    return PreparedUpdate(version: v, workDir: w, sha256: h);
+  }
 }
 
-/// Checks GitHub Releases and stages a verified Windows update.
+/// Checks GitHub Releases, downloads and verifies a Windows update, and
+/// swaps it in through [updateScript].
 class Updater {
   Updater({
     required this.client,
@@ -70,22 +251,26 @@ class Updater {
     String? tempDir,
     int? pid,
     ScriptLauncher? launch,
-  }) : exePath = exePath ?? Platform.resolvedExecutable,
+    this.renameTries = 20,
+  }) : layout = InstallLayout(exePath ?? Platform.resolvedExecutable),
        tempDir = tempDir ?? Directory.systemTemp.path,
        pid = pid ?? io.pid,
        _launch = launch ?? launchDetachedScript;
 
   final http.Client client;
   final String currentVersion;
-  final String exePath;
+  final InstallLayout layout;
   final String tempDir;
   final int pid;
+  final int renameTries;
   final ScriptLauncher _launch;
 
-  String get installDir => p.dirname(exePath);
-  String get workDir => p.join(tempDir, 'tokmori-update');
+  String get exePath => layout.exePath;
+  String get installDir => layout.installDir;
 
-  /// Newer release with a Windows zip, or null (also on any failure).
+  bool isNewer(String version) => compareVersions(version, currentVersion) > 0;
+
+  /// Newer release with both Windows assets, or null (also on any failure).
   Future<ReleaseInfo?> check() async {
     if (githubOwner.isEmpty) return null;
     final r = await fetchLatestRelease(
@@ -93,97 +278,192 @@ class Updater {
       owner: githubOwner,
       repo: githubRepo,
     );
-    if (r == null) return null;
-    if (compareVersions(r.version, currentVersion) <= 0) return null;
-    if (pickAsset(r, suffix: windowsZipSuffix) == null) return null;
+    if (r == null || !isNewer(r.version)) return null;
+    if (assetNamed(r, windowsZipName(r.version)) == null ||
+        assetNamed(r, checksumsAssetName) == null) {
+      return null;
+    }
     return r;
   }
 
   /// Null when self-update is allowed, else the Korean reason.
   String? whyCannotInstall() {
     if (isDevBuildPath(exePath)) return '개발 빌드에서는 자동 업데이트를 하지 않아요';
-    final probe = File(p.join(installDir, '.tokmori-write-test'));
-    try {
-      probe.writeAsStringSync('ok');
-      probe.deleteSync();
-      return null;
-    } on FileSystemException {
-      return '설치 폴더에 쓸 수 없어 자동 업데이트를 할 수 없어요';
+    for (final dir in [installDir, layout.parentDir]) {
+      final probe = File(p.join(dir, '.tokmori-write-test-$pid'));
+      try {
+        probe.writeAsStringSync('ok');
+        probe.deleteSync();
+      } on FileSystemException {
+        return '설치 폴더에 쓸 수 없어 자동 업데이트를 할 수 없어요';
+      }
     }
+    return null;
   }
 
-  /// Downloads, verifies and extracts [r], writes the swap script and
-  /// starts it. The caller exits the app right after this returns.
-  Future<void> install(ReleaseInfo r) async {
+  /// Downloads and verifies [r] into a new work folder.
+  Future<PreparedUpdate> prepare(ReleaseInfo r) async {
     final why = whyCannotInstall();
     if (why != null) throw UpdateException(why);
-    final zipAsset = pickAsset(r, suffix: windowsZipSuffix);
-    final sumsAsset = pickAsset(r, suffix: checksumsAssetName);
+    if (parseReleaseVersion(r.version) != r.version || !isNewer(r.version)) {
+      throw const UpdateException('설치할 수 없는 버전이에요');
+    }
+    final zipAsset = assetNamed(r, windowsZipName(r.version));
+    final sumsAsset = assetNamed(r, checksumsAssetName);
     if (zipAsset == null || sumsAsset == null) {
       throw const UpdateException('릴리스에 업데이트 파일이 없어요');
     }
-
-    final work = Directory(workDir)..createSync(recursive: true);
-    final sums = await _download(sumsAsset.url);
-    final expected = sha256For(utf8.decode(sums), zipAsset.name);
-    if (expected == null) {
-      throw const UpdateException('업데이트 파일의 체크섬을 찾지 못했어요');
-    }
-    final zipBytes = await _download(zipAsset.url);
-    final zipFile = File(p.join(work.path, zipAsset.name));
-    if (!verifySha256(zipBytes, expected)) {
-      if (zipFile.existsSync()) zipFile.deleteSync();
-      throw const UpdateException('업데이트 파일 검증에 실패해서 설치를 취소했어요');
-    }
-    zipFile.writeAsBytesSync(zipBytes);
-
-    final staging = Directory(p.join(work.path, 'staging-${r.version}'));
-    if (staging.existsSync()) staging.deleteSync(recursive: true);
-    staging.createSync(recursive: true);
-    final archive = ZipDecoder().decodeBytes(zipBytes);
-    extractArchiveToDiskSync(archive, staging.path, throwOnError: true);
-    zipFile.deleteSync();
-
-    final root = _contentRoot(staging);
-    final exeName = p.basename(exePath);
-    if (!File(p.join(root.path, exeName)).existsSync()) {
-      staging.deleteSync(recursive: true);
-      throw UpdateException('업데이트 파일에 $exeName 이 없어요');
+    if (zipAsset.size > maxZipBytes || sumsAsset.size > maxChecksumBytes) {
+      throw const UpdateException('업데이트 파일 크기가 맞지 않아 취소했어요');
     }
 
-    final script = File(p.join(work.path, 'apply-${r.version}.cmd'));
-    script.writeAsStringSync(
-      buildUpdateScript(
-        pid: pid,
-        stagingDir: root.path,
-        installDir: installDir,
-        exePath: exePath,
-      ),
-    );
-    await _launch(script.path);
-  }
-
-  /// The zip may hold the files directly or inside one top-level folder.
-  Directory _contentRoot(Directory staging) {
-    final entries = staging.listSync();
-    if (entries.length == 1 && entries.single is Directory) {
-      return entries.single as Directory;
-    }
-    return staging;
-  }
-
-  Future<List<int>> _download(Uri url) async {
-    final http.Response res;
+    final work = Directory(tempDir).createTempSync(workDirPrefix);
     try {
-      res = await client.get(url).timeout(const Duration(minutes: 5));
-    } on http.ClientException {
-      throw const UpdateException('업데이트를 내려받지 못했어요');
-    } on TimeoutException {
-      throw const UpdateException('업데이트를 내려받는 시간이 너무 오래 걸렸어요');
+      final sums = BytesBuilder(copy: false);
+      await downloadHashed(
+        client,
+        sumsAsset.url,
+        sums.add,
+        maxBytes: maxChecksumBytes,
+        expectedBytes: sumsAsset.size,
+      );
+      final expected = sha256For(utf8.decode(sums.takeBytes()), zipAsset.name);
+      if (expected == null) {
+        throw const UpdateException('업데이트 파일의 체크섬을 찾지 못했어요');
+      }
+
+      final zip = File(p.join(work.path, payloadName));
+      final sink = zip.openSync(mode: FileMode.writeOnly);
+      final String actual;
+      try {
+        actual = await downloadHashed(
+          client,
+          zipAsset.url,
+          (chunk) => sink.writeFromSync(chunk),
+          maxBytes: maxZipBytes,
+          expectedBytes: zipAsset.size,
+        );
+      } finally {
+        sink.closeSync();
+      }
+      if (actual != expected) {
+        throw const UpdateException('업데이트 파일 검증에 실패해서 설치를 취소했어요');
+      }
+      return PreparedUpdate(
+        version: r.version,
+        workDir: work.path,
+        sha256: actual,
+      );
+    } on Object {
+      _deleteWork(work.path);
+      rethrow;
     }
-    if (res.statusCode != 200) {
-      throw UpdateException('업데이트를 내려받지 못했어요 (${res.statusCode})');
+  }
+
+  /// Re-verifies [u], extracts it next to the install folder and starts the
+  /// swap script. [stillWanted] is asked last, right before the script
+  /// starts; when it says no, nothing is started and the staging folder is
+  /// removed. Returns whether the script was started (the caller then exits).
+  Future<bool> apply(PreparedUpdate u, {bool Function()? stillWanted}) async {
+    final why = whyCannotInstall();
+    if (why != null) throw UpdateException(why);
+    if (!isNewer(u.version)) {
+      throw const UpdateException('이미 같거나 더 새 버전이에요');
     }
-    return res.bodyBytes;
+    final zip = File(u.zipPath);
+    if (!zip.existsSync() || zip.lengthSync() > maxZipBytes) {
+      throw const UpdateException('받아 둔 업데이트 파일이 없어요');
+    }
+    if (await sha256OfStream(zip.openRead()) != u.sha256) {
+      throw const UpdateException('받아 둔 업데이트 파일이 바뀌어서 설치를 취소했어요');
+    }
+
+    final staging = layout.stagingDir;
+    deleteOwnedDir(staging, expected: layout.stagingDir);
+    try {
+      _extract(zip.path, staging);
+      if (!File(p.join(staging, layout.exeName)).existsSync()) {
+        throw UpdateException('업데이트 파일에 ${layout.exeName} 이 없어요');
+      }
+      final versionFile = File(p.join(staging, versionFileName));
+      final payloadVersion = versionFile.existsSync()
+          ? versionFile.readAsStringSync().trim()
+          : null;
+      if (payloadVersion != u.version) {
+        throw const UpdateException('업데이트 파일의 버전이 릴리스와 달라서 취소했어요');
+      }
+      if (stillWanted != null && !stillWanted()) {
+        deleteOwnedDir(staging, expected: layout.stagingDir);
+        return false;
+      }
+      final script = File(p.join(u.workDir, scriptName));
+      script.writeAsStringSync(updateScript.replaceAll('\n', '\r\n'));
+      await _launch(
+        script.path,
+        updateScriptEnvironment(
+          pid: pid,
+          layout: layout,
+          version: u.version,
+          workDir: u.workDir,
+          renameTries: renameTries,
+        ),
+        u.workDir,
+      );
+      return true;
+    } on Object {
+      deleteOwnedDir(staging, expected: layout.stagingDir);
+      rethrow;
+    }
+  }
+
+  /// Removes a prepared download that will not be installed.
+  void discard(PreparedUpdate u) => _deleteWork(u.workDir);
+
+  /// Version the last swap failed for (and clears the marker), or null.
+  String? takeFailedVersion() {
+    final marker = File(layout.failedMarker);
+    if (!marker.existsSync()) return null;
+    final text = marker.readAsStringSync().trim();
+    marker.deleteSync();
+    return parseReleaseVersion(text) ?? '?';
+  }
+
+  /// After a successful start of a swapped-in version: drops the backup.
+  void removeBackup() =>
+      deleteOwnedDir(layout.backupDir, expected: layout.backupDir);
+
+  void _deleteWork(String dir) => deleteWorkDir(dir, tempRoot: tempDir);
+
+  void _extract(String zipPath, String outDir) {
+    final input = InputFileStream(zipPath);
+    try {
+      final archive = ZipDecoder().decodeStream(input, verify: true);
+      if (archive.length > maxZipEntries) {
+        throw const UpdateException('업데이트 파일이 너무 커서 취소했어요');
+      }
+      var total = 0;
+      for (final f in archive) {
+        final name = f.name.replaceAll('\\', '/');
+        if (f.isSymbolicLink ||
+            name.startsWith('/') ||
+            name.contains(':') ||
+            name.split('/').contains('..')) {
+          throw const UpdateException('업데이트 파일에 허용되지 않는 항목이 있어요');
+        }
+        total += f.size;
+        if (total > maxExtractedBytes) {
+          throw const UpdateException('업데이트 파일이 너무 커서 취소했어요');
+        }
+      }
+      Directory(outDir).createSync(recursive: true);
+      extractArchiveToDiskSync(
+        archive,
+        outDir,
+        throwOnError: true,
+        maxSize: maxExtractedBytes,
+      );
+    } finally {
+      input.closeSync();
+    }
   }
 }

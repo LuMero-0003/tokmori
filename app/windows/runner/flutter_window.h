@@ -2,7 +2,9 @@
 #define RUNNER_FLUTTER_WINDOW_H_
 
 #include <flutter/dart_project.h>
+#include <flutter/encodable_value.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
@@ -23,11 +25,21 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  // Lets the window close for real: WM_CLOSE is no longer turned into a
+  // "closeRequested" call to Dart.
+  void AllowCloseAndClose();
+
   // The project to run.
   flutter::DartProject project_;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // "tokmori/window": Dart <-> runner window control (close, quit, show).
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+
+  // Set once Dart asked to quit (or Windows is ending the session).
+  bool close_allowed_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

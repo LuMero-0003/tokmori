@@ -12,6 +12,7 @@ import 'package:tray_manager/tray_manager.dart' as tray;
 
 import 'app_state.dart';
 import 'desktop/dashboard_page.dart';
+import 'desktop/native_shell.dart';
 import 'desktop/notifier.dart';
 import 'desktop/settings_page.dart';
 import 'desktop/tray_controller.dart';
@@ -48,11 +49,15 @@ class TokmoriApp extends ConsumerStatefulWidget {
 
 class _TokmoriAppState extends ConsumerState<TokmoriApp> {
   final _navigatorKey = GlobalKey<NavigatorState>();
+  final _shell = NativeShell();
   WindowController? _window;
+  Timer? _windowRetry;
+  int? _hwnd;
   TrayController? _tray;
   AlertService? _alerts;
   tray.Menu? _widgetMenu;
   final List<tray.MenuItem> _widgetMenuItems = [];
+  bool _quitting = false;
 
   @override
   void initState() {
@@ -63,26 +68,31 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
   }
 
   Future<void> _initDesktop() async {
-    final w = await resolveAppWindow();
+    // Every close of the window (X, Alt+F4, taskbar, WM_CLOSE) lands here;
+    // the app only exits through _quit.
+    _shell.listen(
+      onCloseRequested: () async {
+        if (_window != null) await _switchMode(WindowMode.widget);
+      },
+      onShowDashboard: () => _switchMode(WindowMode.dashboard),
+    );
+    _hwnd = await _shell.windowHandle();
     if (!mounted) return;
-    if (w == null) {
-      stderr.writeln('window: app window not found; window modes disabled');
-    } else {
-      _window = WindowController(
-        w,
-        readSettings: () => ref.read(settingsProvider),
-        writeSettings: (s) => ref.read(settingsProvider.notifier).set(s),
-        onVisibilityChanged: (v) =>
-            ref.read(appVisibleProvider.notifier).set(v),
-      )..onCloseToWidget = () => _switchMode(WindowMode.widget);
-      await _window!.setMode(ref.read(settingsProvider).lastMode);
+    if (!await _attachWindow()) {
+      logNoWindow();
+      // Keep trying in the background; until then the UI stays a plain
+      // dashboard (see build) instead of a widget inside a big window.
+      _windowRetry = Timer.periodic(const Duration(seconds: 3), (t) async {
+        if (_window != null || !mounted) return t.cancel();
+        if (await _attachWindow(timeout: Duration.zero)) t.cancel();
+      });
     }
 
     final t = TrayController(
       onDashboard: () => _switchMode(WindowMode.dashboard),
       onWidget: () => _switchMode(WindowMode.widget),
       onRefresh: _refresh,
-      onQuit: _quit,
+      onQuit: () => unawaited(_quit()),
       onToggle: () => _window?.toggleVisible(),
     );
     if (t.init()) _tray = t;
@@ -99,19 +109,41 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
     final info = await PackageInfo.fromPlatform();
     if (!mounted) return;
     final updates = ref.read(updateProvider.notifier)
-      ..dashboardVisible = () =>
-          ref.read(settingsProvider).lastMode == WindowMode.dashboard &&
-          ref.read(appVisibleProvider);
-    updates.start(
+      ..isHidden = _isHidden
+      ..notify = _notify;
+    await updates.start(
       Updater(
         client: ref.read(httpClientProvider),
         currentVersion: info.version,
       ),
       onReadyToExit: () {
         unawaited(_notify('토큰모리 업데이트', '새 버전으로 바꾸고 다시 켤게요'));
-        Timer(const Duration(milliseconds: 800), _quit);
+        unawaited(_quit());
       },
     );
+  }
+
+  /// Wraps the runner's window once nativeapi can see it.
+  Future<bool> _attachWindow({
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
+    final w = await resolveAppWindow(hwnd: _hwnd, timeout: timeout);
+    if (w == null || !mounted || _window != null || _quitting) return false;
+    final c = WindowController(
+      w,
+      readSettings: () => ref.read(settingsProvider),
+      writeSettings: (s) => ref.read(settingsProvider.notifier).set(s),
+      onVisibilityChanged: (v) => ref.read(appVisibleProvider.notifier).set(v),
+    )..onCloseToWidget = () => _switchMode(WindowMode.widget);
+    setState(() => _window = c);
+    await c.setMode(ref.read(settingsProvider).lastMode);
+    return true;
+  }
+
+  /// The window is really off screen (tray only), not just minimized.
+  bool _isHidden() {
+    final w = _window;
+    return w != null && !w.isVisible;
   }
 
   Future<void> _notify(String title, String body) async {
@@ -137,27 +169,37 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
     );
   }
 
-  void _maybeAutoUpdate() {
-    ref
-        .read(updateProvider.notifier)
-        .maybeAutoInstall(
-          dashboardVisible:
-              ref.read(settingsProvider).lastMode == WindowMode.dashboard &&
-              ref.read(appVisibleProvider),
-        );
-  }
+  void _maybeAutoUpdate() => ref.read(updateProvider.notifier).maybeProceed();
 
   void _refresh() => unawaited(ref.read(pollerProvider).refreshNow());
 
-  void _quit() {
+  /// The only real exit (tray "종료", widget menu "종료", update restart).
+  /// Stops new work, writes what is pending, then closes the window,
+  /// which ends the process.
+  Future<void> _quit() async {
+    if (_quitting) return;
+    _quitting = true;
+    _windowRetry?.cancel();
+    ref.read(updateProvider.notifier).stop();
+    // No new collections start; one already running is abandoned (the
+    // collectors bound their own child processes with deadlines).
+    ref.read(pollerProvider).stop();
+    try {
+      await _window?.flushBounds();
+      await _alerts?.flush();
+      await ref.read(settingsProvider.notifier).flush();
+    } on Exception catch (e) {
+      stderr.writeln('quit: saving failed (${e.runtimeType})');
+    }
+    _disposeWidgetMenu();
     _tray?.dispose();
     _tray = null;
-    final w = _window;
-    if (w == null) exit(0);
-    w.quit();
+    _window?.dispose();
+    await _shell.quit();
   }
 
   Future<void> _switchMode(WindowMode m) async {
+    if (_quitting) return;
     _navigatorKey.currentState?.popUntil((r) => r.isFirst);
     await ref
         .read(settingsProvider.notifier)
@@ -229,7 +271,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
     );
     add('대시보드 열기', () => _switchMode(WindowMode.dashboard));
     menu.addSeparator();
-    add('종료', _quit);
+    add('종료', () => unawaited(_quit()));
     _widgetMenu = menu;
     final at = tray.PositioningStrategy.cursorPosition();
     if (at != null) menu.open(at, tray.Placement.bottomStart);
@@ -246,6 +288,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
 
   @override
   void dispose() {
+    _windowRetry?.cancel();
     _disposeWidgetMenu();
     _tray?.dispose();
     _window?.dispose();
@@ -285,8 +328,13 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp> {
         if (snaps[id] != null) id: snaps[id]!,
     };
     final stage = moriStageFor(shown.values);
-    final summary = moriSummary(shown, ref.watch(clockProvider)().toUtc());
-    final Widget home = settings.lastMode == WindowMode.widget
+    final summary = moriSummary(shown, ref.watch(nowProvider).toUtc());
+    // Without a native window (not found yet) the window cannot become a
+    // widget, so the dashboard is shown whatever the saved mode.
+    final mode = widget.desktop && _window == null
+        ? WindowMode.dashboard
+        : settings.lastMode;
+    final Widget home = mode == WindowMode.widget
         ? WidgetPage(
             providers: providers,
             showRemaining: settings.showRemaining,

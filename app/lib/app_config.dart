@@ -3,6 +3,6 @@
 const githubOwner = 'LuMero-0003';
 const githubRepo = 'tokmori';
 
-/// Release asset names: `tokenmori-<version>-windows-x64.zip` and this file.
-const windowsZipSuffix = '-windows-x64.zip';
+/// Release asset names: `tokenmori-<version>-windows-x64.zip` (see
+/// `windowsZipName`) and this file.
 const checksumsAssetName = 'SHA256SUMS.txt';

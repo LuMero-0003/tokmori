@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,6 +10,14 @@ import '../settings.dart';
 import '../shared/theme.dart';
 import 'updater.dart';
 
+/// A verified download waiting to be swapped in (see [PreparedUpdate]).
+const pendingUpdateKey = 'update.pending.v1';
+
+/// Last version whose install failed; never installed automatically again.
+const failedUpdateKey = 'update.failed.v1';
+
+enum UpdatePhase { idle, checking, downloading, ready, installing }
+
 @immutable
 class UpdateStatus {
   final String? currentVersion;
@@ -15,43 +25,64 @@ class UpdateStatus {
 
   /// Why self-update is not possible here (dev build, read-only folder).
   final String? blocked;
-  final bool checking;
-  final bool installing;
+  final UpdatePhase phase;
+
+  /// Version of the prepared download while [phase] is ready.
+  final String? readyVersion;
   final String? error;
 
   const UpdateStatus({
     this.currentVersion,
     this.available,
     this.blocked,
-    this.checking = false,
-    this.installing = false,
+    this.phase = UpdatePhase.idle,
+    this.readyVersion,
     this.error,
   });
+
+  bool get checking => phase == UpdatePhase.checking;
+  bool get busy =>
+      phase == UpdatePhase.downloading || phase == UpdatePhase.installing;
 
   UpdateStatus copyWith({
     String? currentVersion,
     ReleaseInfo? available,
+    bool clearAvailable = false,
     String? blocked,
-    bool? checking,
-    bool? installing,
+    UpdatePhase? phase,
+    String? readyVersion,
+    bool clearReady = false,
     String? error,
     bool clearError = false,
   }) => UpdateStatus(
     currentVersion: currentVersion ?? this.currentVersion,
-    available: available ?? this.available,
+    available: clearAvailable ? null : (available ?? this.available),
     blocked: blocked ?? this.blocked,
-    checking: checking ?? this.checking,
-    installing: installing ?? this.installing,
+    phase: phase ?? this.phase,
+    readyVersion: clearReady ? null : (readyVersion ?? this.readyVersion),
     error: clearError ? null : (error ?? this.error),
   );
 }
 
 /// Owns the [Updater]: checks at start and every 24 h and applies the
-/// update policy. `onReadyToExit` is called after the swap script started.
+/// update policy.
+///
+/// Downloading and swapping are separate steps. With the `auto` policy a
+/// verified download is swapped in only while the window is hidden (tray),
+/// re-checked right before the swap script starts, or at the next start.
+/// Otherwise the banner offers "설치 준비 완료". Only one check, download
+/// or install runs at a time.
 class UpdateNotifier extends Notifier<UpdateStatus> {
   Updater? _updater;
   Timer? _daily;
   VoidCallback? _exit;
+  PreparedUpdate? _prepared;
+
+  /// Set by the app: true while the window is hidden (tray only).
+  bool Function() isHidden = () => false;
+
+  /// Set by the app: shows a system notification (used while hidden).
+  Future<void> Function(String title, String body)? notify;
 
   @override
   UpdateStatus build() {
@@ -59,64 +90,218 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
     return const UpdateStatus();
   }
 
-  void start(Updater updater, {required VoidCallback onReadyToExit}) {
+  bool get _autoPolicy =>
+      ref.read(settingsProvider).updatePolicy == UpdatePolicy.auto;
+
+  /// Starts checking. `onReadyToExit` is called after the swap script
+  /// started; the app must then exit.
+  Future<void> start(
+    Updater updater, {
+    required VoidCallback onReadyToExit,
+  }) async {
     _updater = updater;
     _exit = onReadyToExit;
     state = state.copyWith(
       currentVersion: updater.currentVersion,
       blocked: updater.whyCannotInstall(),
     );
+    _finishPreviousSwap(updater);
     _daily?.cancel();
     _daily = Timer.periodic(const Duration(hours: 24), (_) => checkNow());
+    if (await _resumePending(updater)) return;
     unawaited(checkNow());
+  }
+
+  void stop() {
+    _daily?.cancel();
+    _daily = null;
+  }
+
+  /// Reports a swap that failed (the script left a marker) or removes the
+  /// backup of the previous version after a successful one.
+  void _finishPreviousSwap(Updater u) {
+    try {
+      final failed = u.takeFailedVersion();
+      if (failed != null) {
+        _recordFailure(failed);
+        state = state.copyWith(
+          error: '업데이트 실패: $failed 버전으로 바꾸지 못해서 이전 버전으로 다시 켰어요',
+        );
+      } else {
+        u.removeBackup();
+      }
+    } on FileSystemException catch (e) {
+      stderr.writeln(
+        'update: cleanup after swap failed (${e.osError?.errorCode})',
+      );
+    }
+  }
+
+  /// "At next start": a download verified in an earlier run is installed
+  /// now. Returns true when the swap was started.
+  Future<bool> _resumePending(Updater u) async {
+    final prefs = ref.read(sharedPrefsProvider);
+    final raw = readStringPref(prefs, pendingUpdateKey);
+    if (raw == null) return false;
+    await prefs.remove(pendingUpdateKey);
+    PreparedUpdate? pending;
+    try {
+      pending = PreparedUpdate.fromJson(jsonDecode(raw));
+    } on FormatException {
+      pending = null;
+    }
+    if (pending == null) return false;
+    final usable =
+        u.isNewer(pending.version) &&
+        state.blocked == null &&
+        _autoPolicy &&
+        pending.version != _failedVersion();
+    if (!usable) {
+      _discard(u, pending);
+      return false;
+    }
+    _prepared = pending;
+    state = state.copyWith(
+      phase: UpdatePhase.ready,
+      readyVersion: pending.version,
+    );
+    return _apply(auto: false);
   }
 
   Future<void> checkNow() async {
     final u = _updater;
-    if (u == null || state.checking) return;
-    state = state.copyWith(checking: true, clearError: true);
+    if (u == null || state.phase != UpdatePhase.idle) return;
+    // An error (also "the last swap failed") stays until a new download or
+    // install starts, so a background check does not hide it.
+    state = state.copyWith(phase: UpdatePhase.checking);
     final r = await u.check();
-    state = UpdateStatus(
-      currentVersion: state.currentVersion,
+    state = state.copyWith(
+      phase: UpdatePhase.idle,
       available: r,
-      blocked: state.blocked,
+      clearAvailable: r == null,
     );
-    if (r != null) maybeAutoInstall(dashboardVisible: _dashboardVisible());
+    maybeProceed();
   }
 
-  /// Set by the app: true while the dashboard is on screen.
-  bool Function() dashboardVisible = () => true;
-  bool _dashboardVisible() => dashboardVisible();
-
-  /// `auto` installs when the dashboard is not on screen; otherwise the
-  /// banner stays until the user acts or the window is hidden.
-  void maybeAutoInstall({required bool dashboardVisible}) {
+  /// Re-evaluates the policy; the app calls this when the window is hidden
+  /// or shown and when the policy changes.
+  void maybeProceed() {
     final s = state;
-    if (s.available == null || s.blocked != null || s.installing) return;
-    if (ref.read(settingsProvider).updatePolicy != UpdatePolicy.auto) return;
-    if (dashboardVisible) return;
-    unawaited(installNow());
-  }
-
-  Future<void> installNow() async {
-    final u = _updater;
-    final r = state.available;
-    if (u == null || r == null || state.installing) return;
-    state = state.copyWith(installing: true, clearError: true);
-    try {
-      await u.install(r);
-      _exit?.call();
-    } on UpdateException catch (e) {
-      state = state.copyWith(installing: false, error: e.message);
+    switch (s.phase) {
+      case UpdatePhase.ready:
+        if (_autoPolicy && isHidden()) unawaited(_apply(auto: true));
+      case UpdatePhase.idle:
+        final r = s.available;
+        if (r == null || s.blocked != null || !_autoPolicy) return;
+        if (r.version == _failedVersion()) return;
+        unawaited(_prepare(r, auto: true));
+      case UpdatePhase.checking ||
+          UpdatePhase.downloading ||
+          UpdatePhase.installing:
+        return;
     }
   }
+
+  /// The banner button: downloads if needed and installs now.
+  Future<void> installNow() async {
+    final s = state;
+    if (s.phase == UpdatePhase.ready) {
+      await _apply(auto: false);
+      return;
+    }
+    final r = s.available;
+    if (s.phase != UpdatePhase.idle || r == null || s.blocked != null) return;
+    if (await _prepare(r, auto: false)) await _apply(auto: false);
+  }
+
+  Future<bool> _prepare(ReleaseInfo r, {required bool auto}) async {
+    final u = _updater;
+    if (u == null) return false;
+    state = state.copyWith(phase: UpdatePhase.downloading, clearError: true);
+    try {
+      final prepared = await u.prepare(r);
+      _prepared = prepared;
+      await ref
+          .read(sharedPrefsProvider)
+          .setString(pendingUpdateKey, jsonEncode(prepared.toJson()));
+      state = state.copyWith(
+        phase: UpdatePhase.ready,
+        readyVersion: prepared.version,
+      );
+    } on Exception catch (e) {
+      _fail(r.version, UpdateException.from(e));
+      return false;
+    }
+    if (auto) maybeProceed();
+    return true;
+  }
+
+  /// Swaps in the prepared update. With [auto] the policy and the hidden
+  /// window are checked again right before the script starts.
+  Future<bool> _apply({required bool auto}) async {
+    final u = _updater;
+    final prepared = _prepared;
+    if (u == null || prepared == null || state.phase != UpdatePhase.ready) {
+      return false;
+    }
+    state = state.copyWith(phase: UpdatePhase.installing, clearError: true);
+    try {
+      final started = await u.apply(
+        prepared,
+        stillWanted: auto ? () => _autoPolicy && isHidden() : null,
+      );
+      if (!started) {
+        state = state.copyWith(phase: UpdatePhase.ready);
+        return false;
+      }
+      await ref.read(sharedPrefsProvider).remove(pendingUpdateKey);
+      _prepared = null;
+      _exit?.call();
+      return true;
+    } on Exception catch (e) {
+      _discard(u, prepared);
+      _prepared = null;
+      await ref.read(sharedPrefsProvider).remove(pendingUpdateKey);
+      _fail(prepared.version, UpdateException.from(e));
+      return false;
+    }
+  }
+
+  void _fail(String version, UpdateException e) {
+    _recordFailure(version);
+    state = state.copyWith(
+      phase: UpdatePhase.idle,
+      clearReady: true,
+      error: e.message,
+    );
+    if (isHidden()) unawaited(notify?.call('토큰모리 업데이트 실패', e.message));
+  }
+
+  void _discard(Updater u, PreparedUpdate p) {
+    try {
+      u.discard(p);
+    } on FileSystemException catch (e) {
+      stderr.writeln(
+        'update: could not remove download (${e.osError?.errorCode})',
+      );
+    } on StateError catch (e) {
+      stderr.writeln('update: ${e.message}');
+    }
+  }
+
+  String? _failedVersion() =>
+      readStringPref(ref.read(sharedPrefsProvider), failedUpdateKey);
+
+  void _recordFailure(String version) => unawaited(
+    ref.read(sharedPrefsProvider).setString(failedUpdateKey, version),
+  );
 }
 
 final updateProvider = NotifierProvider<UpdateNotifier, UpdateStatus>(
   UpdateNotifier.new,
 );
 
-/// Dashboard banner for an available update; null when there is none.
+/// Dashboard banner for an available update; empty when there is none.
 class UpdateBanner extends ConsumerWidget {
   const UpdateBanner({super.key});
 
@@ -124,13 +309,29 @@ class UpdateBanner extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(updateProvider);
     final r = s.available;
-    if (r == null && s.error == null) return const SizedBox.shrink();
+    final String text;
+    String? action;
+    switch (s.phase) {
+      case UpdatePhase.ready:
+        text = '새 버전 ${s.readyVersion} 설치 준비 완료';
+        action = '다시 시작해 업데이트';
+      case UpdatePhase.downloading:
+        text = '새 버전 ${r?.version ?? ''} 내려받는 중…';
+      case UpdatePhase.installing:
+        text = '새 버전 설치 중…';
+      case UpdatePhase.idle || UpdatePhase.checking:
+        if (s.error != null) {
+          text = s.error!;
+        } else if (r == null) {
+          return const SizedBox.shrink();
+        } else if (s.blocked != null) {
+          text = '새 버전 ${r.version}이 있어요. ${s.blocked}';
+        } else {
+          text = '새 버전 ${r.version}이 있어요';
+          action = '지금 업데이트';
+        }
+    }
     final palette = TokPalette.of(context);
-    final text =
-        s.error ??
-        (s.blocked != null
-            ? '새 버전 ${r!.version}이 있어요. ${s.blocked}'
-            : '새 버전 ${r!.version}이 있어요');
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
       child: DecoratedBox(
@@ -152,12 +353,19 @@ class UpdateBanner extends ConsumerWidget {
                   style: TextStyle(fontSize: 13, color: palette.text),
                 ),
               ),
-              if (r != null && s.blocked == null)
+              if (action != null)
                 TextButton(
-                  onPressed: s.installing
-                      ? null
-                      : () => ref.read(updateProvider.notifier).installNow(),
-                  child: Text(s.installing ? '설치 중…' : '지금 업데이트'),
+                  onPressed: () =>
+                      ref.read(updateProvider.notifier).installNow(),
+                  child: Text(action),
+                )
+              else if (s.busy)
+                const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: SizedBox.square(
+                    dimension: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
                 ),
             ],
           ),
@@ -174,20 +382,23 @@ class UpdateSettingsTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(updateProvider);
-    final status = s.checking
-        ? '확인 중…'
-        : s.available != null
-        ? '새 버전 ${s.available!.version}'
-        : '최신 버전';
+    final status = switch (s.phase) {
+      UpdatePhase.checking => '확인 중…',
+      UpdatePhase.downloading => '내려받는 중…',
+      UpdatePhase.installing => '설치 중…',
+      UpdatePhase.ready => '새 버전 ${s.readyVersion} 설치 준비 완료',
+      UpdatePhase.idle =>
+        s.available != null ? '새 버전 ${s.available!.version}' : '최신 버전',
+    };
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
           Expanded(child: Text('현재 버전 ${s.currentVersion ?? '-'} · $status')),
           OutlinedButton(
-            onPressed: s.checking
-                ? null
-                : () => ref.read(updateProvider.notifier).checkNow(),
+            onPressed: s.phase == UpdatePhase.idle
+                ? () => ref.read(updateProvider.notifier).checkNow()
+                : null,
             child: const Text('업데이트 확인'),
           ),
         ],
