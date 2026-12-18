@@ -188,7 +188,7 @@ roooooccccccccs
 --ooooooccccccccss
 -ooooooocccccccss
 -roooooccccccccss
-rooooooccccccccs
+-roooooccccccccs
 """),
     'tall':hip | art(3,12,"""
 -----ooooooooo
@@ -278,11 +278,11 @@ oscccccppbpppccc-----ccccccc
 scccccppbppbppcccccccccccccc
 scccccppbppbppcccccccccccccc
 sccccccppppppccccccccccccccs
-osccccccccccccccccccccccccs
-rosccccccccccccccccccccccs
--roosssccccccccccccccccss
-------rrsssccccccccccss
------------rrssssss
+oscccccccccccccccccccccccccs
+roscccccccccccccccccccccccs
+-roossscccccccccccccccccss
+------rrssscccccccccccss
+-----------rrsssssss
 """)}
 L['forepaw']={
     'rest':art(15,22,'kppp kpppb -kbb'),
@@ -440,7 +440,8 @@ def rig(stage,f):
                     del cheek[xy]
             for row in range(nose+1,21):
                 edge=max((x for x,y in cheek if y==row),default=23)
-                edge=min(edge,24+row-nose)
+                # Convex upper edge: a straight 45-degree run made the pouch tip pointed.
+                edge=min(edge,(27,29,30,30,30)[min(row-nose,5)-1] if stage=='bursting' else 24+row-nose)
                 for x in range(19,31):
                     if x>edge:
                         cheek.pop((x,row),None)
