@@ -131,6 +131,7 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
       } else {
         u.removeBackup();
       }
+      u.removeStaleStaging();
     } on FileSystemException catch (e) {
       stderr.writeln(
         'update: cleanup after swap failed (${e.osError?.errorCode})',

@@ -113,28 +113,25 @@ void deleteWorkDir(String dir, {required String tempRoot}) {
 /// environment (see [updateScriptEnvironment]), so release data or unusual
 /// characters in paths cannot change what the script does.
 ///
-/// It waits for the app (TM_PID) to exit, renames the install folder to
-/// the backup name and the staged folder to the install name, then starts
-/// the new exe. If either rename fails the old folder is put back, a
-/// failure marker is written and the old exe is started again.
+/// It waits up to TM_WAIT seconds for the app (TM_PID) to exit, renames
+/// the install folder to the backup name and the staged folder to the
+/// install name, then starts the new exe. If the app does not exit in time
+/// or either rename fails, the old folder stays (or is put back), a failure
+/// marker is written and the old exe is started again.
 ///
-/// External tools are called by their full System32 path: a `find` or
-/// `ping` from Git, Cygwin or MSYS earlier on PATH would otherwise make the
-/// wait loop think the app had already exited.
+/// The wait is PowerShell's Wait-Process: the folder rename cannot tell
+/// whether the app has exited (Windows renames a folder while an exe in it
+/// runs, unless it is the process's current folder), and tasklist prints
+/// nothing without a console. Any failure of the wait counts as "still
+/// running". External tools are called by their full System32 path, so a
+/// `ping` from Git, Cygwin or MSYS earlier on PATH is never used.
 const updateScript = r'''@echo off
 setlocal EnableExtensions DisableDelayedExpansion
-rem Tokenmori self-update. Inputs: TM_PID TM_INSTALL TM_NEW TM_OLD TM_EXE
-rem TM_FAILED TM_VERSION TM_WORK TM_TRIES (see updater.dart).
+rem Tokenmori self-update. Inputs: TM_PID TM_WAIT TM_INSTALL TM_NEW TM_OLD
+rem TM_EXE TM_FAILED TM_VERSION TM_WORK TM_TRIES (see updater.dart).
 set "SYS=%SystemRoot%\System32"
-set /a WAITED=0
-:wait
-"%SYS%\tasklist.exe" /FI "PID eq %TM_PID%" /NH 2>NUL | "%SYS%\find.exe" " %TM_PID% " >NUL
-if errorlevel 1 goto gone
-set /a WAITED+=1
-if %WAITED% GEQ 120 goto abandon
-"%SYS%\PING.EXE" -n 2 127.0.0.1 >NUL
-goto wait
-:gone
+"%SYS%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "try { Wait-Process -Id ([int]$env:TM_PID) -Timeout ([int]$env:TM_WAIT) -ErrorAction Stop } catch { if (Get-Process -Id ([int]$env:TM_PID) -ErrorAction SilentlyContinue) { exit 3 } }; exit 0" >NUL 2>&1
+if errorlevel 1 goto untouched
 if not exist "%TM_NEW%\%TM_EXE%" goto untouched
 if exist "%TM_OLD%" rmdir /s /q "%TM_OLD%"
 if exist "%TM_OLD%" goto untouched
@@ -168,9 +165,6 @@ rem "(goto)" ends the batch first, so the started app does not inherit an
 rem open handle to this file. Ending the batch also restores the starting
 rem folder (the work folder), hence the cd after it.
 (goto) 2>NUL & cd /d "%TEMP%" & start "" /d "%TM_INSTALL%" /b "%TM_INSTALL%\%TM_EXE%" & rmdir /s /q "%TM_WORK%"
-:abandon
-if exist "%TM_NEW%" rmdir /s /q "%TM_NEW%"
-(goto) 2>NUL & cd /d "%TEMP%" & rmdir /s /q "%TM_WORK%"
 ''';
 
 /// [updateScript] with CRLF line ends whatever the source file uses (a
@@ -185,8 +179,10 @@ Map<String, String> updateScriptEnvironment({
   required String version,
   required String workDir,
   int renameTries = 20,
+  int waitSeconds = 120,
 }) => {
   'TM_PID': '$pid',
+  'TM_WAIT': '$waitSeconds',
   'TM_INSTALL': layout.installDir,
   'TM_NEW': layout.stagingDir,
   'TM_OLD': layout.backupDir,
@@ -203,18 +199,26 @@ typedef ScriptLauncher = Future<void> Function(
   String workingDirectory,
 );
 
-Future<void> launchDetachedScript(
+/// Starts the swap script; it outlives the app.
+///
+/// Not [ProcessStartMode.detached]: Dart starts that with DETACHED_PROCESS,
+/// so cmd has no console and every tool it runs opens a visible console
+/// window of its own. The normal mode starts cmd with CREATE_NO_WINDOW: a
+/// hidden console the tools share. Nothing ends the script when the app
+/// exits; its output is drained until then (all of it goes to NUL anyway).
+Future<void> launchUpdateScript(
   String scriptPath,
   Map<String, String> environment,
   String workingDirectory,
 ) async {
-  await Process.start(
+  final proc = await Process.start(
     'cmd.exe',
     ['/d', '/c', scriptPath],
-    mode: ProcessStartMode.detached,
     environment: environment,
     workingDirectory: workingDirectory,
   );
+  unawaited(proc.stdout.drain<void>());
+  unawaited(proc.stderr.drain<void>());
 }
 
 /// A verified download waiting in its own work folder.
@@ -262,10 +266,11 @@ class Updater {
     int? pid,
     ScriptLauncher? launch,
     this.renameTries = 20,
+    this.waitSeconds = 120,
   }) : layout = InstallLayout(exePath ?? Platform.resolvedExecutable),
        tempDir = tempDir ?? Directory.systemTemp.path,
        pid = pid ?? io.pid,
-       _launch = launch ?? launchDetachedScript;
+       _launch = launch ?? launchUpdateScript;
 
   final http.Client client;
   final String currentVersion;
@@ -273,6 +278,9 @@ class Updater {
   final String tempDir;
   final int pid;
   final int renameTries;
+
+  /// How long the swap script waits for this process to exit.
+  final int waitSeconds;
   final ScriptLauncher _launch;
 
   String get exePath => layout.exePath;
@@ -416,6 +424,7 @@ class Updater {
           version: u.version,
           workDir: u.workDir,
           renameTries: renameTries,
+          waitSeconds: waitSeconds,
         ),
         u.workDir,
       );
@@ -436,6 +445,26 @@ class Updater {
     final text = marker.readAsStringSync().trim();
     marker.deleteSync();
     return parseReleaseVersion(text) ?? '?';
+  }
+
+  /// The longest a swap script can still be using the staged folder (its
+  /// wait plus the rename retries), with a wide margin.
+  static const stagingMaxAge = Duration(minutes: 10);
+
+  /// At start: removes a staged folder that no swap script can still be
+  /// using (one that stopped halfway leaves it behind). A younger one may
+  /// belong to a script still running and is left alone. Returns whether it
+  /// was removed.
+  bool removeStaleStaging({DateTime? now}) {
+    final dir = Directory(layout.stagingDir);
+    if (!dir.existsSync()) return false;
+    final st = dir.statSync();
+    final touched = st.modified.isAfter(st.changed) ? st.modified : st.changed;
+    if ((now ?? DateTime.now()).difference(touched) < stagingMaxAge) {
+      return false;
+    }
+    deleteOwnedDir(layout.stagingDir, expected: layout.stagingDir);
+    return true;
   }
 
   /// After a successful start of a swapped-in version: drops the backup.
