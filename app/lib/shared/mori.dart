@@ -137,6 +137,9 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
   bool _reduced = false;
   final _bubble = OverlayPortalController();
   Timer? _bubbleTimer;
+
+  /// Next sprite change of a standing or sleeping Mori (no ticker then).
+  Timer? _wake;
   Timer? _reactionDelay;
   final _precached = <MoriStage>{};
 
@@ -235,14 +238,34 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     }
   }
 
+  /// Walking: a frame every vsync for the glide. Standing or asleep: no
+  /// frames at all, one timer for the next sprite change. Hidden window
+  /// (TickerMode off) or reduced motion: neither.
   void _syncTicker() {
-    final run = _motion != null && !_reduced;
-    if (run && !_ticker.isActive) {
-      _last = Duration.zero;
-      _ticker.start();
-    } else if (!run && _ticker.isActive) {
-      _ticker.stop();
+    final m = _motion;
+    final run =
+        m != null && !_reduced && TickerMode.valuesOf(context).enabled;
+    if (!run || m.walking) {
+      _wake?.cancel();
+      _wake = null;
     }
+    if (run && m.walking) {
+      if (!_ticker.isActive) {
+        _last = Duration.zero;
+        _ticker.start();
+      }
+      return;
+    }
+    if (_ticker.isActive) _ticker.stop();
+    if (!run || _wake != null) return;
+    final ms = m.msToNextFrame;
+    _wake = Timer(Duration(microseconds: (ms * 1000).ceil()), () {
+      _wake = null;
+      if (!mounted || !identical(_motion, m)) return;
+      // A hair past the boundary, so float rounding never misses it.
+      if (m.advance(ms + 0.001)) setState(() {});
+      _syncTicker();
+    });
   }
 
   void _onTick(Duration elapsed) {
@@ -251,6 +274,8 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     final m = _motion;
     if (m == null || dt <= 0) return;
     if (m.advance(math.min(dt, _maxStepMs))) setState(() {});
+    // The walk ended: switch to the timer.
+    if (!m.walking) _syncTicker();
   }
 
   /// The summary, on click, Enter or Space. Already open: the text is
@@ -356,6 +381,7 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     _reactionDelay?.cancel();
     _bubbleAnim.dispose();
     _focus.dispose();
+    _wake?.cancel();
     _ticker.dispose();
     super.dispose();
   }

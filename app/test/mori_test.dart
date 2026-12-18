@@ -158,6 +158,51 @@ void main() {
     expect(seen.where((a) => a.contains('_walk_')), isEmpty);
   });
 
+  testWidgets('standing or asleep, Mori wakes only for sprite changes', (
+    t,
+  ) async {
+    for (final stage in [MoriStage.calm, MoriStage.asleep]) {
+      // A fresh Mori per stage (a stage change itself animates).
+      await t.pumpWidget(
+        KeyedSubtree(
+          key: ValueKey(stage),
+          child: host(mori(roam: false, stage: stage)),
+        ),
+      );
+      await t.pump();
+      var waiting = 0;
+      var steps = 0;
+      final seen = <String>{};
+      // 10 s in 16 ms frames: a frame stays scheduled only while the
+      // sprite is about to change, never in between.
+      for (var i = 0; i < 10000 ~/ 16; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+        steps++;
+        if (t.binding.hasScheduledFrame) waiting++;
+        seen.add(assetOf(t)!);
+      }
+      expect(seen.length, greaterThan(1), reason: '$stage still animates');
+      expect(waiting, 0, reason: '$stage: $waiting of $steps frames');
+    }
+  });
+
+  testWidgets('walking keeps frames coming for the glide', (t) async {
+    await t.pumpWidget(host(mori(seed: 3)));
+    var walkingFrames = 0;
+    var scheduled = 0;
+    for (var i = 0; i < 30000 ~/ 16; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+      if (assetOf(t)!.contains('_walk_')) {
+        walkingFrames++;
+        if (t.binding.hasScheduledFrame) scheduled++;
+      }
+    }
+    expect(walkingFrames, greaterThan(100));
+    // Every walking frame asks for the next one (the last before a stop
+    // may not).
+    expect(scheduled, greaterThan(walkingFrames * 0.9));
+  });
+
   testWidgets('new data makes Mori look up', (t) async {
     await t.pumpWidget(host(mori(roam: false, lookUpKey: 1)));
     await t.pump(const Duration(milliseconds: 100));

@@ -120,6 +120,11 @@ class MoriMotion {
     return nx < 0 || nx > _maxX ? -_dir : _dir;
   }
   bool get walking => _clip == MoriClips.walk;
+
+  /// Time until the shown frame changes. Nothing else moves in between
+  /// unless [walking] (the glide), so a standing or sleeping Mori needs no
+  /// drawing until then.
+  double get msToNextFrame => frame.ms - _into;
   double get elapsedMs => _t;
 
   /// The still frame for reduced motion: idle 0, or sleep 0 when asleep.
