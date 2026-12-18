@@ -1,0 +1,266 @@
+import 'dart:convert';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tokmori_core/tokmori_core.dart';
+
+enum WindowMode { dashboard, widget }
+
+enum WidgetPin { desktop, alwaysOnTop }
+
+enum UpdatePolicy { auto, notifyOnly }
+
+const allowedPollMinutes = [1, 5, 15];
+const settingsKey = 'settings.v1';
+
+const Object _unset = Object();
+
+/// User settings, persisted as JSON in shared_preferences under
+/// [settingsKey]. Unreadable fields fall back to their defaults one by one.
+@immutable
+class Settings {
+  final int pollMinutes;
+  final List<int> thresholds;
+  final bool notifications;
+  final ThemeMode themeMode;
+  final bool launchAtStartup;
+  final WidgetPin widgetPin;
+  final bool showMori;
+  final bool showRemaining;
+  final Set<ProviderId> enabled;
+  final WindowMode lastMode;
+
+  /// Per mode name: `[x, y, w, h]` in logical pixels.
+  final Map<String, List<double>> bounds;
+  final UpdatePolicy updatePolicy;
+
+  /// Last release version the user chose to skip in notify-only mode.
+  final String? skippedVersion;
+
+  const Settings({
+    this.pollMinutes = 5,
+    this.thresholds = const [80, 95],
+    this.notifications = true,
+    this.themeMode = ThemeMode.system,
+    this.launchAtStartup = false,
+    this.widgetPin = WidgetPin.desktop,
+    this.showMori = true,
+    this.showRemaining = false,
+    this.enabled = const {
+      ProviderId.claude,
+      ProviderId.codex,
+      ProviderId.antigravity,
+    },
+    this.lastMode = WindowMode.dashboard,
+    this.bounds = const {},
+    this.updatePolicy = UpdatePolicy.auto,
+    this.skippedVersion,
+  });
+
+  Settings copyWith({
+    int? pollMinutes,
+    List<int>? thresholds,
+    bool? notifications,
+    ThemeMode? themeMode,
+    bool? launchAtStartup,
+    WidgetPin? widgetPin,
+    bool? showMori,
+    bool? showRemaining,
+    Set<ProviderId>? enabled,
+    WindowMode? lastMode,
+    Map<String, List<double>>? bounds,
+    UpdatePolicy? updatePolicy,
+    Object? skippedVersion = _unset,
+  }) => Settings(
+    pollMinutes: pollMinutes ?? this.pollMinutes,
+    thresholds: thresholds ?? this.thresholds,
+    notifications: notifications ?? this.notifications,
+    themeMode: themeMode ?? this.themeMode,
+    launchAtStartup: launchAtStartup ?? this.launchAtStartup,
+    widgetPin: widgetPin ?? this.widgetPin,
+    showMori: showMori ?? this.showMori,
+    showRemaining: showRemaining ?? this.showRemaining,
+    enabled: enabled ?? this.enabled,
+    lastMode: lastMode ?? this.lastMode,
+    bounds: bounds ?? this.bounds,
+    updatePolicy: updatePolicy ?? this.updatePolicy,
+    skippedVersion: identical(skippedVersion, _unset)
+        ? this.skippedVersion
+        : skippedVersion as String?,
+  );
+
+  /// Providers to show, in the fixed display order.
+  List<ProviderId> get visibleProviders => [
+    for (final id in ProviderId.values)
+      if (enabled.contains(id)) id,
+  ];
+
+  Map<String, dynamic> toJson() => {
+    'pollMinutes': pollMinutes,
+    'thresholds': thresholds,
+    'notifications': notifications,
+    'themeMode': themeMode.name,
+    'launchAtStartup': launchAtStartup,
+    'widgetPin': widgetPin.name,
+    'showMori': showMori,
+    'showRemaining': showRemaining,
+    'enabled': [for (final id in visibleProviders) id.name],
+    'lastMode': lastMode.name,
+    'bounds': bounds,
+    'updatePolicy': updatePolicy.name,
+    if (skippedVersion != null) 'skippedVersion': skippedVersion,
+  };
+
+  factory Settings.fromJson(Map<String, dynamic> json) {
+    const d = Settings();
+    T pick<T extends Enum>(List<T> values, Object? v, T fallback) =>
+        v is String ? (values.asNameMap()[v] ?? fallback) : fallback;
+    bool flag(Object? v, bool fallback) => v is bool ? v : fallback;
+
+    final poll = json['pollMinutes'];
+    final rawThresholds = json['thresholds'];
+    final thresholds = rawThresholds is List
+        ? ({
+            for (final t in rawThresholds)
+              if (t is int && t > 0 && t <= 100) t,
+          }.toList()..sort())
+        : d.thresholds;
+    final rawEnabled = json['enabled'];
+    final enabled = rawEnabled is List
+        ? {
+            for (final e in rawEnabled)
+              if (e is String && ProviderId.values.asNameMap()[e] != null)
+                ProviderId.values.asNameMap()[e]!,
+          }
+        : d.enabled;
+    final rawBounds = json['bounds'];
+    final bounds = <String, List<double>>{};
+    if (rawBounds is Map) {
+      for (final e in rawBounds.entries) {
+        final v = e.value;
+        if (e.key is! String || v is! List || v.length != 4) continue;
+        if (!v.every((n) => n is num && n.isFinite)) continue;
+        bounds[e.key as String] = [for (final n in v) (n as num).toDouble()];
+      }
+    }
+    final skipped = json['skippedVersion'];
+
+    return Settings(
+      pollMinutes: poll is int && allowedPollMinutes.contains(poll)
+          ? poll
+          : d.pollMinutes,
+      thresholds: thresholds.isEmpty ? d.thresholds : thresholds,
+      notifications: flag(json['notifications'], d.notifications),
+      themeMode: pick(ThemeMode.values, json['themeMode'], d.themeMode),
+      launchAtStartup: flag(json['launchAtStartup'], d.launchAtStartup),
+      widgetPin: pick(WidgetPin.values, json['widgetPin'], d.widgetPin),
+      showMori: flag(json['showMori'], d.showMori),
+      showRemaining: flag(json['showRemaining'], d.showRemaining),
+      enabled: enabled,
+      lastMode: pick(WindowMode.values, json['lastMode'], d.lastMode),
+      bounds: bounds,
+      updatePolicy: pick(
+        UpdatePolicy.values,
+        json['updatePolicy'],
+        d.updatePolicy,
+      ),
+      skippedVersion: skipped is String ? skipped : null,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is Settings &&
+      other.pollMinutes == pollMinutes &&
+      _listEq(other.thresholds, thresholds) &&
+      other.notifications == notifications &&
+      other.themeMode == themeMode &&
+      other.launchAtStartup == launchAtStartup &&
+      other.widgetPin == widgetPin &&
+      other.showMori == showMori &&
+      other.showRemaining == showRemaining &&
+      other.enabled.length == enabled.length &&
+      other.enabled.containsAll(enabled) &&
+      other.lastMode == lastMode &&
+      _boundsEq(other.bounds, bounds) &&
+      other.updatePolicy == updatePolicy &&
+      other.skippedVersion == skippedVersion;
+
+  @override
+  int get hashCode => Object.hash(
+    pollMinutes,
+    Object.hashAll(thresholds),
+    notifications,
+    themeMode,
+    launchAtStartup,
+    widgetPin,
+    showMori,
+    showRemaining,
+    Object.hashAllUnordered(enabled),
+    lastMode,
+    Object.hashAllUnordered(
+      bounds.entries.map((e) => Object.hash(e.key, Object.hashAll(e.value))),
+    ),
+    updatePolicy,
+    skippedVersion,
+  );
+}
+
+bool _listEq<T>(List<T> a, List<T> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+bool _boundsEq(Map<String, List<double>> a, Map<String, List<double>> b) {
+  if (a.length != b.length) return false;
+  for (final e in a.entries) {
+    final o = b[e.key];
+    if (o == null || !_listEq(o, e.value)) return false;
+  }
+  return true;
+}
+
+/// Saved settings, or defaults when missing or unreadable.
+Settings readSettings(SharedPreferences prefs) {
+  final raw = prefs.getString(settingsKey);
+  if (raw == null) return const Settings();
+  try {
+    final json = jsonDecode(raw);
+    return json is Map<String, dynamic>
+        ? Settings.fromJson(json)
+        : const Settings();
+  } on FormatException {
+    return const Settings();
+  }
+}
+
+Future<void> writeSettings(SharedPreferences prefs, Settings s) =>
+    prefs.setString(settingsKey, jsonEncode(s.toJson()));
+
+/// Overridden in `main` with the loaded instance.
+final sharedPrefsProvider = Provider<SharedPreferences>(
+  (ref) => throw UnimplementedError('sharedPrefsProvider must be overridden'),
+);
+
+class SettingsNotifier extends Notifier<Settings> {
+  @override
+  Settings build() => readSettings(ref.watch(sharedPrefsProvider));
+
+  /// Replaces the settings and persists them.
+  Future<void> set(Settings next) async {
+    if (next == state) return;
+    state = next;
+    await writeSettings(ref.read(sharedPrefsProvider), next);
+  }
+
+  Future<void> update(Settings Function(Settings s) change) =>
+      set(change(state));
+}
+
+final settingsProvider = NotifierProvider<SettingsNotifier, Settings>(
+  SettingsNotifier.new,
+);

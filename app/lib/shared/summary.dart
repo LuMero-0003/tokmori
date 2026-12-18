@@ -1,0 +1,32 @@
+import 'package:tokmori_core/tokmori_core.dart';
+
+import 'provider_meta.dart';
+import 'usage_ring.dart';
+
+/// One tray tooltip line: "Claude 5시간 42% · 주간 55%".
+String providerLine(ProviderSnapshot s) {
+  final sel = selectRings(s.windows);
+  final parts = [
+    for (final w in [sel.outer, sel.inner])
+      if (w != null) '${w.label} ${percentText(w.usedPercent)}',
+  ];
+  final name = providerName(s.provider);
+  if (parts.isEmpty) return '$name: ${statusText(s)}';
+  final stale = s.status == SnapshotStatus.ok ? '' : ' (오래된 값)';
+  return '$name ${parts.join(' · ')}$stale';
+}
+
+/// Tray tooltip: app name, then one line per visible provider.
+String trayTooltip(
+  Map<ProviderId, ProviderSnapshot> snaps,
+  List<ProviderId> visible,
+) {
+  final lines = [
+    '토큰모리',
+    for (final id in visible)
+      if (snaps[id] != null) providerLine(snaps[id]!),
+  ];
+  // Windows truncates tray tooltips at 127 characters.
+  final text = lines.join('\n');
+  return text.length <= 127 ? text : text.substring(0, 127);
+}

@@ -2,7 +2,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori/app_state.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori/desktop/dashboard_page.dart';
+import 'package:tokmori/desktop/settings_page.dart';
+import 'package:tokmori/desktop/widget_page.dart';
+import 'package:tokmori/main.dart';
+import 'package:tokmori/settings.dart';
 import 'package:tokmori/shared/theme.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
@@ -69,6 +74,20 @@ void main() {
         expect(t.takeException(), isNull);
         expect(find.text('토큰모리'), findsOneWidget);
       });
+      testWidgets('widget 320x120 ${b.name} ${e.key}', (t) async {
+        await pumpAt(t, const Size(320, 120), b, const WidgetPage(), e.value);
+        expect(t.takeException(), isNull);
+      });
+      testWidgets('widget with mori slot ${b.name} ${e.key}', (t) async {
+        await pumpAt(
+          t,
+          const Size(320, 120),
+          b,
+          const WidgetPage(mori: SizedBox.expand()),
+          e.value,
+        );
+        expect(t.takeException(), isNull);
+      });
       testWidgets('dashboard 640x420 ${b.name} ${e.key}', (t) async {
         await pumpAt(
           t,
@@ -94,6 +113,36 @@ void main() {
     );
   });
 
+  for (final theme in [ThemeMode.light, ThemeMode.dark]) {
+    testWidgets('app in widget mode ${theme.name}', (t) async {
+      await pumpApp(
+        t,
+        const Size(320, 120),
+        Settings(lastMode: WindowMode.widget, themeMode: theme),
+      );
+      expect(t.takeException(), isNull);
+      expect(find.byType(WidgetPage), findsOneWidget);
+    });
+    testWidgets('app dashboard and settings ${theme.name}', (t) async {
+      await pumpApp(t, const Size(900, 560), Settings(themeMode: theme));
+      expect(find.byType(DashboardPage), findsOneWidget);
+      await t.tap(find.byTooltip('설정'));
+      await t.pumpAndSettle();
+      expect(find.byType(SettingsPage), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('settings page changes persist', (t) async {
+    await pumpApp(t, const Size(900, 560), const Settings());
+    await t.tap(find.byTooltip('설정'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('15분'));
+    await t.pumpAndSettle();
+    final prefs = await SharedPreferences.getInstance();
+    expect(readSettings(prefs).pollMinutes, 15);
+  });
+
   testWidgets('dashboard shows minutes since last update', (t) async {
     await pumpAt(
       t,
@@ -104,4 +153,31 @@ void main() {
     );
     expect(find.text('3분 전 갱신'), findsOneWidget);
   });
+}
+
+Future<void> pumpApp(WidgetTester t, Size size, Settings settings) async {
+  t.view.physicalSize = size;
+  t.view.devicePixelRatio = 1;
+  addTearDown(t.view.reset);
+  SharedPreferences.setMockInitialValues({});
+  final prefs = await SharedPreferences.getInstance();
+  await writeSettings(prefs, settings);
+  final snaps = allSnaps();
+  final poller = UsagePoller(
+    collectors: [for (final s in snaps.values) FakeCollector(s)],
+    initial: snaps,
+  );
+  addTearDown(poller.dispose);
+  await t.pumpWidget(
+    ProviderScope(
+      overrides: [
+        sharedPrefsProvider.overrideWithValue(prefs),
+        pollerProvider.overrideWithValue(poller),
+        snapshotsProvider.overrideWith((ref) => Stream.value(snaps)),
+        clockProvider.overrideWithValue(() => fixedNow),
+      ],
+      child: const TokmoriApp(),
+    ),
+  );
+  await t.pump();
 }

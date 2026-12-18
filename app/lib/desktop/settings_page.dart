@@ -1,0 +1,230 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tokmori_core/tokmori_core.dart';
+
+import '../settings.dart';
+import '../shared/provider_meta.dart';
+import '../shared/theme.dart';
+
+const thresholdChoices = [50, 60, 70, 80, 90, 95, 100];
+
+/// Every [Settings] field. Changes are saved immediately; the app root
+/// applies them (poll interval, providers, autostart, pin, theme).
+class SettingsPage extends ConsumerWidget {
+  const SettingsPage({super.key, this.onSwitchToWidget, this.extra});
+
+  final VoidCallback? onSwitchToWidget;
+
+  /// Extra section at the bottom (update status, version).
+  final Widget? extra;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(settingsProvider);
+    final notifier = ref.read(settingsProvider.notifier);
+    void change(Settings Function(Settings) f) => notifier.update(f);
+    final palette = TokPalette.of(context);
+
+    Widget section(String title, List<Widget> children) => Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: palette.card,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                  color: palette.mutedText,
+                ),
+              ),
+              const SizedBox(height: 6),
+              ...children,
+            ],
+          ),
+        ),
+      ),
+    );
+
+    Widget row(String label, Widget control) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Expanded(child: Text(label)),
+          control,
+        ],
+      ),
+    );
+
+    Widget toggle(String label, bool value, ValueChanged<bool> onChanged) =>
+        row(label, Switch(value: value, onChanged: onChanged));
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('설정'),
+        backgroundColor: palette.background,
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+        children: [
+          section('갱신', [
+            row(
+              '갱신 주기',
+              SegmentedButton<int>(
+                segments: [
+                  for (final m in allowedPollMinutes)
+                    ButtonSegment(value: m, label: Text('$m분')),
+                ],
+                selected: {s.pollMinutes},
+                onSelectionChanged: (v) =>
+                    change((s) => s.copyWith(pollMinutes: v.first)),
+              ),
+            ),
+            row(
+              '표시 방식',
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: false, label: Text('사용한 양')),
+                  ButtonSegment(value: true, label: Text('남은 양')),
+                ],
+                selected: {s.showRemaining},
+                onSelectionChanged: (v) =>
+                    change((s) => s.copyWith(showRemaining: v.first)),
+              ),
+            ),
+          ]),
+          section('서비스', [
+            for (final id in ProviderId.values)
+              toggle(providerName(id), s.enabled.contains(id), (on) {
+                change((s) {
+                  final next = {...s.enabled};
+                  on ? next.add(id) : next.remove(id);
+                  return s.copyWith(enabled: next);
+                });
+              }),
+          ]),
+          section('알림', [
+            toggle(
+              '한도 알림',
+              s.notifications,
+              (v) => change((s) => s.copyWith(notifications: v)),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '알림 기준',
+              style: TextStyle(fontSize: 13, color: palette.mutedText),
+            ),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final t in thresholdChoices)
+                  FilterChip(
+                    label: Text('$t%'),
+                    selected: s.thresholds.contains(t),
+                    onSelected: (on) => change((s) {
+                      final next = {...s.thresholds};
+                      on ? next.add(t) : next.remove(t);
+                      if (next.isEmpty) return s;
+                      return s.copyWith(thresholds: next.toList()..sort());
+                    }),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+          ]),
+          section('화면', [
+            row(
+              '테마',
+              SegmentedButton<ThemeMode>(
+                segments: const [
+                  ButtonSegment(value: ThemeMode.system, label: Text('시스템')),
+                  ButtonSegment(value: ThemeMode.light, label: Text('라이트')),
+                  ButtonSegment(value: ThemeMode.dark, label: Text('다크')),
+                ],
+                selected: {s.themeMode},
+                onSelectionChanged: (v) =>
+                    change((s) => s.copyWith(themeMode: v.first)),
+              ),
+            ),
+            toggle(
+              '모리 보이기',
+              s.showMori,
+              (v) => change((s) => s.copyWith(showMori: v)),
+            ),
+          ]),
+          section('위젯', [
+            row(
+              '고정 방식',
+              SegmentedButton<WidgetPin>(
+                segments: const [
+                  ButtonSegment(
+                    value: WidgetPin.desktop,
+                    label: Text('바탕화면에 붙이기'),
+                  ),
+                  ButtonSegment(
+                    value: WidgetPin.alwaysOnTop,
+                    label: Text('항상 위'),
+                  ),
+                ],
+                selected: {s.widgetPin},
+                onSelectionChanged: (v) =>
+                    change((s) => s.copyWith(widgetPin: v.first)),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Wrap(
+                spacing: 8,
+                children: [
+                  if (onSwitchToWidget != null)
+                    OutlinedButton(
+                      onPressed: onSwitchToWidget,
+                      child: const Text('위젯 모드로 전환'),
+                    ),
+                  OutlinedButton(
+                    onPressed: s.bounds.isEmpty
+                        ? null
+                        : () => change((s) => s.copyWith(bounds: const {})),
+                    child: const Text('창 위치 초기화'),
+                  ),
+                ],
+              ),
+            ),
+          ]),
+          section('시스템', [
+            toggle(
+              'Windows 시작 시 자동 실행',
+              s.launchAtStartup,
+              (v) => change((s) => s.copyWith(launchAtStartup: v)),
+            ),
+            row(
+              '업데이트',
+              SegmentedButton<UpdatePolicy>(
+                segments: const [
+                  ButtonSegment(value: UpdatePolicy.auto, label: Text('자동 설치')),
+                  ButtonSegment(
+                    value: UpdatePolicy.notifyOnly,
+                    label: Text('알림만'),
+                  ),
+                ],
+                selected: {s.updatePolicy},
+                onSelectionChanged: (v) =>
+                    change((s) => s.copyWith(updatePolicy: v.first)),
+              ),
+            ),
+            ?extra,
+          ]),
+        ],
+      ),
+    );
+  }
+}
