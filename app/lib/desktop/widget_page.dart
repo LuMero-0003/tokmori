@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
@@ -7,8 +9,10 @@ import '../shared/motion.dart';
 import '../shared/provider_meta.dart';
 import '../shared/refresh_glyph.dart';
 import '../shared/theme.dart';
+import '../shared/usage_lines.dart';
 import '../shared/usage_motion.dart';
 import '../shared/usage_ring.dart';
+import 'window_controller.dart' show widgetSize;
 
 /// "리셋 35분" for the soonest reset among windows at 50 % or more, else the
 /// soonest overall; "" when no window has a reset time.
@@ -132,62 +136,69 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
       _ => ('리셋', countdown.substring('리셋 '.length)),
     };
 
-    return Material(
-      type: MaterialType.transparency,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onDoubleTap: widget.onDoubleTap,
-        onSecondaryTapUp: widget.onSecondaryTap == null
-            ? null
-            : (d) => widget.onSecondaryTap!(d.globalPosition),
-        onPanStart: widget.onDragStart == null
-            ? null
-            : (_) => widget.onDragStart!(),
-        child: Padding(
-          padding: const EdgeInsets.all(WidgetLayout.outer),
-          child: DecoratedBox(
-            // Opaque inside the rounded card so text never washes out over
-            // the desktop; only the corners outside it are transparent.
-            decoration: BoxDecoration(
-              color: palette.background,
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: palette.divider),
-              boxShadow: [BoxShadow(color: palette.shadow, blurRadius: 4)],
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: WidgetLayout.inner,
-              ),
-              child: Row(
-                children: [
-                  if (widget.mori != null) ...[
-                    RepaintBoundary(
-                      child: SizedBox.square(
-                        dimension: WidgetLayout.mori,
-                        child: widget.mori,
-                      ),
+    final moriLeft = widget.mori == null
+        ? 0.0
+        : WidgetLayout.mori + WidgetLayout.gap;
+    final hoverRing = _hoverRing;
+    final (String, List<String>)? panel = hoverRing != null
+        ? ringHoverInfo(
+            hoverRing,
+            snaps[hoverRing],
+            now,
+            showRemaining: widget.showRemaining,
+          )
+        : _hoverClock && n > 0
+        ? (
+            cached ? '리셋 시각 · 이전 값 기준' : '리셋 시각',
+            resetHoverLines(widget.providers, snaps, now),
+          )
+        : null;
+
+    final card = DecoratedBox(
+      // Opaque inside the rounded card so text never washes out over
+      // the desktop; only the corners outside it are transparent.
+      decoration: BoxDecoration(
+        color: palette.background,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: palette.divider),
+        boxShadow: [BoxShadow(color: palette.shadow, blurRadius: 4)],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: WidgetLayout.inner),
+        child: Stack(
+          children: [
+            Row(
+              children: [
+                if (widget.mori != null) ...[
+                  RepaintBoundary(
+                    child: SizedBox.square(
+                      dimension: WidgetLayout.mori,
+                      child: widget.mori,
                     ),
-                    const SizedBox(width: WidgetLayout.gap),
-                  ],
-                  SizedBox(
-                    width: ringArea,
-                    child: n == 0
-                        ? Center(
-                            child: Text(
-                              '설정에서 서비스를 켜 주세요',
-                              textAlign: TextAlign.center,
-                              style: textStyle.copyWith(
-                                color: palette.mutedText,
-                              ),
-                            ),
-                          )
-                        : Row(
-                            mainAxisAlignment: n >= 3
-                                ? MainAxisAlignment.start
-                                : MainAxisAlignment.spaceEvenly,
-                            children: [
-                              for (var i = 0; i < n; i++)
-                                SizedBox(
+                  ),
+                  const SizedBox(width: WidgetLayout.gap),
+                ],
+                SizedBox(
+                  width: ringArea,
+                  child: n == 0
+                      ? Center(
+                          child: Text(
+                            '설정에서 서비스를 켜 주세요',
+                            textAlign: TextAlign.center,
+                            style: textStyle.copyWith(color: palette.mutedText),
+                          ),
+                        )
+                      : Row(
+                          mainAxisAlignment: n >= 3
+                              ? MainAxisAlignment.start
+                              : MainAxisAlignment.spaceEvenly,
+                          children: [
+                            for (var i = 0; i < n; i++)
+                              MouseRegion(
+                                onEnter: (_) =>
+                                    _hover(ring: widget.providers[i]),
+                                onExit: (_) => _hover(),
+                                child: SizedBox(
                                   width: WidgetLayout.ringSlot,
                                   child: _MiniRing(
                                     key: ValueKey(widget.providers[i]),
@@ -198,66 +209,225 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
                                     fillDelay: Motion.step * i,
                                   ),
                                 ),
-                            ],
-                          ),
-                  ),
-                  const SizedBox(width: WidgetLayout.gap),
-                  SizedBox(
+                              ),
+                          ],
+                        ),
+                ),
+                const SizedBox(width: WidgetLayout.gap),
+                MouseRegion(
+                  onEnter: (_) => _hover(clock: true),
+                  onExit: (_) => _hover(),
+                  child: SizedBox(
                     width: WidgetLayout.clock,
-                    child: Tooltip(
-                      message: cached ? '이전 값 기준 리셋 시각' : '',
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Row(
+                    height: double.infinity,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            RefreshGlyph(
+                              busy: busy,
+                              size: 24,
+                              color: TokColors.accent,
+                              idleIcon: Icons.schedule_rounded,
+                            ),
+                            if (cached)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 2),
+                                child: Icon(
+                                  Icons.history_rounded,
+                                  size: 12,
+                                  color: palette.mutedText,
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        // Two fixed lines, so nothing moves when the
+                        // text changes or disappears.
+                        SizedBox(
+                          height: 32,
+                          child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              RefreshGlyph(
-                                busy: busy,
-                                size: 24,
-                                color: TokColors.accent,
-                                idleIcon: Icons.schedule_rounded,
-                              ),
-                              if (cached)
-                                Padding(
-                                  padding: const EdgeInsets.only(left: 2),
-                                  child: Icon(
-                                    Icons.history_rounded,
-                                    size: 12,
-                                    color: palette.mutedText,
-                                  ),
+                              if (head.isNotEmpty) Text(head, style: textStyle),
+                              if (left.isNotEmpty)
+                                Text(
+                                  left,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.fade,
+                                  softWrap: false,
+                                  style: textStyle,
                                 ),
                             ],
                           ),
-                          const SizedBox(height: 2),
-                          // Two fixed lines, so nothing moves when the
-                          // text changes or disappears.
-                          SizedBox(
-                            height: 32,
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (head.isNotEmpty)
-                                  Text(head, style: textStyle),
-                                if (left.isNotEmpty)
-                                  Text(
-                                    left,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.fade,
-                                    softWrap: false,
-                                    style: textStyle,
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
+                ),
+              ],
+            ),
+            // Hover details inside the card (a tooltip would be cut off
+            // by the small window).
+            Positioned(
+              left: moriLeft,
+              top: 6,
+              right: 0,
+              bottom: 6,
+              child: IgnorePointer(
+                child: AnimatedSwitcher(
+                  duration: Motion.of(context, Motion.fast),
+                  switchInCurve: Motion.enter,
+                  switchOutCurve: Motion.exit,
+                  child: panel == null
+                      ? const SizedBox.shrink()
+                      : _HoverPanel(
+                          key: ValueKey(panel.$1),
+                          title: panel.$1,
+                          lines: panel.$2,
+                        ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    return Material(
+      type: MaterialType.transparency,
+      child: MouseRegion(
+        onExit: (_) => _dragging = false,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onDoubleTap: widget.onDoubleTap,
+          onSecondaryTapUp: widget.onSecondaryTap == null
+              ? null
+              : (d) => widget.onSecondaryTap!(d.globalPosition),
+          onPanStart: widget.onDragStart == null
+              ? null
+              : (_) {
+                  // No hover details while the widget is carried around;
+                  // they come back once the pointer leaves it.
+                  _hoverDelay?.cancel();
+                  setState(() {
+                    _dragging = true;
+                    _hoverRing = null;
+                    _hoverClock = false;
+                  });
+                  widget.onDragStart!();
+                },
+          // Laid out at 320x120 and scaled to the window: a resized widget
+          // keeps its proportions (the runner keeps the aspect ratio).
+          child: FittedBox(
+            fit: BoxFit.fill,
+            child: SizedBox(
+              width: widgetSize.width,
+              height: widgetSize.height,
+              child: Padding(
+                padding: const EdgeInsets.all(WidgetLayout.outer),
+                child: card,
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  ProviderId? _hoverRing;
+  bool _hoverClock = false;
+  bool _dragging = false;
+  Timer? _hoverDelay;
+
+  /// Shows the hover panel for a ring or the reset clock after a short
+  /// pause (no flicker while the pointer crosses the widget); hides at
+  /// once.
+  void _hover({ProviderId? ring, bool clock = false}) {
+    _hoverDelay?.cancel();
+    if (_dragging) return;
+    if (ring == null && !clock) {
+      if (_hoverRing != null || _hoverClock) {
+        setState(() {
+          _hoverRing = null;
+          _hoverClock = false;
+        });
+      }
+      return;
+    }
+    final showing = _hoverRing != null || _hoverClock;
+    void apply() {
+      if (!mounted) return;
+      setState(() {
+        _hoverRing = ring;
+        _hoverClock = clock;
+      });
+    }
+
+    if (showing) {
+      apply();
+    } else {
+      _hoverDelay = Timer(const Duration(milliseconds: 250), apply);
+    }
+  }
+
+  @override
+  void dispose() {
+    _hoverDelay?.cancel();
+    super.dispose();
+  }
+}
+
+class _HoverPanel extends StatelessWidget {
+  const _HoverPanel({super.key, required this.title, required this.lines});
+
+  final String title;
+  final List<String> lines;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = TokPalette.of(context);
+    Widget line(String text, TextStyle style) => FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Text(text, maxLines: 1, softWrap: false, style: style),
+    );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: palette.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: TokColors.accent.withValues(alpha: 0.5)),
+        boxShadow: [BoxShadow(color: palette.shadow, blurRadius: 4)],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            line(
+              title,
+              TextStyle(
+                fontSize: 12,
+                height: 16 / 12,
+                fontWeight: FontWeight.w800,
+                color: palette.text,
+              ),
+            ),
+            const SizedBox(height: 2),
+            for (final l in lines.take(4))
+              line(
+                l,
+                TextStyle(
+                  fontSize: 11,
+                  height: 15 / 11,
+                  fontWeight: FontWeight.w600,
+                  color: palette.mutedText,
+                ),
+              ),
+          ],
         ),
       ),
     );
@@ -287,23 +457,6 @@ class _MiniRing extends StatelessWidget {
     final outer = snap == null ? null : selectRings(snap.windows).outer;
     final stale = snap != null && snap.status != SnapshotStatus.ok;
     final copy = snap == null ? null : statusCopy(snap, now);
-    final name = providerName(provider);
-
-    final String tip;
-    if (snap == null) {
-      tip = '$name · 불러오는 중';
-    } else if (outer == null) {
-      tip = '$name · $copy';
-    } else {
-      final pct = percentText(outer.usedPercent, showRemaining: showRemaining);
-      final reset = formatCountdown(outer.resetAt, now);
-      tip = [
-        name,
-        '${outer.label} $pct ${showRemaining ? '남음' : '사용'}',
-        if (reset.isNotEmpty) reset == '곧 갱신' ? reset : '$reset 뒤 리셋',
-        if (copy != null) copy.toString(),
-      ].join(' · ');
-    }
 
     final Widget slot;
     if (snap != null && outer == null) {
@@ -332,8 +485,8 @@ class _MiniRing extends StatelessWidget {
       );
     }
 
-    return Tooltip(
-      message: tip,
+    return Semantics(
+      label: providerName(provider),
       child: UsageAnimator(
         targets: usageTargets(
           [?outer],
