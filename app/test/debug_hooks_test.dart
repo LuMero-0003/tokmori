@@ -33,6 +33,23 @@ void main() {
     }
   });
 
+  test('fake OpenCode: only when asked for, only in debug builds', () async {
+    const on = {'TOKMORI_DEBUG_FAKE_OPENCODE': '1'};
+    expect(debugFakeOpenCode(all, const {}, debug: true), isNull);
+    expect(debugFakeOpenCode(all, on, debug: false), isNull);
+    final list = debugFakeOpenCode(all, on, debug: true)!;
+    expect(list.map((c) => c.id), ProviderId.values);
+    for (final c in list) {
+      expect(
+        c is DebugOpenCodeCollector,
+        c.id == ProviderId.opencodeGo,
+        reason: '${c.id}',
+      );
+    }
+    final s = await DebugOpenCodeCollector().collect();
+    expect(s.windows.map((w) => w.id), ['5h', '7d', '30d']);
+  });
+
   test('fake DeepSeek collector gives fixed balances', () async {
     final s = await DebugDeepSeekCollector().collect();
     expect(s.status, SnapshotStatus.ok);

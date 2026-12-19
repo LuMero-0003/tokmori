@@ -19,6 +19,22 @@ List<UsageCollector>? debugFakeDeepSeek(
   ];
 }
 
+/// Debug builds only: `TOKMORI_DEBUG_FAKE_OPENCODE=1` replaces the OpenCode
+/// Go collector with [DebugOpenCodeCollector] (fixed 5시간, 주간 and 월간
+/// windows; no key, file or network is touched). Null when not asked for
+/// or in a release build.
+List<UsageCollector>? debugFakeOpenCode(
+  List<UsageCollector> collectors,
+  Map<String, String> env, {
+  bool debug = kDebugMode,
+}) {
+  if (!debug || env['TOKMORI_DEBUG_FAKE_OPENCODE'] != '1') return null;
+  return [
+    for (final c in collectors)
+      c.id == ProviderId.opencodeGo ? DebugOpenCodeCollector() : c,
+  ];
+}
+
 /// The key places while [debugFakeDeepSeek] is on: a home folder that is
 /// never created and no variables, so no real file or variable is ever
 /// looked at.
@@ -66,4 +82,48 @@ class DebugDeepSeekCollector implements UsageCollector {
           ),
         ],
       );
+}
+
+/// See [debugFakeOpenCode].
+class DebugOpenCodeCollector implements UsageCollector {
+  DebugOpenCodeCollector({DateTime Function()? clock})
+    : _clock = clock ?? DateTime.now;
+
+  final DateTime Function() _clock;
+
+  @override
+  ProviderId get id => ProviderId.opencodeGo;
+
+  @override
+  Future<ProviderSnapshot> collect({ProviderSnapshot? previous}) async {
+    final now = _clock().toUtc();
+    return ProviderSnapshot(
+      provider: ProviderId.opencodeGo,
+      windows: [
+        UsageWindow(
+          id: '5h',
+          label: '5시간',
+          duration: const Duration(hours: 5),
+          usedPercent: 42,
+          resetAt: now.add(const Duration(hours: 3, minutes: 20)),
+        ),
+        UsageWindow(
+          id: '7d',
+          label: '주간',
+          duration: const Duration(days: 7),
+          usedPercent: 63,
+          resetAt: now.add(const Duration(days: 2, hours: 5)),
+        ),
+        UsageWindow(
+          id: '30d',
+          label: '월간',
+          duration: const Duration(days: 30),
+          usedPercent: 27,
+          resetAt: now.add(const Duration(days: 19)),
+        ),
+      ],
+      fetchedAt: now,
+      status: SnapshotStatus.ok,
+    );
+  }
 }

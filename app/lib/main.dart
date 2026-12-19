@@ -45,22 +45,28 @@ Future<void> main(List<String> args) async {
   await MoriSprites.load(rootBundle);
   final info = await PackageInfo.fromPlatform();
   final home = Platform.environment['USERPROFILE'] ?? '';
+  final env = Platform.environment;
+  final fakeDeepSeek = debugFakeDeepSeek(const [], env) != null;
+  final fakeOpenCode = debugFakeOpenCode(const [], env) != null;
   runApp(
     ProviderScope(
       overrides: [
         sharedPrefsProvider.overrideWithValue(prefs),
         statsDirProvider.overrideWithValue(defaultStatsDir(home)),
-        secretsDirProvider.overrideWithValue(defaultSecretsDir(home)),
+        // Faking OpenCode: the real key file is never looked at.
+        secretsDirProvider.overrideWithValue(
+          fakeOpenCode ? null : defaultSecretsDir(home),
+        ),
         userAgentProvider.overrideWithValue('tokenmori/${info.version}'),
-        if (kDebugMode &&
-            Platform.environment['TOKMORI_DEBUG_FAKE_DEEPSEEK'] == '1') ...[
-          collectorsProvider.overrideWith(
-            (ref) =>
-                debugFakeDeepSeek(buildCollectors(ref), Platform.environment)!,
-          ),
-          // No real key place is looked at while faking.
-          deepSeekKeysProvider.overrideWithValue(debugNoKeys),
-        ],
+        if (fakeDeepSeek || fakeOpenCode)
+          collectorsProvider.overrideWith((ref) {
+            final real = buildCollectors(ref);
+            final ds = debugFakeDeepSeek(real, env) ?? real;
+            return debugFakeOpenCode(ds, env) ?? ds;
+          }),
+        // No real key place is looked at while faking.
+        if (fakeDeepSeek) deepSeekKeysProvider.overrideWithValue(debugNoKeys),
+        if (fakeOpenCode) environmentProvider.overrideWithValue(const {}),
       ],
       child: TokmoriApp(desktop: true, launchArgs: args),
     ),
