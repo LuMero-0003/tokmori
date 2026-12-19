@@ -111,6 +111,7 @@ int PopupPlaceTests();
 int PopupFitTests();
 int WindowStateTests();
 int WidgetHitTests();
+int WidgetMaxTrackTests();
 
 int main() {
   FrameBeforeShow();
@@ -126,6 +127,7 @@ int main() {
   failures += PopupFitTests();
   failures += WindowStateTests();
   failures += WidgetHitTests();
+  failures += WidgetMaxTrackTests();
   if (failures) {
     std::printf("%d check(s) failed\n", failures);
     return EXIT_FAILURE;

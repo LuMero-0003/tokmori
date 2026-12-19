@@ -145,3 +145,41 @@ int WidgetHitTests() {
   }
   return failures;
 }
+
+int WidgetMaxTrackTests() {
+  int failures = 0;
+  auto check = [&](bool ok, const char* what) {
+    if (!ok) {
+      std::printf("FAIL widget_max_track: %s\n", what);
+      ++failures;
+    }
+  };
+  const double aspect = 320.0 / 120.0;
+  // 1280x480 logical at 150 % on a 3840x2088 work area: the limit itself.
+  {
+    const SIZE m = WidgetMaxTrack(1920, 720, 3840, 2088, aspect);
+    check(m.cx == 1920 && m.cy == 720, "4k 150%: 1920x720");
+  }
+  // 1366x768 at 125 % (1366x728 work area): 1600x600 would not fit; the
+  // work area's width, in the widget proportions.
+  {
+    const SIZE m = WidgetMaxTrack(1600, 600, 1366, 728, aspect);
+    check(m.cx == 1366 && m.cy == 512, "1366x768 125%: the screen width");
+  }
+  // Portrait 1080x1920 at 200 %: 2560x960 limited to 1080 wide.
+  {
+    const SIZE m = WidgetMaxTrack(2560, 960, 1080, 1872, aspect);
+    check(m.cx == 1080 && m.cy == 405, "portrait 200%: the screen width");
+  }
+  // A very short work area: the height decides.
+  {
+    const SIZE m = WidgetMaxTrack(1920, 720, 3840, 300, aspect);
+    check(m.cx == 800 && m.cy == 300, "short work area: the height");
+  }
+  // No aspect: each side on its own.
+  {
+    const SIZE m = WidgetMaxTrack(1920, 720, 1000, 500, 0);
+    check(m.cx == 1000 && m.cy == 500, "no aspect: per side");
+  }
+  return failures;
+}

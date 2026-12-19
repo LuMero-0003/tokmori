@@ -62,4 +62,23 @@ inline LRESULT WidgetHit(POINT p, LONG w, LONG h, const WidgetShape& shape) {
   return north ? HTTOP : HTBOTTOM;
 }
 
+// The largest size a drag may give the widget, in physical pixels: its
+// limit ([max_w] x [max_h]) but never larger than the monitor's work area
+// ([work_w] x [work_h]), in the widget's proportions ([aspect] = w / h;
+// 0 limits each side on its own).
+inline SIZE WidgetMaxTrack(LONG max_w, LONG max_h, LONG work_w, LONG work_h,
+                           double aspect) {
+  if (aspect <= 0) {
+    return SIZE{(std::min)(max_w, work_w), (std::min)(max_h, work_h)};
+  }
+  double w = static_cast<double>((std::min)(max_w, work_w));
+  double h = w / aspect;
+  if (h > work_h) {
+    h = work_h;
+    w = h * aspect;
+  }
+  return SIZE{static_cast<LONG>(std::lround(w)),
+              static_cast<LONG>(std::lround(h))};
+}
+
 #endif  // RUNNER_WIDGET_HIT_H_

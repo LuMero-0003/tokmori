@@ -842,13 +842,20 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
           info->ptMinTrackSize.y =
               static_cast<LONG>(std::lround(min_height_ * s)) + fy;
         }
-        if (max_width_ > 0) {
-          info->ptMaxTrackSize.x =
-              static_cast<LONG>(std::lround(max_width_ * s)) + fx;
-        }
-        if (max_height_ > 0) {
-          info->ptMaxTrackSize.y =
-              static_cast<LONG>(std::lround(max_height_ * s)) + fy;
+        if (max_width_ > 0 && max_height_ > 0) {
+          // Never larger than the monitor's work area.
+          const LONG max_w = static_cast<LONG>(std::lround(max_width_ * s));
+          const LONG max_h = static_cast<LONG>(std::lround(max_height_ * s));
+          MONITORINFO mi{sizeof(mi)};
+          const bool work = ::GetMonitorInfoW(
+              ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+          const SIZE m = WidgetMaxTrack(
+              max_w, max_h,
+              work ? (mi.rcWork.right - mi.rcWork.left) - fx : max_w,
+              work ? (mi.rcWork.bottom - mi.rcWork.top) - fy : max_h,
+              frame_mode_ == FrameMode::kWidget ? aspect_ : 0);
+          info->ptMaxTrackSize.x = m.cx + fx;
+          info->ptMaxTrackSize.y = m.cy + fy;
         }
         return 0;
       }

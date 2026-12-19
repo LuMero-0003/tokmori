@@ -119,7 +119,27 @@ void main() {
 
     test('clamped to the limits', () {
       expect(widgetSizeFrom(const [0, 0, 100, 40]), widgetMinSize);
-      expect(widgetSizeFrom(const [0, 0, 2000, 900]), widgetMaxSize);
+      expect(widgetSizeFrom(const [0, 0, 3000, 900]), widgetMaxSize);
+    });
+
+    test('up to twice the earlier 640x240, in the widget proportions', () {
+      expect(widgetMaxSize, const Size(1280, 480));
+      expect(widgetMaxSize.width / widgetMaxSize.height, widgetAspect);
+      // Above the old limit: kept.
+      expect(widgetSizeFrom(const [0, 0, 960, 360]), const Size(960, 360));
+      expect(widgetSizeFrom(const [0, 0, 1280, 480]), const Size(1280, 480));
+    });
+
+    test('a large saved widget still fits a small screen', () {
+      // 1366x768 at 125 %: a 1093x584 logical work area.
+      const small = Rect.fromLTWH(0, 0, 1093, 584);
+      final s = widgetSizeFrom(const [0, 0, 1280, 480]);
+      final r = fitToWorkAreas(Rect.fromLTWH(200, 100, s.width, s.height), [
+        small,
+      ], keepAspect: true)!;
+      expect(small.contains(r.topLeft) && r.right <= small.right, isTrue);
+      expect(r.bottom <= small.bottom, isTrue);
+      expect(r.width / r.height, closeTo(widgetAspect, 0.01));
     });
   });
 

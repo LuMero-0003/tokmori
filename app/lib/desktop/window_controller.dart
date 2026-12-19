@@ -11,7 +11,9 @@ import 'native_shell.dart';
 
 const widgetSize = Size(320, 120);
 const widgetMinSize = Size(240, 90);
-const widgetMaxSize = Size(640, 240);
+// Twice the first 640x240; the runner also keeps it within the monitor's
+// work area.
+const widgetMaxSize = Size(1280, 480);
 const widgetAspect = 320 / 120;
 const dashboardSize = Size(900, 560);
 const dashboardMinSize = Size(640, 420);
