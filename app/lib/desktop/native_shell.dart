@@ -109,13 +109,17 @@ class NativeShell {
 
   /// Opens the runner's themed popup menu at the pointer and completes
   /// with the chosen item's id, null when it was dismissed, or
-  /// [popupNotShown] when Windows did not let it open. [tray]: placed for
-  /// the tray icon (away from the taskbar, see `popup_place.h`).
+  /// [popupNotShown] when it was not shown (Windows did not let it open,
+  /// it could not be drawn or fit, or the call itself failed). [tray]:
+  /// placed for the tray icon (away from the taskbar, see
+  /// `popup_place.h`), anchored on the icon [trayIcon] (the tray plugin's
+  /// id) unless the pointer is on it.
   Future<int?> showMenu(
     List<PopupItem> items,
     PopupTheme theme, {
     bool reduceMotion = false,
     bool tray = false,
+    int? trayIcon,
   }) async {
     try {
       return await _channel.invokeMethod<int>('showMenu', {
@@ -123,9 +127,13 @@ class NativeShell {
         ...theme.toMap(),
         'reduceMotion': reduceMotion,
         'anchor': tray ? 'tray' : 'pointer',
+        'trayIcon': ?trayIcon,
       });
     } on MissingPluginException {
-      return null;
+      return popupNotShown;
+    } on PlatformException catch (e) {
+      stderr.writeln('menu: not shown (${e.code})');
+      return popupNotShown;
     }
   }
 

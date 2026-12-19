@@ -15,6 +15,7 @@ import 'app_state.dart';
 import 'desktop/dashboard_page.dart';
 import 'desktop/debug_hooks.dart';
 import 'desktop/deepseek_ui.dart';
+import 'desktop/menu_presenter.dart';
 import 'desktop/user_idle.dart';
 import 'desktop/native_shell.dart';
 import 'desktop/notifier.dart';
@@ -141,7 +142,21 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
   int? _hwnd;
   TrayController? _tray;
   AlertService? _alerts;
-  bool _menuOpen = false;
+  late final _menus = MenuPresenter(
+    show: (entries, {required tray}) => _shell.showMenu(
+      [for (final e in entries) PopupItem.of(e)],
+      _popupTheme(),
+      reduceMotion: ref.read(reduceMotionProvider),
+      tray: tray,
+      trayIcon: tray ? _tray?.iconId : null,
+    ),
+    context: _menuContext,
+    run: _runMenuChoice,
+    systemMenu: (entries) {
+      stderr.writeln('tray: popup not shown, using the system menu');
+      _tray?.openSystemMenu(entries);
+    },
+  );
   bool _quitting = false;
 
   /// For the tray menu's title; known once the package info is read.
@@ -191,8 +206,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
 
     final t = TrayController(
       onToggle: () => _window?.toggleVisible(),
-      onMenu: () => unawaited(_showTrayMenu()),
-      onAction: (a) => unawaited(_runMenuAction(a)),
+      onMenu: () => unawaited(_menus.open(tray: true)),
+      onAction: (a) => unawaited(_menus.choseFromSystemMenu(a)),
     );
     if (t.init()) _tray = t;
     // Also starts the minutes ticker for a pause kept from the last run.
@@ -645,7 +660,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
 
   void _openSettings() {
     final nav = _navigatorKey.currentState;
-    if (nav == null || (_settingsRoute?.isActive ?? false)) return;
+    if (nav == null || _bringForward(nav, _settingsRoute)) return;
     final reduced = Motion.reduced(nav.context);
     final route = settingsRoute(
       reduced: reduced,
@@ -665,10 +680,17 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     );
   }
 
+  /// When [route] is open: true, and it is on top (pages above it close).
+  bool _bringForward(NavigatorState nav, Route<void>? route) {
+    if (route == null || !route.isActive) return false;
+    if (!route.isCurrent) nav.popUntil((r) => identical(r, route));
+    return true;
+  }
+
   /// The statistics page, in the same window; back (or Esc) returns.
   void _openStats() {
     final nav = _navigatorKey.currentState;
-    if (nav == null || (_statsRoute?.isActive ?? false)) return;
+    if (nav == null || _bringForward(nav, _statsRoute)) return;
     final route = settingsRoute(
       reduced: Motion.reduced(nav.context),
       // Built again whenever the app rebuilds (the navigator passes that
@@ -811,57 +833,14 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     );
   }
 
-  /// Opens [entries] in the runner's popup (its own top-level window:
-  /// never clipped by the small widget, independent of the widget's pin)
-  /// and runs the choice. [onNotShown]: Windows did not let it open.
-  Future<void> _showMenu(
-    List<MenuEntry> entries, {
-    bool tray = false,
-    void Function()? onNotShown,
-  }) async {
-    if (_menuOpen) return;
-    _menuOpen = true;
-    final int? id;
-    try {
-      id = await _shell.showMenu(
-        [for (final e in entries) PopupItem.of(e)],
-        _popupTheme(),
-        reduceMotion: ref.read(reduceMotionProvider),
-        tray: tray,
-      );
-    } finally {
-      _menuOpen = false;
-    }
-    if (!mounted || _quitting) return;
-    if (id == popupNotShown) {
-      onNotShown?.call();
-      return;
-    }
-    final action = MenuAction.fromId(id);
-    if (action != null) await _runMenuAction(action);
-  }
+  /// The widget's right-click menu (see [MenuPresenter]).
+  Future<void> _showWidgetMenu() => _menus.open(tray: false);
 
-  /// The widget's right-click menu.
-  Future<void> _showWidgetMenu() => _showMenu(widgetMenu(_menuContext()));
-
-  /// The tray icon's right-click menu; the plain Windows menu with the
-  /// same items when the popup cannot open.
-  Future<void> _showTrayMenu() {
-    final entries = trayMenu(_menuContext());
-    return _showMenu(
-      entries,
-      tray: true,
-      onNotShown: () {
-        stderr.writeln('tray: popup refused, using the system menu');
-        _tray?.openSystemMenu(entries);
-      },
-    );
-  }
-
-  Future<void> _runMenuAction(MenuAction action) async {
+  Future<void> _runMenuChoice(MenuChoice choice) async {
     if (!mounted || _quitting) return;
     final settings = ref.read(settingsProvider.notifier);
-    switch (action) {
+    final on = choice.turnOn;
+    switch (choice.action) {
       case MenuAction.refresh:
         _refresh();
       case MenuAction.pinDesktop:
@@ -871,17 +850,13 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
           (s) => s.copyWith(widgetPin: WidgetPin.alwaysOnTop),
         );
       case MenuAction.lockPosition:
-        await settings.update((s) => s.copyWith(widgetLocked: !s.widgetLocked));
+        await settings.update((s) => s.copyWith(widgetLocked: on));
       case MenuAction.showRemaining:
-        await settings.update(
-          (s) => s.copyWith(showRemaining: !s.showRemaining),
-        );
+        await settings.update((s) => s.copyWith(showRemaining: on));
       case MenuAction.mute:
-        ref.read(alertMuteProvider.notifier).toggle();
+        ref.read(alertMuteProvider.notifier).set(on: on!);
       case MenuAction.resetSize:
-        if (!ref.read(settingsProvider).widgetLocked) {
-          await _window?.resetWidgetSize();
-        }
+        await _window?.resetWidgetSize();
       case MenuAction.openDashboard:
         await _switchMode(WindowMode.dashboard);
       case MenuAction.switchToWidget:

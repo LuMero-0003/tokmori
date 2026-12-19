@@ -2,6 +2,7 @@
 
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <flutter/method_result_functions.h>
 #include <flutter/standard_method_codec.h>
 #include <windowsx.h>
@@ -19,6 +20,36 @@
 #include "startup_entry.h"
 #include "uninstall_entry.h"
 #include "utils.h"
+
+namespace {
+
+// The screen rectangle (physical pixels) of the tray icon with id |id|
+// (the tray plugin's id), or nothing when it is not on screen (hidden in a
+// closed overflow flyout) or cannot be found. The plugin (nativeapi) adds
+// its icons for a message-only window of this process, class
+// "NativeApiHostWindow", with the icon's id as uID.
+std::optional<RECT> TrayIconRect(UINT id) {
+  const DWORD self = ::GetCurrentProcessId();
+  HWND host = nullptr;
+  while ((host = ::FindWindowExW(HWND_MESSAGE, host, L"NativeApiHostWindow",
+                                 nullptr)) != nullptr) {
+    DWORD pid = 0;
+    ::GetWindowThreadProcessId(host, &pid);
+    if (pid != self) continue;
+    NOTIFYICONIDENTIFIER niid{};
+    niid.cbSize = sizeof(niid);
+    niid.hWnd = host;
+    niid.uID = id;
+    RECT r;
+    if (::Shell_NotifyIconGetRect(&niid, &r) == S_OK && r.right > r.left &&
+        r.bottom > r.top) {
+      return r;
+    }
+  }
+  return std::nullopt;
+}
+
+}  // namespace
 
 namespace {
 
@@ -279,6 +310,11 @@ bool FlutterWindow::OnCreate() {
           theme.shadow = GetColor(*args, "shadow", theme.shadow);
           POINT at;
           ::GetCursorPos(&at);
+          const double tray_icon = GetDouble(*args, "trayIcon", -1);
+          if (tray_icon >= 0) {
+            at = TrayAnchorPoint(TrayIconRect(static_cast<UINT>(tray_icon)),
+                                 at);
+          }
           if (SyntheticInputDebug()) {
             // Posted clicks: the real cursor is elsewhere; open on the
             // window that was clicked.
@@ -593,6 +629,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == kFrameDrawnMessage) {
     OnFrameDrawn(static_cast<FrameGate::Gen>(wparam));
     return 0;
+  }
+  if (message == WM_SHOWWINDOW && wparam == FALSE) {
+    // Hidden (to the tray, or for a mode switch): a menu it opened goes
+    // too, so none is left over a window that is not there.
+    ClosePopupMenu();
   }
   if (message == WM_SHOWWINDOW && wparam == TRUE) {
     // Any show (Dart's, nativeapi's show/showInactive, the fallback timer)

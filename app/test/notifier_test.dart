@@ -166,6 +166,23 @@ void main() {
       expect(saved(), isNull);
     });
 
+    testWidgets('set: an explicit target, never a toggle (review 2 M-1)', (
+      t,
+    ) async {
+      final c = make();
+      final mute = c.read(alertMuteProvider.notifier);
+      mute.set(on: false);
+      expect(mute.active, isFalse, reason: 'off stays off');
+      mute.set(on: true);
+      expect(mute.active, isTrue);
+      mono = const Duration(minutes: 30);
+      mute.set(on: true);
+      expect(mute.left, const Duration(minutes: 30), reason: 'not restarted');
+      mute.set(on: false);
+      expect(mute.active, isFalse);
+      expect(saved(), isNull);
+    });
+
     testWidgets('a restart keeps what is left, at most an hour', (t) async {
       await prefs.setString(
         alertMuteKey,

@@ -13,6 +13,7 @@ using std::min;
 #include <gdiplus.h>
 
 #include "debug_hooks.h"
+#include "popup_fit.h"
 #include "popup_nav.h"
 
 namespace {
@@ -24,11 +25,7 @@ constexpr double kFadeMs = 120.0;  // Motion.fast
 
 // Logical sizes (scaled by the monitor's DPI).
 constexpr float kShadow = 12.0f;   // room around the card for the shadow
-constexpr float kPad = 6.0f;       // card padding
-constexpr float kItemH = 34.0f;
-constexpr float kSepH = 9.0f;
-constexpr float kTitleH = 30.0f;
-constexpr float kDetailH = 22.0f;
+constexpr float kPad = kPopupPad;  // card padding (row heights: popup_fit.h)
 constexpr float kDetailSize = 12.0f;  // px
 constexpr float kHeaderInset = 12.0f;
 constexpr float kIconCol = 34.0f;
@@ -129,11 +126,7 @@ void Layout(MenuState& m) {
   float y = kShadow * s + kPad * s;
   m.item_rects.clear();
   for (const auto& it : m.items) {
-    const float h = (it.separator      ? kSepH
-                     : it.header == 1 ? kTitleH
-                     : it.header == 2 ? kDetailH
-                                      : kItemH) *
-                    s;
+    const float h = PopupRowHeight(it) * s;
     RECT r{static_cast<LONG>(std::lround(kShadow * s + kPad * s)),
            static_cast<LONG>(std::lround(y)),
            static_cast<LONG>(std::lround(kShadow * s + card_w - kPad * s)),
@@ -145,7 +138,10 @@ void Layout(MenuState& m) {
   m.height = static_cast<int>(std::ceil(y + kPad * s + kShadow * s));
 }
 
-void Render(MenuState& m) {
+// Draws the menu into its layered window. False when that failed (no
+// bitmap, or Windows refused the update): nothing new is on screen.
+bool Render(MenuState& m) {
+  if (PopupFailDebug(L"render")) return false;
   const float s = static_cast<float>(m.scale);
   BITMAPINFO bi{};
   bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -163,7 +159,7 @@ void Render(MenuState& m) {
     if (dib) ::DeleteObject(dib);
     ::DeleteDC(mem);
     ::ReleaseDC(nullptr, screen);
-    return;
+    return false;
   }
   HGDIOBJ old = ::SelectObject(mem, dib);
   {
@@ -275,12 +271,14 @@ void Render(MenuState& m) {
   POINT src{0, 0};
   SIZE size{m.width, m.height};
   BLENDFUNCTION blend{AC_SRC_OVER, 0, m.alpha, AC_SRC_ALPHA};
-  ::UpdateLayeredWindow(m.hwnd, screen, nullptr, &size, mem, &src, 0, &blend,
-                        ULW_ALPHA);
+  const bool shown = ::UpdateLayeredWindow(m.hwnd, screen, nullptr, &size,
+                                          mem, &src, 0, &blend,
+                                          ULW_ALPHA) != FALSE;
   ::SelectObject(mem, old);
   ::DeleteObject(dib);
   ::DeleteDC(mem);
   ::ReleaseDC(nullptr, screen);
+  return shown;
 }
 
 void Finish(int id) {
@@ -314,10 +312,19 @@ std::vector<bool> Selectable(const MenuState& m) {
   return out;
 }
 
+// Draws the menu again; one that cannot be drawn any more (an invisible
+// window nobody could dismiss) ends as not shown, so the caller can fall
+// back to the system menu. False then: |m| is gone.
+bool Redraw(MenuState& m) {
+  if (Render(m)) return true;
+  Finish(kPopupNotShown);
+  return false;
+}
+
 void MoveHover(MenuState& m, int dir) {
   // -1 (no hover) when nothing can be chosen.
   m.hover = NextSelectable(Selectable(m), m.hover, dir);
-  Render(m);
+  Redraw(m);
 }
 
 LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -335,7 +342,7 @@ LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       const int i = ItemAt(*m, p);
       if (i != m->hover) {
         m->hover = i;
-        Render(*m);
+        Redraw(*m);
       }
       return 0;
     }
@@ -343,7 +350,7 @@ LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       m->tracking = false;
       if (m->hover != -1) {
         m->hover = -1;
-        Render(*m);
+        Redraw(*m);
       }
       return 0;
     case WM_LBUTTONUP: {
@@ -415,7 +422,7 @@ LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             1.0, (::GetTickCount64() - m->fade_start) / kFadeMs);
         const double eased = 1 - std::pow(1 - t, 3);  // easeOutCubic
         m->alpha = static_cast<BYTE>(std::lround(255 * eased));
-        Render(*m);
+        if (!Redraw(*m)) return 0;
         if (t >= 1.0) ::KillTimer(hwnd, kFadeTimer);
         return 0;
       }
@@ -456,10 +463,19 @@ void ShowPopupMenu(HWND owner, POINT at, std::vector<PopupMenuItem> items,
   m->animate = animate;
   HMONITOR monitor = ::MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
   m->scale = FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
-  Layout(*m);
-
   MONITORINFO mi{sizeof(mi)};
   ::GetMonitorInfoW(monitor, &mi);
+  // A menu taller than the work area would lose its bottom commands.
+  auto fit = FitPopupItems(
+      m->items, m->scale,
+      PopupFailDebug(L"tall") ? 100 : mi.rcWork.bottom - mi.rcWork.top);
+  if (!fit) {
+    if (m->done) m->done(kPopupNotShown);
+    return;
+  }
+  m->items = std::move(*fit);
+  Layout(*m);
+
   const int shadow = static_cast<int>(std::lround(kShadow * m->scale));
   const POINT pos =
       PlacePopup(at, m->width, m->height, shadow, mi.rcWork, anchor);
@@ -477,8 +493,9 @@ void ShowPopupMenu(HWND owner, POINT at, std::vector<PopupMenuItem> items,
   m->hwnd = hwnd;
   m->alpha = animate ? 0 : 255;
   g_menu = std::move(m);
-  // The first frame is in place before the window is shown: no flash.
-  Render(*g_menu);
+  // The first frame is in place before the window is shown: no flash. A
+  // window that cannot be drawn is not shown at all.
+  if (!Redraw(*g_menu)) return;
   ::ShowWindow(hwnd, SW_SHOW);
   ::SetForegroundWindow(hwnd);
   ::SetFocus(hwnd);
@@ -491,6 +508,11 @@ void ShowPopupMenu(HWND owner, POINT at, std::vector<PopupMenuItem> items,
   }
   if (animate && g_menu && g_menu->hwnd == hwnd) {
     g_menu->fade_start = ::GetTickCount64();
-    ::SetTimer(hwnd, kFadeTimer, kFadeStepMs, nullptr);
+    if (PopupFailDebug(L"timer") ||
+        !::SetTimer(hwnd, kFadeTimer, kFadeStepMs, nullptr)) {
+      // No fade: drawn fully opaque at once rather than left invisible.
+      g_menu->alpha = 255;
+      Redraw(*g_menu);
+    }
   }
 }

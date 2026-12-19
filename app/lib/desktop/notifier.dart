@@ -81,6 +81,16 @@ class AlertMute extends Notifier<DateTime?> {
     return _endMono != null;
   }
 
+  /// [on]: paused for an hour unless already paused; otherwise back on.
+  void set({required bool on}) {
+    if (on == active) return;
+    if (on) {
+      state = _start(alertMuteSpan, save: true);
+    } else {
+      _stop();
+    }
+  }
+
   /// Off for an hour, or back on when paused.
   void toggle() {
     if (active) {

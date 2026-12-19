@@ -56,6 +56,10 @@ class TrayController {
     return true;
   }
 
+  /// The tray plugin's id of the icon (the runner finds its rectangle by
+  /// it); null without an icon.
+  int? get iconId => _icon?.getId();
+
   void setTooltip(String tooltip) {
     final icon = _icon;
     if (icon == null) return;

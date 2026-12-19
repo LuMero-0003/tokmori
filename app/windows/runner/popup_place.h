@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <optional>
 
 // Where the popup menu's window goes (tested in windows/runner_tests).
 // |at| is the pointer, |width| x |height| the whole layered window, which
@@ -45,6 +46,16 @@ inline POINT PlacePopup(POINT at, int width, int height, int shadow,
   top = (std::max)(static_cast<int>(work.top),
                  (std::min)(top, static_cast<int>(work.bottom) - card_h));
   return POINT{left - shadow, top - shadow};
+}
+
+// Where the tray menu is anchored: the pointer while it is on the tray
+// icon (a right click), otherwise the icon's centre (opened from the
+// keyboard, or the pointer moved away before the menu opened); the
+// pointer when the icon's rectangle is unknown.
+inline POINT TrayAnchorPoint(const std::optional<RECT>& icon, POINT cursor) {
+  if (!icon) return cursor;
+  if (::PtInRect(&*icon, cursor)) return cursor;
+  return POINT{(icon->left + icon->right) / 2, (icon->top + icon->bottom) / 2};
 }
 
 #endif  // RUNNER_POPUP_PLACE_H_

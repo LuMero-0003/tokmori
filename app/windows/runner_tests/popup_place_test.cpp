@@ -1,6 +1,7 @@
 // Tests of where the popup menu opens (runner/popup_place.h).
 #include <cstdio>
 
+#include "popup_fit.h"
 #include "popup_place.h"
 
 namespace {
@@ -73,11 +74,16 @@ int PopupPlaceTests() {
     check(Inside(c, work), "flyout: inside");
     check(c.bottom == 980 && c.right == 1700, "flyout: up and to the left");
   }
-  // A second monitor left of the primary, negative coordinates, at 150%.
+  // A second monitor left of the primary, negative coordinates, at 150%:
+  // the card and its shadow at that scale.
   {
     const RECT work{-2560, 0, 0, 1368};
-    const RECT c = tray({-40, 1400}, work);
-    check(Inside(c, work), "second monitor: inside");
+    const int sh = kShadow * 3 / 2;
+    const POINT w = PlacePopup({-40, 1400}, 300 + sh * 2, 450 + sh * 2, sh,
+                               work, PopupAnchor::kTray);
+    const RECT c{w.x + sh, w.y + sh, w.x + sh + 300, w.y + sh + 450};
+    check(Inside(c, work), "second monitor 150%: inside");
+    check(c.bottom == 1368 && c.right == -40, "second monitor 150%: up-left");
   }
   // A work area smaller than the card: the top-left corner stays in.
   {
@@ -94,6 +100,67 @@ int PopupPlaceTests() {
     const RECT f = CardAt(PlacePopup({1900, 1000}, kW, kH, kShadow, work,
                                      PopupAnchor::kPointer));
     check(f.right == 1900 && f.bottom == 1000, "pointer: flipped at edges");
+  }
+  // The tray icon's rectangle, not the pointer, when the pointer is not
+  // on the icon (keyboard, or moved away before the menu opened).
+  {
+    const RECT icon{1800, 1040, 1832, 1072};
+    const POINT on = TrayAnchorPoint(icon, {1810, 1050});
+    check(on.x == 1810 && on.y == 1050, "anchor: the pointer on the icon");
+    const POINT away = TrayAnchorPoint(icon, {300, 200});
+    check(away.x == 1816 && away.y == 1056, "anchor: icon centre otherwise");
+    const POINT none = TrayAnchorPoint(std::nullopt, {300, 200});
+    check(none.x == 300 && none.y == 200, "anchor: pointer without an icon");
+  }
+  return failures;
+}
+
+// Which rows of the tray menu fit the work area (runner/popup_fit.h).
+int PopupFitTests() {
+  int failures = 0;
+  auto check = [&](bool ok, const char* what) {
+    if (!ok) {
+      std::printf("FAIL popup_fit: %s\n", what);
+      ++failures;
+    }
+  };
+  // The widget-mode tray menu with every provider, statistics and an
+  // update (review 2 I-5): title, 5 usage lines, 12 commands, 5 dividers.
+  std::vector<PopupMenuItem> items;
+  auto add = [&](int header, bool separator = false) {
+    PopupMenuItem it;
+    it.header = header;
+    it.separator = separator;
+    items.push_back(it);
+  };
+  add(1);
+  for (int i = 0; i < 5; ++i) add(2);
+  for (int i = 0; i < 12; ++i) add(0);
+  for (int i = 0; i < 5; ++i) add(0, true);
+  check(PopupCardHeight(items, 1.0) == 605, "card height at 100%");
+  check(PopupCardHeight(items, 1.5) == 908, "card height at 150%");
+
+  // 1920x1080 at 100% (48 px taskbar): everything.
+  {
+    const auto fit = FitPopupItems(items, 1.0, 1032);
+    check(fit && fit->size() == items.size(), "1080p 100%: all rows");
+  }
+  // Too tall with the usage lines, fits without them.
+  {
+    const auto fit = FitPopupItems(items, 1.0, 560);
+    bool details = false;
+    if (fit) {
+      for (const auto& it : *fit) details = details || it.header == 2;
+    }
+    check(fit && fit->size() == items.size() - 5 && !details,
+          "short work area: usage lines dropped, every command kept");
+    check(fit && PopupCardHeight(*fit, 1.0) <= 560, "short: it fits");
+  }
+  // 1366x768 at 150% (72 px taskbar): not even the commands fit, so no
+  // popup (the caller shows the system menu, which Windows scrolls).
+  {
+    const auto fit = FitPopupItems(items, 1.5, 768 - 72);
+    check(!fit, "1366x768 150%: does not fit at all");
   }
   return failures;
 }

@@ -290,9 +290,144 @@ void main() {
       expect(sent.first['header'], 1);
       expect(sent[1]['header'], 2);
       expect(sent.where((m) => m['header'] == 0).first['separator'], isTrue);
+      expect(args!.containsKey('trayIcon'), isFalse);
+      expect(
+        await shell.showMenu(items, theme, tray: true, trayIcon: 7),
+        popupNotShown,
+      );
+      expect(args!['trayIcon'], 7);
       answer = null;
       expect(await shell.showMenu(items, theme), isNull);
       expect(args!['anchor'], 'pointer');
+    });
+
+    test(
+      'a failed call is "not shown", not "dismissed" (review 2 I-6)',
+      () async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+              throw PlatformException(code: 'bad_args');
+            });
+        addTearDown(
+          () => TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null),
+        );
+        const c = Color(0xFF000000);
+        const theme = PopupTheme(
+          background: c,
+          text: c,
+          muted: c,
+          hover: c,
+          accent: c,
+          border: c,
+          shadow: c,
+        );
+        final items = [for (final e in trayMenu(ctx())) PopupItem.of(e)];
+        expect(
+          await NativeShell(channel: channel).showMenu(items, theme),
+          popupNotShown,
+        );
+        // No runner at all (no handler): the same.
+        expect(
+          await NativeShell(channel: const MethodChannel('tokmori/none.test'))
+              .showMenu(items, theme),
+          popupNotShown,
+        );
+      },
+    );
+  });
+
+  group('review 2 M-1 / M-2: a choice does what the menu showed', () {
+    const widget = WindowMode.widget;
+    const dash = WindowMode.dashboard;
+
+    test('mute: the shown state decides on or off, not a toggle', () {
+      final mutedShown = ctx(muteLeft: const Duration(minutes: 1));
+      // The pause ran out while the menu was open: "알림 켜기" stays off.
+      expect(menuChoice(MenuAction.mute, mutedShown, ctx()), (
+        action: MenuAction.mute,
+        turnOn: false,
+      ));
+      expect(
+        menuChoice(
+          MenuAction.mute,
+          ctx(),
+          ctx(muteLeft: const Duration(minutes: 30)),
+        ),
+        (action: MenuAction.mute, turnOn: true),
+      );
+    });
+
+    test('lock and remaining: explicit targets from the shown menu', () {
+      const locked = Settings(widgetLocked: true);
+      expect(
+        menuChoice(MenuAction.lockPosition, ctx(settings: locked), ctx()),
+        (action: MenuAction.lockPosition, turnOn: false),
+      );
+      expect(
+        menuChoice(MenuAction.lockPosition, ctx(), ctx(settings: locked)),
+        (action: MenuAction.lockPosition, turnOn: true),
+      );
+      const remaining = Settings(showRemaining: true);
+      expect(
+        menuChoice(MenuAction.showRemaining, ctx(settings: remaining), ctx()),
+        (action: MenuAction.showRemaining, turnOn: false),
+      );
+    });
+
+    for (final a in [
+      MenuAction.pinDesktop,
+      MenuAction.pinTop,
+      MenuAction.lockPosition,
+      MenuAction.resetSize,
+    ]) {
+      test('$a: only while the widget is still the mode', () {
+        expect(menuChoice(a, ctx(mode: widget), ctx(mode: dash)), isNull);
+        expect(menuChoice(a, ctx(mode: dash), ctx(mode: widget)), isNull);
+        expect(menuChoice(a, ctx(mode: widget), ctx(mode: widget)), isNotNull);
+      });
+    }
+
+    test('reset size: not once the position got locked', () {
+      expect(
+        menuChoice(
+          MenuAction.resetSize,
+          ctx(),
+          ctx(settings: const Settings(widgetLocked: true)),
+        ),
+        isNull,
+      );
+    });
+
+    test('stats: not once statistics were turned off', () {
+      const on = Settings(statsEnabled: true);
+      const off = Settings(statsEnabled: false);
+      expect(
+        menuChoice(MenuAction.openStats, ctx(settings: on), ctx(settings: off)),
+        isNull,
+      );
+      expect(
+        menuChoice(MenuAction.openStats, ctx(settings: on), ctx(settings: on)),
+        (action: MenuAction.openStats, turnOn: null),
+      );
+    });
+
+    test('everything else passes unchanged', () {
+      for (final a in [
+        MenuAction.refresh,
+        MenuAction.openDashboard,
+        MenuAction.switchToWidget,
+        MenuAction.openSettings,
+        MenuAction.quit,
+        MenuAction.installUpdate,
+      ]) {
+        expect(menuChoice(a, ctx(mode: dash), ctx(mode: widget)), (
+          action: a,
+          turnOn: null,
+        ));
+      }
     });
   });
 }

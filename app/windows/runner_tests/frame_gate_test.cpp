@@ -108,6 +108,7 @@ static void UnknownGenerationIgnored() {
 
 int PopupNavTests();
 int PopupPlaceTests();
+int PopupFitTests();
 
 int main() {
   FrameBeforeShow();
@@ -120,6 +121,7 @@ int main() {
   UnknownGenerationIgnored();
   failures += PopupNavTests();
   failures += PopupPlaceTests();
+  failures += PopupFitTests();
   if (failures) {
     std::printf("%d check(s) failed\n", failures);
     return EXIT_FAILURE;

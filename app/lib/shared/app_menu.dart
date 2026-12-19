@@ -170,6 +170,44 @@ List<MenuEntry> _widgetGroup(MenuContext c) => [
 ];
 
 /// The widget's right-click menu.
+/// A chosen item as it is to be run: [turnOn] is the target of an on/off
+/// item (null for the others).
+typedef MenuChoice = ({MenuAction action, bool? turnOn});
+
+const _widgetOnly = {
+  MenuAction.pinDesktop,
+  MenuAction.pinTop,
+  MenuAction.lockPosition,
+  MenuAction.resetSize,
+};
+
+/// What [action], chosen from the menu built from [shown], does [now].
+///
+/// On/off items do what the menu showed (an alert pause that ran out while
+/// the menu was open is not started again by "알림 켜기"); an item that no
+/// longer applies (a widget item after the mode changed, reset size once
+/// the position is locked, statistics once turned off) does nothing: null.
+MenuChoice? menuChoice(MenuAction action, MenuContext shown, MenuContext now) {
+  if (_widgetOnly.contains(action) &&
+      (shown.mode != WindowMode.widget || now.mode != WindowMode.widget)) {
+    return null;
+  }
+  return switch (action) {
+    MenuAction.mute => (action: action, turnOn: !shown.muted),
+    MenuAction.lockPosition => (
+      action: action,
+      turnOn: !shown.settings.widgetLocked,
+    ),
+    MenuAction.showRemaining => (
+      action: action,
+      turnOn: !shown.settings.showRemaining,
+    ),
+    MenuAction.resetSize when now.settings.widgetLocked => null,
+    MenuAction.openStats when !now.settings.statsEnabled => null,
+    _ => (action: action, turnOn: null),
+  };
+}
+
 List<MenuEntry> widgetMenu(MenuContext c) => [
   if (c.offeredVersion != null) ...[_install(c), const MenuEntry.separator()],
   _refresh,
