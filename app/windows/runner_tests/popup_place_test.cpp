@@ -41,9 +41,11 @@ int PopupPlaceTests() {
     const RECT c = tray({1800, 1056}, work);
     check(Inside(c, work), "bottom: inside the work area");
     check(c.bottom == 1032, "bottom: sits on the taskbar");
-    check(c.right == 1800, "bottom: opens to the left of a right-hand icon");
+    check(c.right == 1800 - kShadow,
+          "bottom: opens to the left of a right-hand icon");
     const RECT l = tray({100, 1056}, work);
-    check(l.left == 100 && Inside(l, work), "bottom: opens right near the left");
+    check(l.left == 100 + kShadow && Inside(l, work),
+          "bottom: opens right near the left");
   }
   // Taskbar at the top.
   {
@@ -58,7 +60,7 @@ int PopupPlaceTests() {
     const RECT c = tray({30, 1000}, work);
     check(Inside(c, work), "left: inside");
     check(c.left == 64, "left: next to the taskbar");
-    check(c.bottom == 1000, "left: opens upwards near the bottom");
+    check(c.bottom == 1000 - kShadow, "left: opens upwards near the bottom");
   }
   // Taskbar on the right.
   {
@@ -72,7 +74,8 @@ int PopupPlaceTests() {
     const RECT work{0, 0, 1920, 1032};
     const RECT c = tray({1700, 980}, work);
     check(Inside(c, work), "flyout: inside");
-    check(c.bottom == 980 && c.right == 1700, "flyout: up and to the left");
+    check(c.bottom == 980 - kShadow && c.right == 1700 - kShadow,
+          "flyout: up and to the left");
   }
   // A second monitor left of the primary, negative coordinates, at 150%:
   // the card and its shadow at that scale.
@@ -83,7 +86,23 @@ int PopupPlaceTests() {
                                work, PopupAnchor::kTray);
     const RECT c{w.x + sh, w.y + sh, w.x + sh + 300, w.y + sh + 450};
     check(Inside(c, work), "second monitor 150%: inside");
-    check(c.bottom == 1368 && c.right == -40, "second monitor 150%: up-left");
+    check(c.bottom == 1368 && c.right == -40 - sh,
+          "second monitor 150%: up-left");
+  }
+  // The pointer is never under the menu's window, shadow included: a
+  // second right-click on the icon reaches the icon (review 2 M-4).
+  {
+    struct Case { POINT at; RECT work; };
+    for (const Case& k : {Case{{1800, 1056}, {0, 0, 1920, 1032}},
+                          Case{{1800, 20}, {0, 48, 1920, 1080}},
+                          Case{{30, 1000}, {64, 0, 1920, 1080}},
+                          Case{{1890, 1000}, {0, 0, 1856, 1080}},
+                          Case{{1700, 980}, {0, 0, 1920, 1032}}}) {
+      const POINT w = PlacePopup(k.at, kW, kH, kShadow, k.work,
+                                 PopupAnchor::kTray);
+      const RECT window{w.x, w.y, w.x + kW, w.y + kH};
+      check(!::PtInRect(&window, k.at), "tray: pointer outside the window");
+    }
   }
   // A work area smaller than the card: the top-left corner stays in.
   {
