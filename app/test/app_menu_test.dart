@@ -1,6 +1,5 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show Color;
 import 'package:tokmori/desktop/native_shell.dart';
 import 'package:tokmori/settings.dart';
 import 'package:tokmori/shared/app_menu.dart';
