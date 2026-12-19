@@ -610,6 +610,23 @@ void main() {
       expect(fake.workDirs(), isEmpty);
     });
 
+    test('stillWanted is asked again after the script is written', () async {
+      final launched = <(String, Map<String, String>)>[];
+      final u = updater(serving(newZip), launched: launched);
+      final prepared = await u.prepare(releaseFor(newZip));
+      var asked = 0;
+      // Wanted after extracting, no longer after the file checks.
+      expect(
+        await u.apply(prepared, stillWanted: () => ++asked == 1),
+        isFalse,
+      );
+      expect(asked, 2);
+      expect(launched, isEmpty);
+      expect(Directory(fake.layout.stagingDir).existsSync(), isFalse);
+      expect(File(p.join(prepared.workDir, scriptName)).existsSync(), isFalse);
+      u.discard(prepared);
+    });
+
     test('failure marker is read once at the next start', () {
       final u = updater(serving(newZip));
       expect(u.takeFailedVersion(), isNull);

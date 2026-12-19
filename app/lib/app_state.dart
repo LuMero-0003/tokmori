@@ -36,6 +36,23 @@ final deepSeekHintProvider = FutureProvider.autoDispose<bool>(
   (ref) => ref.watch(deepSeekKeysProvider).hasHint(),
 );
 
+/// Whether DeepSeek may read its key: on and agreed to.
+bool deepSeekAllowed(Settings s) =>
+    s.deepseekConsent && s.enabled.contains(ProviderId.deepseek);
+
+/// The DeepSeek consent, kept in step with the settings as they change:
+/// turning DeepSeek off (or withdrawing consent) ends the current grant at
+/// once, so a fetch already under way reads no further and sends nothing.
+final deepSeekConsentProvider = Provider<ConsentGate>((ref) {
+  final gate = ConsentGate();
+  ref.listen<Settings>(
+    settingsProvider,
+    (_, s) => gate.set(deepSeekAllowed(s)),
+    fireImmediately: true,
+  );
+  return gate;
+});
+
 final collectorsProvider = Provider<List<UsageCollector>>((ref) {
   final client = ref.watch(httpClientProvider);
   final home = ref.watch(homeDirProvider);
@@ -47,11 +64,8 @@ final collectorsProvider = Provider<List<UsageCollector>>((ref) {
     DeepSeekCollector(
       client: client,
       keys: ref.watch(deepSeekKeysProvider),
-      // Checked again on every fetch: off or no consent, no key is read.
-      allowed: () {
-        final s = ref.read(settingsProvider);
-        return s.deepseekConsent && s.enabled.contains(ProviderId.deepseek);
-      },
+      // Off or no consent: no key is read.
+      consent: ref.watch(deepSeekConsentProvider),
     ),
   ];
 });

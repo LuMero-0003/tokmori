@@ -688,10 +688,11 @@ class Updater {
   }
 
   /// Re-verifies [u], extracts it next to the install folder and starts the
-  /// swap script. [stillWanted] is asked last, right before the script
-  /// starts; when it says no, nothing is started and the staging folder is
-  /// removed. While an earlier swap script still runs, or the installer
-  /// holds [setupMutexName], nothing is touched (false, kept for later).
+  /// swap script. [stillWanted] is asked after extracting and again after
+  /// the last file step, right before the script starts; when it says no,
+  /// nothing is started and the staging folder (and script) is removed.
+  /// While an earlier swap script still runs, or the installer holds
+  /// [setupMutexName], nothing is touched (false, kept for later).
   /// Returns whether the script was started (the caller then exits).
   Future<bool> apply(
     PreparedUpdate u, {
@@ -741,6 +742,13 @@ class Updater {
       }
       final script = File(p.join(u.workDir, scriptName));
       script.writeAsStringSync(updateScriptText());
+      // Asked again after every file step (each may be slow): the user may
+      // have come back meanwhile.
+      if (stillWanted != null && !stillWanted()) {
+        script.deleteSync();
+        deleteOwnedDir(staging, expected: layout.stagingDir);
+        return false;
+      }
       // Taken last, right before the script starts: the mode on screen now.
       final resume = resumeArg?.call() ?? '';
       final scriptPid = await _launch(

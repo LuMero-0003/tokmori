@@ -30,6 +30,43 @@ ProviderSnapshot ds(SnapshotStatus status, {bool cached = false}) =>
     );
 
 void main() {
+  test('the consent follows the settings at once; a new grant is new', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final c = ProviderContainer(
+      overrides: [sharedPrefsProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(c.dispose);
+    final gate = c.read(deepSeekConsentProvider);
+    expect(gate.take(), isNull);
+    final settings = c.read(settingsProvider.notifier);
+    await settings.update(
+      (s) => s.copyWith(
+        deepseekConsent: true,
+        enabled: {...s.enabled, ProviderId.deepseek},
+      ),
+    );
+    final ticket = gate.take()!;
+    expect(ticket.valid, isTrue);
+    // Off and on again before anything else runs: the old grant is over.
+    final off = settings.update(
+      (s) => s.copyWith(
+        deepseekConsent: false,
+        enabled: {...s.enabled}..remove(ProviderId.deepseek),
+      ),
+    );
+    expect(ticket.valid, isFalse);
+    await off;
+    await settings.update(
+      (s) => s.copyWith(
+        deepseekConsent: true,
+        enabled: {...s.enabled, ProviderId.deepseek},
+      ),
+    );
+    expect(ticket.valid, isFalse);
+    expect(gate.take()!.valid, isTrue);
+  });
+
   group('copy', () {
     test('status copy for every DeepSeek state', () {
       expect(statusCopy(dsSnap(), fixedNow), isNull);
