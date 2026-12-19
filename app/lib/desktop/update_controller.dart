@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
@@ -315,6 +317,17 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
           UpdatePhase.installing:
         return;
     }
+  }
+
+  /// Debug builds only ([debugUpdateReady]): [version] shown as a ready
+  /// download with no updater behind it, so installing does nothing.
+  void debugShowReady(String version, String current) {
+    if (!kDebugMode) return;
+    state = UpdateStatus(
+      currentVersion: current,
+      phase: UpdatePhase.ready,
+      readyVersion: version,
+    );
   }
 
   /// The banner button: downloads if needed and installs now.

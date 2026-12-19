@@ -53,7 +53,10 @@ final deepSeekConsentProvider = Provider<ConsentGate>((ref) {
   return gate;
 });
 
-final collectorsProvider = Provider<List<UsageCollector>>((ref) {
+final collectorsProvider = Provider<List<UsageCollector>>(buildCollectors);
+
+/// The collectors of [collectorsProvider].
+List<UsageCollector> buildCollectors(Ref ref) {
   final client = ref.watch(httpClientProvider);
   final home = ref.watch(homeDirProvider);
   final run = defaultProcessRunner();
@@ -68,7 +71,7 @@ final collectorsProvider = Provider<List<UsageCollector>>((ref) {
       consent: ref.watch(deepSeekConsentProvider),
     ),
   ];
-});
+}
 
 /// One collection for a service that is off, so settings can say whether
 /// it is connected. Not for DeepSeek (its key needs consent): null.

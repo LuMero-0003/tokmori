@@ -1,0 +1,65 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tokmori/settings.dart';
+import 'package:tokmori/desktop/debug_hooks.dart';
+import 'package:tokmori/desktop/update_controller.dart';
+import 'package:tokmori_core/tokmori_core.dart';
+
+class _Named implements UsageCollector {
+  _Named(this.id);
+  @override
+  final ProviderId id;
+  @override
+  Future<ProviderSnapshot> collect({ProviderSnapshot? previous}) =>
+      throw UnimplementedError();
+}
+
+void main() {
+  final all = [for (final id in ProviderId.values) _Named(id)];
+
+  test('fake DeepSeek: only when asked for, only in debug builds', () {
+    const on = {'TOKMORI_DEBUG_FAKE_DEEPSEEK': '1'};
+    expect(debugFakeDeepSeek(all, const {}, debug: true), isNull);
+    expect(debugFakeDeepSeek(all, on, debug: false), isNull);
+    final list = debugFakeDeepSeek(all, on, debug: true)!;
+    expect(list.map((c) => c.id), ProviderId.values);
+    for (final c in list) {
+      expect(
+        c is DebugDeepSeekCollector,
+        c.id == ProviderId.deepseek,
+        reason: '${c.id}',
+      );
+    }
+  });
+
+  test('fake DeepSeek collector gives fixed balances', () async {
+    final s = await DebugDeepSeekCollector().collect();
+    expect(s.status, SnapshotStatus.ok);
+    expect(s.balances.single.total, '110.00');
+  });
+
+  test('update ready: only a plain version, only in debug builds', () {
+    const env = {'TOKMORI_DEBUG_UPDATE_READY': '0.3.9'};
+    expect(debugUpdateReady(env, debug: true), '0.3.9');
+    expect(debugUpdateReady(env, debug: false), isNull);
+    expect(debugUpdateReady(const {}, debug: true), isNull);
+    expect(
+      debugUpdateReady(const {'TOKMORI_DEBUG_UPDATE_READY': 'x'}, debug: true),
+      isNull,
+    );
+  });
+
+  test('a debug ready update is offered and installs nothing', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final c = ProviderContainer(
+      overrides: [sharedPrefsProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(c.dispose);
+    final n = c.read(updateProvider.notifier)..debugShowReady('0.3.9', '0.3.0');
+    expect(n.offeredVersion, '0.3.9');
+    await n.installNow();
+    expect(c.read(updateProvider).phase, UpdatePhase.ready);
+  });
+}

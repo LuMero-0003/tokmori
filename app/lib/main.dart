@@ -13,6 +13,7 @@ import 'package:tokmori_core/tokmori_core.dart';
 
 import 'app_state.dart';
 import 'desktop/dashboard_page.dart';
+import 'desktop/debug_hooks.dart';
 import 'desktop/deepseek_ui.dart';
 import 'desktop/user_idle.dart';
 import 'desktop/native_shell.dart';
@@ -48,6 +49,15 @@ Future<void> main(List<String> args) async {
         statsDirProvider.overrideWithValue(
           defaultStatsDir(Platform.environment['USERPROFILE'] ?? ''),
         ),
+        if (kDebugMode &&
+            Platform.environment['TOKMORI_DEBUG_FAKE_DEEPSEEK'] == '1') ...[
+          collectorsProvider.overrideWith(
+            (ref) =>
+                debugFakeDeepSeek(buildCollectors(ref), Platform.environment)!,
+          ),
+          // No real key place is looked at while faking.
+          deepSeekKeysProvider.overrideWithValue(debugNoKeys),
+        ],
       ],
       child: TokmoriApp(desktop: true, launchArgs: args),
     ),
@@ -195,6 +205,11 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       ..autoSwapNow = _autoSwapNow
       ..currentMode = (() => _window?.mode)
       ..notify = _notify;
+    final debugReady = debugUpdateReady(Platform.environment);
+    if (debugReady != null) {
+      updates.debugShowReady(debugReady, info.version);
+      return;
+    }
     await updates.start(
       Updater(
         client: ref.read(httpClientProvider),
