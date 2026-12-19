@@ -373,14 +373,28 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
             : (_) => widget.onDragStart!(),
         // Laid out at 320x120 and scaled to the window: a resized widget
         // keeps its proportions (the runner keeps the aspect ratio).
-        child: FittedBox(
-          fit: BoxFit.fill,
-          child: SizedBox(
-            width: widgetSize.width,
-            height: widgetSize.height,
-            child: Padding(
-              padding: const EdgeInsets.all(WidgetLayout.outer),
-              child: card,
+        child: LayoutBuilder(
+          builder: (context, c) => FittedBox(
+            fit: BoxFit.fill,
+            child: MediaQuery(
+              // Physical pixels per layout pixel in here, so pixel art
+              // (Mori) picks whole physical pixels per art pixel at any
+              // widget size.
+              data: MediaQuery.of(context).copyWith(
+                devicePixelRatio: scaledPixelRatio(
+                  MediaQuery.devicePixelRatioOf(context),
+                  c.maxWidth,
+                  widgetSize.width,
+                ),
+              ),
+              child: SizedBox(
+                width: widgetSize.width,
+                height: widgetSize.height,
+                child: Padding(
+                  padding: const EdgeInsets.all(WidgetLayout.outer),
+                  child: card,
+                ),
+              ),
             ),
           ),
         ),
@@ -388,6 +402,11 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
     );
   }
 }
+
+/// Physical pixels per layout pixel inside a box laid out [layoutWidth]
+/// wide and scaled to [width] logical pixels on a [dpr] screen.
+double scaledPixelRatio(double dpr, double width, double layoutWidth) =>
+    width.isFinite && width > 0 ? dpr * width / layoutWidth : dpr;
 
 class _MiniRing extends StatelessWidget {
   const _MiniRing({

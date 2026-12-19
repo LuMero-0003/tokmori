@@ -23,9 +23,10 @@ Future<void> pumpWidgetPage(
   Widget? mori,
   VoidCallback? onDragStart,
   double textScale = 1,
+  double dpr = 1,
 }) async {
-  t.view.physicalSize = size;
-  t.view.devicePixelRatio = 1;
+  t.view.physicalSize = size * dpr;
+  t.view.devicePixelRatio = dpr;
   addTearDown(t.view.reset);
   t.platformDispatcher.textScaleFactorTestValue = textScale;
   addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
@@ -54,6 +55,29 @@ Future<void> pumpWidgetPage(
 }
 
 void main() {
+  testWidgets('a resized widget tells its content the physical pixels per '
+      'layout pixel, so Mori stays on whole pixels', (t) async {
+    final seen = <double>[];
+    final probe = Builder(
+      builder: (context) {
+        seen.add(MediaQuery.devicePixelRatioOf(context));
+        return const SizedBox.square(dimension: 56);
+      },
+    );
+    // 400x150 logical at 150 %: 1.25 x the 320x120 layout.
+    await pumpWidgetPage(
+      t,
+      allSnaps(),
+      size: const Size(400, 150),
+      dpr: 1.5,
+      mori: probe,
+    );
+    expect(seen.last, closeTo(1.875, 1e-9));
+    expect(scaledPixelRatio(1.5, 1000, 320), closeTo(4.6875, 1e-9));
+    expect(scaledPixelRatio(2, 320, 320), 2);
+    expect(scaledPixelRatio(1.5, double.infinity, 320), 1.5);
+  });
+
   testWidgets('shows initials, percents and the soonest hot countdown', (
     t,
   ) async {
