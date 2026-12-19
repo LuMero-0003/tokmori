@@ -121,6 +121,34 @@ class FakeInstall {
   }
 }
 
+/// Deletes a test's temp folder. A delete that fails (an antivirus scanner
+/// or the indexer can hold a fresh file for a moment) is retried a few
+/// times — only the cleanup, never an assertion — and every failure is
+/// printed with its Windows error code and path, so a flaky run says what
+/// held the folder. Whether that is the cause of the earlier flake is not
+/// proven until such a line shows up in a failing run.
+void deleteTempTree(Directory dir) {
+  final seen = <String>[];
+  for (var attempt = 1; ; attempt++) {
+    try {
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+      if (seen.isNotEmpty) {
+        // ignore: avoid_print
+        print('temp cleanup retried: ${seen.join('; ')}');
+      }
+      return;
+    } on FileSystemException catch (e) {
+      seen.add(
+        '#$attempt os error ${e.osError?.errorCode} at ${e.path ?? dir.path}',
+      );
+      if (attempt == 5) {
+        fail('temp cleanup failed after $attempt attempts: ${seen.join('; ')}');
+      }
+      sleep(const Duration(milliseconds: 200));
+    }
+  }
+}
+
 void main() {
   test('dev build paths are refused', () {
     expect(
@@ -193,7 +221,7 @@ void main() {
     // the temp folder open for a moment, which made this test flaky (the
     // name filter is tested above without files).
     final root = Directory.systemTemp.createTempSync('tokmori carry ');
-    addTearDown(() => root.deleteSync(recursive: true));
+    addTearDown(() => deleteTempTree(root));
     final from = Directory(p.join(root.path, 'old'))..createSync();
     final to = Directory(p.join(root.path, 'new'))..createSync();
     File(p.join(from.path, 'unins000.msg')).writeAsStringSync('old');
@@ -318,7 +346,7 @@ void main() {
 
   test('deletes are limited to the owned folders', () {
     final t = Directory.systemTemp.createTempSync('tokmori_del');
-    addTearDown(() => t.deleteSync(recursive: true));
+    addTearDown(() => deleteTempTree(t));
     final other = Directory(p.join(t.path, 'other'))..createSync();
     expect(
       () => deleteOwnedDir(other.path, expected: p.join(t.path, 'x')),
@@ -628,10 +656,7 @@ void main() {
       final prepared = await u.prepare(releaseFor(newZip));
       var asked = 0;
       // Wanted after extracting, no longer after the file checks.
-      expect(
-        await u.apply(prepared, stillWanted: () => ++asked == 1),
-        isFalse,
-      );
+      expect(await u.apply(prepared, stillWanted: () => ++asked == 1), isFalse);
       expect(asked, 2);
       expect(launched, isEmpty);
       expect(Directory(fake.layout.stagingDir).existsSync(), isFalse);
@@ -764,7 +789,7 @@ void main() {
       expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
       appExe = File(out).readAsBytesSync();
     });
-    tearDownAll(() => build.deleteSync(recursive: true));
+    tearDownAll(() => deleteTempTree(build));
 
     FakeInstall install({String? rootName, String? tempName}) {
       final f = FakeInstall(
