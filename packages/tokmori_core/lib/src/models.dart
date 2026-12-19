@@ -1,6 +1,8 @@
-enum ProviderId { claude, codex, antigravity }
+enum ProviderId { claude, codex, antigravity, deepseek }
 
-enum SnapshotStatus { ok, stale, needsLogin, notInstalled, error }
+/// [rejected]: the provider refused the credentials (an API key answered
+/// with 401).
+enum SnapshotStatus { ok, stale, needsLogin, notInstalled, error, rejected }
 
 enum MoriStage { calm, puffed, bursting, asleep }
 
@@ -78,6 +80,60 @@ class UsageWindow {
   String toString() => 'UsageWindow($id, $usedPercent%, resetAt: $resetAt)';
 }
 
+/// One prepaid balance of a provider that bills from a balance (DeepSeek),
+/// in the provider's own decimal strings ("110.00"). Never a percent.
+class Balance {
+  /// "CNY", "USD".
+  final String currency;
+  final String total;
+
+  /// Granted (not expired) part of [total].
+  final String granted;
+
+  /// Topped-up part of [total].
+  final String toppedUp;
+
+  const Balance({
+    required this.currency,
+    required this.total,
+    required this.granted,
+    required this.toppedUp,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'currency': currency,
+    'total': total,
+    'granted': granted,
+    'toppedUp': toppedUp,
+  };
+
+  /// Throws [FormatException] when a key is missing or not a string.
+  factory Balance.fromJson(Map<String, dynamic> json) {
+    final c = json['currency'];
+    final t = json['total'];
+    final g = json['granted'];
+    final u = json['toppedUp'];
+    if (c is! String || t is! String || g is! String || u is! String) {
+      throw const FormatException('Invalid Balance JSON');
+    }
+    return Balance(currency: c, total: t, granted: g, toppedUp: u);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is Balance &&
+      other.currency == currency &&
+      other.total == total &&
+      other.granted == granted &&
+      other.toppedUp == toppedUp;
+
+  @override
+  int get hashCode => Object.hash(currency, total, granted, toppedUp);
+
+  @override
+  String toString() => 'Balance($currency $total)';
+}
+
 /// The latest known state of one provider.
 class ProviderSnapshot {
   final ProviderId provider;
@@ -94,6 +150,14 @@ class ProviderSnapshot {
   /// Korean hint for the user.
   final String? message;
 
+  /// Balances of a balance-type provider (DeepSeek); empty for providers
+  /// with usage windows.
+  final List<Balance> balances;
+
+  /// Whether the balance suffices for API calls; null when unknown or not
+  /// a balance-type provider.
+  final bool? balanceAvailable;
+
   ProviderSnapshot({
     required this.provider,
     this.plan,
@@ -101,8 +165,14 @@ class ProviderSnapshot {
     required DateTime fetchedAt,
     required this.status,
     this.message,
+    List<Balance> balances = const [],
+    this.balanceAvailable,
   }) : windows = List.unmodifiable(windows),
+       balances = List.unmodifiable(balances),
        fetchedAt = fetchedAt.toUtc();
+
+  /// Something to show: limits or a balance.
+  bool get hasValues => windows.isNotEmpty || balances.isNotEmpty;
 
   /// Pass `null` explicitly to clear [plan] or [message].
   ProviderSnapshot copyWith({
@@ -112,6 +182,8 @@ class ProviderSnapshot {
     DateTime? fetchedAt,
     SnapshotStatus? status,
     Object? message = _unset,
+    List<Balance>? balances,
+    Object? balanceAvailable = _unset,
   }) => ProviderSnapshot(
     provider: provider ?? this.provider,
     plan: identical(plan, _unset) ? this.plan : plan as String?,
@@ -119,6 +191,10 @@ class ProviderSnapshot {
     fetchedAt: fetchedAt ?? this.fetchedAt,
     status: status ?? this.status,
     message: identical(message, _unset) ? this.message : message as String?,
+    balances: balances ?? this.balances,
+    balanceAvailable: identical(balanceAvailable, _unset)
+        ? this.balanceAvailable
+        : balanceAvailable as bool?,
   );
 
   Map<String, dynamic> toJson() => {
@@ -128,6 +204,8 @@ class ProviderSnapshot {
     'fetchedAt': fetchedAt.toIso8601String(),
     'status': status.name,
     if (message != null) 'message': message,
+    if (balances.isNotEmpty) 'balances': [for (final b in balances) b.toJson()],
+    if (balanceAvailable != null) 'balanceAvailable': balanceAvailable,
   };
 
   /// Throws [FormatException] when required keys are missing or mistyped.
@@ -138,6 +216,8 @@ class ProviderSnapshot {
     final fetchedAt = json['fetchedAt'];
     final plan = json['plan'];
     final message = json['message'];
+    final balances = json['balances'];
+    final available = json['balanceAvailable'];
     if (provider == null ||
         status == null ||
         windows is! List ||
@@ -157,6 +237,15 @@ class ProviderSnapshot {
       fetchedAt: DateTime.parse(fetchedAt),
       status: status,
       message: message is String ? message : null,
+      balances: [
+        if (balances is List)
+          for (final b in balances)
+            if (b is Map<String, dynamic>)
+              Balance.fromJson(b)
+            else
+              throw const FormatException('Invalid Balance JSON'),
+      ],
+      balanceAvailable: available is bool ? available : null,
     );
   }
 
@@ -168,7 +257,9 @@ class ProviderSnapshot {
       _listEquals(other.windows, windows) &&
       other.fetchedAt == fetchedAt &&
       other.status == status &&
-      other.message == message;
+      other.message == message &&
+      _listEquals(other.balances, balances) &&
+      other.balanceAvailable == balanceAvailable;
 
   @override
   int get hashCode => Object.hash(
@@ -178,12 +269,14 @@ class ProviderSnapshot {
     fetchedAt,
     status,
     message,
+    Object.hashAll(balances),
+    balanceAvailable,
   );
 
   @override
   String toString() =>
       'ProviderSnapshot(${provider.name}, ${status.name}, plan: $plan, '
-      'windows: $windows, fetchedAt: $fetchedAt)';
+      'windows: $windows, balances: $balances, fetchedAt: $fetchedAt)';
 }
 
 bool _listEquals<T>(List<T> a, List<T> b) {

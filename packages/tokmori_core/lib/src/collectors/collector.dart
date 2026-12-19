@@ -24,5 +24,7 @@ ProviderSnapshot staleFrom(
     fetchedAt: previous?.fetchedAt ?? now,
     status: status,
     message: message,
+    balances: previous?.balances ?? const [],
+    balanceAvailable: previous?.balanceAvailable,
   );
 }
