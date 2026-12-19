@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import '../models.dart';
 import 'collector.dart';
 import 'config_scan.dart';
+import 'consent_gate.dart';
 import 'http_get.dart';
 
 /// The only URL a DeepSeek key is ever sent to (official API docs,
@@ -24,12 +25,15 @@ const _msgRejected = '키가 거절됐어요';
 const _msgRetry = '잠시 후 다시 시도해요';
 const _msgUnreadable = '사용량을 못 읽었어요';
 
+/// https, host api.deepseek.com (any case), no user info, port 443.
 bool _isDeepSeekUrl(String? v) {
   if (v == null) return false;
   final u = Uri.tryParse(v.trim());
   return u != null &&
       u.scheme == 'https' &&
-      u.host.toLowerCase() == _deepSeekHost;
+      u.host.toLowerCase() == _deepSeekHost &&
+      u.userInfo.isEmpty &&
+      u.port == 443;
 }
 
 const _claudeBase = ['env', 'ANTHROPIC_BASE_URL'];
@@ -91,14 +95,23 @@ class DeepSeekKeySource {
         _isDeepSeekUrl(_readVariable('ANTHROPIC_BASE_URL'));
   }
 
-  /// The key, or null when none is configured for DeepSeek. The caller
-  /// keeps it only for the request it makes.
-  Future<String?> readKey() async =>
-      await _fromClaude() ?? await _fromCodex() ?? _fromEnv();
+  /// The key, or null when none is configured for DeepSeek (or [proceed]
+  /// turned false). The caller keeps it only for the request it makes.
+  /// [proceed] is asked before each place is looked at and after each
+  /// file read: once it says no, nothing more is read.
+  Future<String?> readKey({bool Function()? proceed}) async {
+    final go = proceed ?? () => true;
+    if (!go()) return null;
+    final claude = await _fromClaude(go);
+    if (claude != null || !go()) return claude;
+    final codex = await _fromCodex(go);
+    if (codex != null || !go()) return codex;
+    return _fromEnv();
+  }
 
-  Future<String?> _fromClaude() async {
+  Future<String?> _fromClaude(bool Function() go) async {
     final bytes = await readCappedBytes(_claudeSettings);
-    if (bytes == null) return null;
+    if (bytes == null || !go()) return null;
     final v = scanJsonStrings(bytes, const [
       _claudeBase,
       _claudeToken,
@@ -108,9 +121,9 @@ class DeepSeekKeySource {
     return _nonEmpty(v[1]) ?? _nonEmpty(v[2]);
   }
 
-  Future<String?> _fromCodex() async {
+  Future<String?> _fromCodex(bool Function() go) async {
     final bytes = await readCappedBytes(_codexConfig);
-    if (bytes == null) return null;
+    if (bytes == null || !go()) return null;
     final v = scanTomlStrings(bytes, const [_codexBase, _codexToken]);
     if (v == null || !_isDeepSeekUrl(v[0])) return null;
     return _nonEmpty(v[1]);
@@ -134,9 +147,10 @@ String? _amount(Object? v) => isBalanceAmount(v) ? v as String : null;
 /// `currency`, `total_balance`, `granted_balance`, `topped_up_balance`).
 /// Only these fields are taken, each checked: the currency must be one of
 /// the documented codes ([BalanceCurrency]) and amounts decimal strings
-/// ([isBalanceAmount]);
-/// an entry failing any check is dropped, nothing else of the body is
-/// kept. Null when the shape itself is not the documented one.
+/// ([isBalanceAmount]); an entry failing any check is dropped, nothing
+/// else of the body is kept. Null when the shape itself is not the
+/// documented one: also more entries than currencies, or one currency
+/// twice.
 ({bool available, List<Balance> balances})? parseDeepSeekBalance(String body) {
   Object? json;
   try {
@@ -147,44 +161,52 @@ String? _amount(Object? v) => isBalanceAmount(v) ? v as String : null;
   if (json is! Map<String, dynamic>) return null;
   final available = json['is_available'];
   final infos = json['balance_infos'];
-  if (available is! bool || infos is! List) return null;
-  return (
-    available: available,
-    balances: [
-      for (final e in infos)
-        if (e is Map<String, dynamic>)
-          if ((
-                BalanceCurrency.fromCode(e['currency']),
-                _amount(e['total_balance']),
-                _amount(e['granted_balance']),
-                _amount(e['topped_up_balance']),
-              )
-              case (
-                final BalanceCurrency c,
-                final String t,
-                final String g,
-                final String u,
-              ))
-            Balance(currency: c, total: t, granted: g, toppedUp: u),
-    ],
-  );
+  if (available is! bool ||
+      infos is! List ||
+      infos.length > BalanceCurrency.values.length) {
+    return null;
+  }
+  final balances = [
+    for (final e in infos)
+      if (e is Map<String, dynamic>)
+        if ((
+              BalanceCurrency.fromCode(e['currency']),
+              _amount(e['total_balance']),
+              _amount(e['granted_balance']),
+              _amount(e['topped_up_balance']),
+            )
+            case (
+              final BalanceCurrency c,
+              final String t,
+              final String g,
+              final String u,
+            ))
+          Balance(currency: c, total: t, granted: g, toppedUp: u),
+  ];
+  if (balances.map((b) => b.currency).toSet().length != balances.length) {
+    return null;
+  }
+  return (available: available, balances: balances);
 }
 
-/// DeepSeek's prepaid balance. Reads a key only when [allowed] (enabled
-/// and consented), for one request, and sends it only to
-/// [deepSeekBalanceUrl].
+/// DeepSeek's prepaid balance. Reads a key only under a grant of
+/// [consent] (DeepSeek on and agreed to), for one request, and sends it
+/// only to [deepSeekBalanceUrl]. Work begun under a grant that has since
+/// been withdrawn (even if granted again) stops: no further place is
+/// read, nothing is sent, a request in flight is aborted and its answer
+/// dropped.
 class DeepSeekCollector implements UsageCollector {
   DeepSeekCollector({
     required this.client,
     required this.keys,
-    required this.allowed,
+    required this.consent,
     DateTime Function()? clock,
     this.httpTimeout = _httpTimeout,
   }) : _clock = clock ?? DateTime.now;
 
   final http.Client client;
   final DeepSeekKeySource keys;
-  final bool Function() allowed;
+  final ConsentGate consent;
   final Duration httpTimeout;
   final DateTime Function() _clock;
 
@@ -196,18 +218,58 @@ class DeepSeekCollector implements UsageCollector {
     final now = _clock().toUtc();
     ProviderSnapshot fail(SnapshotStatus s, String m) =>
         staleFrom(id, previous, s, m, now);
+    final ticket = consent.take();
+    if (ticket == null) return fail(SnapshotStatus.needsLogin, _msgNoConsent);
     String? key;
     try {
-      if (!allowed()) return fail(SnapshotStatus.needsLogin, _msgNoConsent);
-      key = await keys.readKey();
+      try {
+        key = await keys.readKey(proceed: () => ticket.valid);
+      } on Object {
+        // Never throw, never pass on an error text (it could hold anything).
+        return fail(SnapshotStatus.stale, _msgRetry);
+      }
       // Turned off while the files were read: the key is not used.
-      if (!allowed()) return fail(SnapshotStatus.needsLogin, _msgNoConsent);
+      if (!ticket.valid) {
+        return fail(SnapshotStatus.needsLogin, _msgNoConsent);
+      }
       if (key == null) return fail(SnapshotStatus.needsLogin, _msgNoKey);
-      final res = await boundedGet(client, Uri.parse(deepSeekBalanceUrl), {
-        'Authorization': 'Bearer $key',
-        'Accept': 'application/json',
-      }, httpTimeout);
-      final ProviderSnapshot out;
+      final out = await _ask(key, ticket, previous, now, fail);
+      // Second layer: no amount the app could show (this answer's or a
+      // kept older one, rounded as shown) may carry part of the key.
+      if (_carriesKey(out, key)) {
+        return ProviderSnapshot(
+          provider: id,
+          windows: const [],
+          fetchedAt: now,
+          status: SnapshotStatus.error,
+          message: _msgUnreadable,
+        );
+      }
+      return out;
+    } finally {
+      key = null;
+    }
+  }
+
+  Future<ProviderSnapshot> _ask(
+    String key,
+    ConsentTicket ticket,
+    ProviderSnapshot? previous,
+    DateTime now,
+    ProviderSnapshot Function(SnapshotStatus, String) fail,
+  ) async {
+    try {
+      final res = await boundedGet(
+        client,
+        Uri.parse(deepSeekBalanceUrl),
+        {'Authorization': 'Bearer $key', 'Accept': 'application/json'},
+        httpTimeout,
+        cancel: ticket.withdrawn,
+      );
+      // Withdrawn while asking: the answer is dropped.
+      if (!ticket.valid) {
+        return fail(SnapshotStatus.needsLogin, _msgNoConsent);
+      }
       switch (res.statusCode) {
         case 200:
           final parsed = res.body == null
@@ -216,7 +278,7 @@ class DeepSeekCollector implements UsageCollector {
           if (parsed == null || parsed.available && parsed.balances.isEmpty) {
             return fail(SnapshotStatus.error, _msgUnreadable);
           }
-          out = ProviderSnapshot(
+          return ProviderSnapshot(
             provider: id,
             windows: const [],
             fetchedAt: now,
@@ -229,7 +291,7 @@ class DeepSeekCollector implements UsageCollector {
         case 401:
           return fail(SnapshotStatus.rejected, _msgRejected);
         case 402:
-          out = ProviderSnapshot(
+          return ProviderSnapshot(
             provider: id,
             windows: const [],
             fetchedAt: now,
@@ -240,27 +302,31 @@ class DeepSeekCollector implements UsageCollector {
         default:
           return fail(SnapshotStatus.stale, _msgRetry);
       }
-      // Second layer: nothing from the response may carry the key on.
-      if (_carriesKey(out, key)) {
-        return fail(SnapshotStatus.error, _msgUnreadable);
-      }
-      return out;
     } on Object {
       // Never throw, never pass on an error text (it could hold anything).
       return fail(SnapshotStatus.stale, _msgRetry);
-    } finally {
-      key = null;
     }
   }
 }
 
-/// Whether [s] would show any part of [key] (8 characters or more of it).
+/// Whether an amount of [s], as given or rounded as the app shows it
+/// ([balanceDisplayPlaces]), contains 8 characters of [key] in a row (all
+/// of it when shorter). Only these response-derived values are checked:
+/// fixed texts (provider names, field names, messages) are the app's own
+/// and would only hide good balances (a key holding "deepseek").
 bool _carriesKey(ProviderSnapshot s, String key) {
-  final text = '$s ${jsonEncode(s.toJson())}';
-  if (text.contains(key)) return true;
-  const part = 8;
+  final part = key.length < 8 ? key.length : 8;
+  if (part == 0) return false;
+  final shown = <String>{
+    for (final b in s.balances)
+      for (final a in [b.total, b.granted, b.toppedUp]) ...[
+        a,
+        for (final places in balanceDisplayPlaces) roundDecimal(a, places),
+      ],
+  };
   for (var i = 0; i + part <= key.length; i++) {
-    if (text.contains(key.substring(i, i + part))) return true;
+    final piece = key.substring(i, i + part);
+    if (shown.any((a) => a.contains(piece))) return true;
   }
   return false;
 }

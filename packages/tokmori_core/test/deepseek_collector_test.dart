@@ -67,85 +67,97 @@ void main() {
       ]);
     });
 
+    String one(Object? entry, {bool available = true}) => jsonEncode({
+      'is_available': available,
+      'extra': {'a': 1},
+      'balance_infos': [entry],
+    });
+
     test('unknown fields are ignored; only documented strings count', () {
       final r = parseDeepSeekBalance(
-        jsonEncode({
-          'is_available': false,
-          'extra': {'a': 1},
-          'balance_infos': [
-            {
-              'currency': 'USD',
-              'total_balance': '5',
-              'granted_balance': '0',
-              'topped_up_balance': '5.5',
-              'new_field': 'x',
-            },
-            // Numbers instead of decimal strings: not the documented form.
-            {
-              'currency': 'USD',
-              'total_balance': 5,
-              'granted_balance': 0,
-              'topped_up_balance': 5,
-            },
-            // An unknown currency, too many digits or decimals.
-            {
-              'currency': 'EUR',
-              'total_balance': '1',
-              'granted_balance': '0',
-              'topped_up_balance': '1',
-            },
-            {
-              'currency': 'CNY',
-              'total_balance': '1234567890123',
-              'granted_balance': '0',
-              'topped_up_balance': '1',
-            },
-            {
-              'currency': 'CNY',
-              'total_balance': '1.12345',
-              'granted_balance': '0',
-              'topped_up_balance': '1',
-            },
-          ],
-        }),
+        one({
+          'currency': 'USD',
+          'total_balance': '5',
+          'granted_balance': '0',
+          'topped_up_balance': '5.5',
+          'new_field': 'x',
+        }, available: false),
       )!;
       expect(r.available, isFalse);
       expect(r.balances.single.currency, BalanceCurrency.usd);
       expect(r.balances.single.total, '5');
       expect(r.balances.single.toppedUp, '5.5');
+      for (final bad in [
+        // Numbers instead of decimal strings: not the documented form.
+        {
+          'currency': 'USD',
+          'total_balance': 5,
+          'granted_balance': 0,
+          'topped_up_balance': 5,
+        },
+        // An unknown currency, too many digits or decimals.
+        {
+          'currency': 'EUR',
+          'total_balance': '1',
+          'granted_balance': '0',
+          'topped_up_balance': '1',
+        },
+        {
+          'currency': 'CNY',
+          'total_balance': '1234567890123',
+          'granted_balance': '0',
+          'topped_up_balance': '1',
+        },
+        {
+          'currency': 'CNY',
+          'total_balance': '1.12345',
+          'granted_balance': '0',
+          'topped_up_balance': '1',
+        },
+        {'currency': 'CNY', 'total_balance': 'abc'},
+        'nope',
+      ]) {
+        expect(
+          parseDeepSeekBalance(one(bad))!.balances,
+          isEmpty,
+          reason: '$bad',
+        );
+      }
     });
 
-    test('odd entries are skipped, odd shapes are unreadable', () {
-      final r = parseDeepSeekBalance(
-        jsonEncode({
-          'is_available': true,
-          'balance_infos': [
-            {'currency': 'CNY', 'total_balance': 'abc'},
-            {
-              'currency': 'CNY',
-              'total_balance': '1.00',
-              'granted_balance': '0.00',
-              'topped_up_balance': '1.00',
-            },
-            'nope',
-          ],
-        }),
-      )!;
-      expect(r.balances, hasLength(1));
+    test('odd shapes are unreadable', () {
+      Map<String, Object?> entry(String currency) => {
+        'currency': currency,
+        'total_balance': '1.00',
+        'granted_balance': '0.00',
+        'topped_up_balance': '1.00',
+      };
+      expect(
+        parseDeepSeekBalance(
+          jsonEncode({
+            'is_available': true,
+            'balance_infos': [entry('CNY'), entry('USD')],
+          }),
+        )!.balances,
+        hasLength(2),
+      );
       for (final bad in [
         'not json',
         '[]',
         '{}',
         '{"is_available": "yes", "balance_infos": []}',
         '{"is_available": true, "balance_infos": {}}',
-        '{"is_available": true, "balance_infos": ["x"]}',
+        // More entries than currencies, or one currency twice.
+        jsonEncode({
+          'is_available': true,
+          'balance_infos': [entry('CNY'), entry('USD'), entry('CNY')],
+        }),
+        jsonEncode({
+          'is_available': true,
+          'balance_infos': [entry('CNY'), entry('CNY')],
+        }),
       ]) {
-        final got = parseDeepSeekBalance(bad);
-        expect(
-          got == null || (got.available && got.balances.isEmpty),
-          isTrue,
-          reason: bad,
-        );
+        expect(parseDeepSeekBalance(bad), isNull, reason: bad);
       }
       // Readable but nothing in it: the collector says "못 읽었어요".
       expect(
@@ -230,19 +242,22 @@ experimental_bearer_token = "nor-this"
       expect(await keys().hasHint(), isTrue);
     });
 
-    test('Codex config: literal strings and escapes', () async {
+    test('Codex config: literal strings; no escapes in a key', () async {
       codexToml('''
 [model_providers.deepseek]
 base_url = 'https://api.deepseek.com'
-experimental_bearer_token = 'sk-lit\\no-escape'
+experimental_bearer_token = '$marker'
 ''');
-      expect(await keys().readKey(), r'sk-lit\no-escape');
-      codexToml('''
+      expect(await keys().readKey(), marker);
+      // A token that is not plain ASCII refuses the file rather than guess.
+      for (final token in [r'sk-lit\no-escape', r'sk-a\"b']) {
+        codexToml('''
 [model_providers.deepseek]
 base_url = "https://api.deepseek.com/"
-experimental_bearer_token = "sk-a\\"b"
+experimental_bearer_token = "$token"
 ''');
-      expect(await keys().readKey(), 'sk-a"b');
+        expect(await keys().readKey(), isNull, reason: token);
+      }
     });
 
     test('Codex config: another host is never used', () async {
@@ -345,11 +360,11 @@ experimental_bearer_token = "from-codex"
 
   group('DeepSeekCollector', () {
     late List<http.Request> sent;
-    var allowed = true;
+    late ConsentGate gate;
 
     setUp(() {
       sent = [];
-      allowed = true;
+      gate = ConsentGate()..set(true);
     });
 
     DeepSeekCollector collector(
@@ -361,7 +376,7 @@ experimental_bearer_token = "from-codex"
         return answer(r);
       }),
       keys: keys(env),
-      allowed: () => allowed,
+      consent: gate,
       clock: () => now,
     );
 
@@ -397,7 +412,7 @@ experimental_bearer_token = "from-codex"
     });
 
     test('no consent: no key is read, nothing is sent', () async {
-      allowed = false;
+      gate.set(false);
       final s = await collector((_) async => http.Response(docExample, 200))
           .collect();
       expect(sent, isEmpty);
@@ -500,26 +515,26 @@ experimental_bearer_token = "from-codex"
     });
 
     test('no consent: the key source is never asked', () async {
-      allowed = false;
+      gate.set(false);
       final counting = CountingKeys(home.path);
       final s = await DeepSeekCollector(
         client: MockClient((r) async => http.Response(docExample, 200)),
         keys: counting,
-        allowed: () => allowed,
+        consent: gate,
       ).collect();
       expect(counting.reads, 0);
       expect(s.status, SnapshotStatus.needsLogin);
     });
 
     test('turned off while the key was read: nothing is sent', () async {
-      final counting = CountingKeys(home.path, onRead: () => allowed = false);
+      final counting = CountingKeys(home.path, onRead: () => gate.set(false));
       final s = await DeepSeekCollector(
         client: MockClient((r) async {
           sent.add(r);
           return http.Response(docExample, 200);
         }),
         keys: counting,
-        allowed: () => allowed,
+        consent: gate,
       ).collect();
       expect(counting.reads, 1);
       expect(sent, isEmpty);
@@ -569,6 +584,175 @@ experimental_bearer_token = "from-codex"
     });
   });
 
+  group('second review, exact inputs', () {
+    String usd(String amount) => jsonEncode({
+      'is_available': true,
+      'balance_infos': [
+        {
+          'currency': 'USD',
+          'total_balance': amount,
+          'granted_balance': '0',
+          'topped_up_balance': amount,
+        },
+      ],
+    });
+
+    DeepSeekCollector withKey(
+      String key,
+      Future<http.Response> Function(http.Request) answer,
+    ) => DeepSeekCollector(
+      client: MockClient(answer),
+      keys: keys({'DEEPSEEK_API_KEY': key}),
+      consent: ConsentGate()..set(true),
+      clock: () => now,
+    );
+
+    test('I4-A: an amount that rounds to a key fragment is dropped', () async {
+      final s = await withKey(
+        'sk-abcdef12345678abcd',
+        (_) async => http.Response(usd('12345677.99'), 200),
+      ).collect();
+      expect(s.status, SnapshotStatus.error);
+      expect(s.balances, isEmpty);
+    });
+
+    test('I4-B: an error keeps no balance that carries the key', () async {
+      final prev = ProviderSnapshot(
+        provider: ProviderId.deepseek,
+        windows: const [],
+        fetchedAt: DateTime.utc(2026, 12, 19, 11),
+        status: SnapshotStatus.ok,
+        balances: const [
+          Balance(
+            currency: BalanceCurrency.usd,
+            total: '12345678',
+            granted: '0',
+            toppedUp: '12345678',
+          ),
+        ],
+        balanceAvailable: true,
+      );
+      final s = await withKey(
+        'sk-12345678-abc',
+        (_) async => http.Response('', 402),
+      ).collect(previous: prev);
+      expect(s.status, SnapshotStatus.error);
+      expect(s.balances, isEmpty);
+      expect(s.toString(), isNot(contains('12345678')));
+    });
+
+    test('M2: a key containing "deepseek" does not hide a balance', () async {
+      final s = await withKey(
+        'sk-deepseek-ABC',
+        (_) async => http.Response(usd('1.50'), 200),
+      ).collect();
+      expect(s.status, SnapshotStatus.ok);
+      expect(s.balances.single.total, '1.50');
+    });
+
+    test('I3-A: once turned off, no further key source is read', () async {
+      final gate = ConsentGate()..set(true);
+      final asked = <String>[];
+      final source = _ReportingKeys(
+        home.path,
+        onStart: () => gate.set(false),
+        asked: asked,
+      );
+      final sent = <http.Request>[];
+      await DeepSeekCollector(
+        client: MockClient((r) async {
+          sent.add(r);
+          return http.Response(docExample, 200);
+        }),
+        keys: source,
+        consent: gate,
+      ).collect();
+      expect(asked, isEmpty);
+      expect(sent, isEmpty);
+    });
+
+    test('I3-B: ON, OFF, ON quickly sends only the new request', () async {
+      final consent = ConsentGate()..set(true);
+      final gate = Completer<void>();
+      final sent = <String>[];
+      final client = MockClient((r) async {
+        sent.add(r.headers['Authorization']!);
+        return http.Response(docExample, 200);
+      });
+      final old = DeepSeekCollector(
+        client: client,
+        keys: _GatedKeys(home.path, 'OLD', gate.future),
+        consent: consent,
+      ).collect();
+      await Future<void>.delayed(Duration.zero);
+      consent.set(false); // OFF
+      consent.set(true); // ON again, with a fresh consent
+      final fresh = DeepSeekCollector(
+        client: client,
+        keys: _GatedKeys(home.path, 'NEW', Future.value()),
+        consent: consent,
+      ).collect();
+      gate.complete();
+      await Future.wait([old, fresh]);
+      expect(sent, ['Bearer NEW']);
+    });
+
+    test('I3: withdrawn during the request: aborted, answer dropped', () async {
+      final consent = ConsentGate()..set(true);
+      final answered = Completer<void>();
+      final collecting = DeepSeekCollector(
+        client: MockClient((r) async {
+          await answered.future;
+          return http.Response(docExample, 200);
+        }),
+        keys: keys({'DEEPSEEK_API_KEY': marker}),
+        consent: consent,
+      ).collect();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      consent.set(false);
+      answered.complete();
+      final s = await collecting;
+      expect(s.status, SnapshotStatus.needsLogin);
+      expect(s.balances, isEmpty);
+    });
+
+    test('ConsentGate generations', () {
+      final g = ConsentGate();
+      expect(g.take(), isNull);
+      g.set(true);
+      final first = g.take()!;
+      expect(first.valid, isTrue);
+      var withdrawn = false;
+      first.withdrawn.then((_) => withdrawn = true);
+      g
+        ..set(false)
+        ..set(true);
+      expect(first.valid, isFalse);
+      expect(g.take()!.valid, isTrue);
+      return Future<void>.delayed(Duration.zero, () {
+        expect(withdrawn, isTrue);
+      });
+    });
+
+    test('URL gate: userinfo and other ports are refused', () async {
+      for (final url in [
+        'https://evil.tld@api.deepseek.com',
+        'https://api.deepseek.com:8443',
+      ]) {
+        claudeSettings({
+          'ANTHROPIC_BASE_URL': url,
+          'ANTHROPIC_AUTH_TOKEN': marker,
+        });
+        expect(await keys().readKey(), isNull, reason: url);
+      }
+      claudeSettings({
+        'ANTHROPIC_BASE_URL': 'https://api.deepseek.com:443/anthropic',
+        'ANTHROPIC_AUTH_TOKEN': marker,
+      });
+      expect(await keys().readKey(), marker);
+    });
+  });
+
   test('Balance JSON round trip on a snapshot', () {
     final s = ProviderSnapshot(
       provider: ProviderId.deepseek,
@@ -612,9 +796,47 @@ class CountingKeys extends DeepSeekKeySource {
   int reads = 0;
 
   @override
-  Future<String?> readKey() async {
+  Future<String?> readKey({bool Function()? proceed}) async {
     reads++;
     onRead?.call();
-    return super.readKey();
+    return super.readKey(proceed: proceed);
+  }
+}
+
+/// Records which variables are read; [onStart] runs as the read begins.
+class _ReportingKeys extends DeepSeekKeySource {
+  _ReportingKeys(
+    String home, {
+    required this.onStart,
+    required List<String> asked,
+  }) : super(
+         homeDir: home,
+         hasVariable: (_) => true,
+         readVariable: (n) {
+           asked.add(n);
+           return n == 'DEEPSEEK_API_KEY' ? marker : null;
+         },
+       );
+
+  final void Function() onStart;
+
+  @override
+  Future<String?> readKey({bool Function()? proceed}) {
+    onStart();
+    return super.readKey(proceed: proceed);
+  }
+}
+
+/// Gives [key] once [gate] completes.
+class _GatedKeys extends DeepSeekKeySource {
+  _GatedKeys(String home, this.key, this.gate) : super(homeDir: home);
+
+  final String key;
+  final Future<void> gate;
+
+  @override
+  Future<String?> readKey({bool Function()? proceed}) async {
+    await gate;
+    return key;
   }
 }

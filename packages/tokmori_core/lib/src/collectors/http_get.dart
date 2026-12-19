@@ -17,20 +17,23 @@ class HttpGetResult {
 /// GET [url] without following redirects (a 3xx is returned as is, so
 /// credentials in [headers] never reach another origin), bounded by
 /// [timeout]. When the time is up the request is aborted through
-/// [http.AbortableRequest], so the connection does not outlive the call.
-/// Never throws for network errors or the timeout.
+/// [http.AbortableRequest], so the connection does not outlive the call;
+/// likewise as soon as [cancel] completes. Never throws for network
+/// errors, the timeout or a cancel.
 Future<HttpGetResult> boundedGet(
   http.Client client,
   Uri url,
   Map<String, String> headers,
-  Duration timeout,
-) async {
+  Duration timeout, {
+  Future<void>? cancel,
+}) async {
   final abort = Completer<void>();
   void abortNow() {
     if (!abort.isCompleted) abort.complete();
   }
 
   final timer = Timer(timeout, abortNow);
+  cancel?.then((_) => abortNow());
   final request = http.AbortableRequest('GET', url, abortTrigger: abort.future)
     ..followRedirects = false
     ..headers.addAll(headers);

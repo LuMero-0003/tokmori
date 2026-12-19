@@ -103,6 +103,30 @@ final _balanceAmount = RegExp(r'^-?\d{1,12}(\.\d{1,4})?$');
 /// digits, optionally negative ("110.00", "-1.5").
 bool isBalanceAmount(Object? v) => v is String && _balanceAmount.hasMatch(v);
 
+/// [amount] (a balance amount, see [isBalanceAmount]) rounded half away
+/// from zero to [places] decimals, digit by digit (no doubles); "-0.00"
+/// becomes "0.00". Every rounded form the app shows comes from here, so
+/// the DeepSeek collector can check those forms too.
+String roundDecimal(String amount, int places) {
+  final negative = amount.startsWith('-');
+  final parts = (negative ? amount.substring(1) : amount).split('.');
+  final frac = parts.length > 1 ? parts[1] : '';
+  final digits = parts[0] + frac.padRight(places + 1, '0').substring(0, places);
+  var n = BigInt.parse(digits);
+  final next = frac.length > places ? frac.codeUnitAt(places) - 0x30 : 0;
+  if (next >= 5) n += BigInt.one;
+  var text = n.toString().padLeft(places + 1, '0');
+  if (places > 0) {
+    final cut = text.length - places;
+    text = '${text.substring(0, cut)}.${text.substring(cut)}';
+  }
+  return negative && n != BigInt.zero ? '-$text' : text;
+}
+
+/// The decimal places a balance is ever shown with ([roundDecimal]), plus
+/// the amount as given.
+const balanceDisplayPlaces = [0, 2];
+
 /// One prepaid balance of a provider that bills from a balance (DeepSeek),
 /// in the provider's own decimal strings ("110.00"). Never a percent.
 class Balance {

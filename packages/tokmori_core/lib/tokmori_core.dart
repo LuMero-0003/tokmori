@@ -7,6 +7,7 @@ export 'src/collectors/claude_collector.dart';
 export 'src/collectors/codex_collector.dart';
 export 'src/collectors/collector.dart';
 export 'src/collectors/config_scan.dart';
+export 'src/collectors/consent_gate.dart';
 export 'src/collectors/deepseek_collector.dart';
 export 'src/collectors/process_runner.dart'
     hide killProcessTree, maxCapturedBytes;
