@@ -121,4 +121,56 @@ inline RECT AspectSized(RECT r, WPARAM edge, double aspect, SIZE max) {
   return r;
 }
 
+// How much of the widget's card stays inside a work area while it is
+// dragged or after the monitors change: a third of its width and half of
+// its height. Either end (Mori or the reset time) plus part of the rings
+// then stays in view, a target of 100+ logical px wide to grab again or
+// right-click for the menu.
+constexpr double kWidgetKeepWidth = 1.0 / 3;
+constexpr double kWidgetKeepHeight = 1.0 / 2;
+
+// The widget at [r] (screen px), its card [inset] px in from the window's
+// sides, moved by as little as possible so that enough of the card
+// ([kWidgetKeepWidth], [kWidgetKeepHeight]) lies inside one of the [n]
+// work areas [works]. Unchanged when it already does in any of them, so
+// it crosses freely from one monitor to the next.
+inline RECT KeepWidgetReachable(RECT r, double inset, const RECT* works,
+                                size_t n) {
+  const double cl = r.left + inset, ct = r.top + inset;
+  const double cr = r.right - inset, cb = r.bottom - inset;
+  // The shift along one axis that brings [need] of [lo, hi] into
+  // [a_lo, a_hi] (0 when it is there already).
+  auto shift = [](double lo, double hi, LONG a_lo, LONG a_hi, double keep) {
+    const double need = (std::min)(std::ceil((hi - lo) * keep),
+                                   static_cast<double>(a_hi - a_lo));
+    if (hi < a_lo + need) return a_lo + need - hi;
+    if (lo > a_hi - need) return a_hi - need - lo;
+    return 0.0;
+  };
+  bool found = false;
+  double best_dx = 0, best_dy = 0, best = 0;
+  for (size_t i = 0; i < n; ++i) {
+    const RECT& a = works[i];
+    if (a.right <= a.left || a.bottom <= a.top) continue;
+    const double dx = shift(cl, cr, a.left, a.right, kWidgetKeepWidth);
+    const double dy = shift(ct, cb, a.top, a.bottom, kWidgetKeepHeight);
+    if (dx == 0 && dy == 0) return r;
+    const double d = dx * dx + dy * dy;
+    if (!found || d < best) {
+      found = true;
+      best = d;
+      best_dx = dx;
+      best_dy = dy;
+    }
+  }
+  if (!found) return r;
+  // Whole pixels, never short of the minimum.
+  auto whole = [](double v) {
+    return static_cast<LONG>(v > 0 ? std::ceil(v - 1e-9) : std::floor(v + 1e-9));
+  };
+  const LONG dx = whole(best_dx);
+  const LONG dy = whole(best_dy);
+  return RECT{r.left + dx, r.top + dy, r.right + dx, r.bottom + dy};
+}
+
 #endif  // RUNNER_WIDGET_HIT_H_

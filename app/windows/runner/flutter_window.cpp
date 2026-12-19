@@ -107,6 +107,9 @@ constexpr UINT kNcUahDrawFrame = 0x00AF;
 constexpr UINT_PTR kShowFallbackTimer = 0x70A1;
 // Posted by the engine's next-frame callback.
 constexpr UINT kFrameDrawnMessage = WM_APP + 0x51;
+// Posted after the monitors or their work areas change: the widget is
+// brought back if it is now out of reach.
+constexpr UINT kKeepReachableMessage = WM_APP + 0x52;
 // GUID_CONSOLE_DISPLAY_STATE: the display went off (0), on (1) or dim (2).
 constexpr GUID kConsoleDisplayState = {
     0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
@@ -528,6 +531,25 @@ void FlutterWindow::ApplyFrame(const flutter::EncodableMap& args) {
                      SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
+RECT FlutterWindow::KeepReachable(RECT r) {
+  std::vector<RECT> works;
+  ::EnumDisplayMonitors(
+      nullptr, nullptr,
+      [](HMONITOR mon, HDC, LPRECT, LPARAM data) -> BOOL {
+        MONITORINFO mi{sizeof(mi)};
+        if (::GetMonitorInfoW(mon, &mi)) {
+          reinterpret_cast<std::vector<RECT>*>(data)->push_back(mi.rcWork);
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&works));
+  const double inset =
+      WidgetShapeFor(r.right - r.left, Scale(), shape_width_, shape_inset_,
+                     shape_radius_)
+          .inset;
+  return KeepWidgetReachable(r, inset, works.data(), works.size());
+}
+
 LRESULT FlutterWindow::HitTest(POINT screen) {
   HWND hwnd = GetHandle();
   POINT p = screen;
@@ -676,6 +698,24 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == kFrameDrawnMessage) {
     OnFrameDrawn(static_cast<FrameGate::Gen>(wparam));
     return 0;
+  }
+  if (message == kKeepReachableMessage) {
+    RECT wr;
+    if (frame_mode_ == FrameMode::kWidget && ::IsWindowVisible(hwnd) &&
+        ::GetWindowRect(hwnd, &wr)) {
+      const RECT to = KeepReachable(wr);
+      if (to.left != wr.left || to.top != wr.top) {
+        ::SetWindowPos(hwnd, nullptr, to.left, to.top, 0, 0,
+                       SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+    }
+    return 0;
+  }
+  if (message == WM_DISPLAYCHANGE ||
+      (message == WM_SETTINGCHANGE && wparam == SPI_SETWORKAREA)) {
+    // A monitor removed or rearranged, a resolution or taskbar change:
+    // checked once the new layout is in place.
+    ::PostMessageW(hwnd, kKeepReachableMessage, 0, 0);
   }
   if (message == WM_SHOWWINDOW && wparam == FALSE) {
     // Hidden (to the tray, or for a mode switch): a menu it opened goes
@@ -858,6 +898,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
           info->ptMaxTrackSize.y = m.cy + fy;
         }
         return 0;
+      }
+      case WM_MOVING: {
+        if (frame_mode_ != FrameMode::kWidget) break;
+        // Dragged: never so far off the monitors that it cannot be
+        // grabbed again (it has no taskbar button to recover it by).
+        auto* r = reinterpret_cast<RECT*>(lparam);
+        *r = KeepReachable(*r);
+        return TRUE;
       }
       case WM_SIZING: {
         if (frame_mode_ != FrameMode::kWidget || aspect_ <= 0) break;

@@ -40,6 +40,9 @@ class FlutterWindow : public Win32Window {
   // drag area, resize edges, HTCLIENT for Flutter, or HTNOWHERE to let
   // Windows decide (the dashboard's left/right/bottom frame).
   LRESULT HitTest(POINT screen);
+  // The widget at [r] moved back so enough of its card stays on a
+  // monitor (KeepWidgetReachable).
+  RECT KeepReachable(RECT r);
 
   // The Flutter view passes resize edges and the caption drag area through
   // to this window (HTTRANSPARENT), so Windows does the moving/sizing.

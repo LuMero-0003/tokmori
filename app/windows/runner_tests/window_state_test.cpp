@@ -270,3 +270,76 @@ int WidgetSizingTests() {
   }
   return failures;
 }
+
+int WidgetReachableTests() {
+  int failures = 0;
+  auto check = [&](bool ok, const char* what) {
+    if (!ok) {
+      std::printf("FAIL widget_reachable: %s\n", what);
+      ++failures;
+    }
+  };
+  auto eq = [](RECT a, RECT b) {
+    return a.left == b.left && a.top == b.top && a.right == b.right &&
+           a.bottom == b.bottom;
+  };
+  auto at = [](LONG x, LONG y) { return RECT{x, y, x + 480, y + 180}; };
+  // 150 %: 480x180 window, card 6 px in: 468x168 card. Keep 156 x 84.
+  const double inset = 6;
+  const RECT one[] = {{0, 0, 3840, 2088}};
+  // Fully inside, or partly out but enough in: left alone.
+  check(eq(KeepWidgetReachable(at(100, 100), inset, one, 1), at(100, 100)),
+        "inside stays");
+  check(eq(KeepWidgetReachable(at(-300, 100), inset, one, 1), at(-300, 100)),
+        "a third in at the left stays");
+  // Too far out on each side: back until exactly the minimum shows.
+  {
+    const RECT r = KeepWidgetReachable(at(-1000, 100), inset, one, 1);
+    check(r.right - inset == 156 && r.top == 100 && r.right - r.left == 480,
+          "left edge: a third of the card in, size kept");
+  }
+  {
+    const RECT r = KeepWidgetReachable(at(5000, 100), inset, one, 1);
+    check(r.left + inset == 3840 - 156, "right edge");
+  }
+  {
+    const RECT r = KeepWidgetReachable(at(100, -900), inset, one, 1);
+    check(r.bottom - inset == 84 && r.left == 100, "top edge: half in");
+  }
+  {
+    const RECT r = KeepWidgetReachable(at(100, 4000), inset, one, 1);
+    check(r.top + inset == 2088 - 84, "bottom edge (above the taskbar)");
+  }
+  {
+    const RECT r = KeepWidgetReachable(at(-2000, -2000), inset, one, 1);
+    check(r.right - inset == 156 && r.bottom - inset == 84, "corner");
+  }
+  // Two monitors side by side (second at 3840, 1080 tall at the top):
+  // crossing the border is free, the gap below the smaller one is not.
+  const RECT two[] = {{0, 0, 3840, 2088}, {3840, 0, 5760, 1040}};
+  for (LONG x = 3500; x <= 3900; x += 50) {
+    check(eq(KeepWidgetReachable(at(x, 200), inset, two, 2), at(x, 200)),
+          "crossing to the second monitor");
+  }
+  {
+    const RECT r = KeepWidgetReachable(at(5000, 1800), inset, two, 2);
+    // Nearest fix: up onto the second monitor (760 - 6 + ... ) or left
+    // onto the first; whichever is the shorter move.
+    const RECT up = KeepWidgetReachable(at(5000, 1800), inset, two + 1, 1);
+    const RECT left = KeepWidgetReachable(at(5000, 1800), inset, two, 1);
+    const LONG dup = std::abs(up.top - 1800) + std::abs(up.left - 5000);
+    const LONG dleft = std::abs(left.top - 1800) + std::abs(left.left - 5000);
+    check(eq(r, dup <= dleft ? up : left), "below the smaller monitor");
+    check(eq(KeepWidgetReachable(r, inset, two, 2), r), "and then stays");
+  }
+  // A monitor that is gone: the widget comes back to the nearest one.
+  {
+    const RECT r = KeepWidgetReachable(at(6000, 300), inset, one, 1);
+    check(r.left + inset == 3840 - 156 && r.top == 300, "monitor removed");
+  }
+  // No work areas known: left alone.
+  check(eq(KeepWidgetReachable(at(-9000, 0), inset, nullptr, 0),
+           at(-9000, 0)),
+        "no monitors");
+  return failures;
+}
