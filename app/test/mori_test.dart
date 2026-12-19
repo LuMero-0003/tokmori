@@ -710,6 +710,38 @@ void main() {
       expect(find.text('Claude 5시간 42% 사용'), findsNothing);
     });
 
+    testWidgets('a bubble closed under the pointer does not keep the next '
+        'one open', (t) async {
+      await t.pumpWidget(saying(null));
+      await t.pumpWidget(
+        saying(const MoriSay(1, 'Claude 5시간 42% 사용', userAsked: true)),
+      );
+      await t.pump(const Duration(milliseconds: 800));
+      final text = find.text('Claude 5시간 42% 사용');
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: t.getCenter(text));
+      await t.pump();
+      await mouse.moveTo(t.getCenter(text));
+      await t.pump();
+      // Closed by a click while hovered: the overlay goes, no exit event.
+      await t.tap(text);
+      await t.pump(const Duration(milliseconds: 400));
+      await t.pump();
+      expect(text, findsNothing);
+      await mouse.moveTo(Offset.zero);
+      await t.pump();
+      await t.pumpWidget(
+        saying(const MoriSay(2, 'Codex 5시간 10% 사용', userAsked: true)),
+      );
+      await t.pump(const Duration(milliseconds: 800));
+      expect(find.text('Codex 5시간 10% 사용'), findsOneWidget);
+      await t.pump(const Duration(seconds: 4));
+      await t.pump(const Duration(milliseconds: 300));
+      await t.pump();
+      expect(find.text('Codex 5시간 10% 사용'), findsNothing);
+      await mouse.removePointer();
+    });
+
     testWidgets('a long answer in the small widget can be scrolled and stays '
         'while hovered', (t) async {
       t.view.physicalSize = const Size(240, 90);

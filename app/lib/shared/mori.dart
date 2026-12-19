@@ -604,6 +604,7 @@ class _MoriState extends State<Mori>
       letters,
     );
     if (!_bubble.isShowing) {
+      _hovered = false;
       _bubble.show();
       if (_reduced) {
         _bubbleAnim.value = 1;
@@ -662,12 +663,19 @@ class _MoriState extends State<Mori>
     if (!_bubble.isShowing) return;
     if (now || _reduced) {
       _bubbleAnim.value = 0;
-      _bubble.hide();
+      _hideOverlay();
       return;
     }
     _bubbleAnim.reverse().whenComplete(() {
-      if (mounted && _bubbleAnim.isDismissed) _bubble.hide();
+      if (mounted && _bubbleAnim.isDismissed) _hideOverlay();
     });
+  }
+
+  /// The overlay goes: a pointer that was on it gets no exit event, so it
+  /// no longer counts as hovering.
+  void _hideOverlay() {
+    _hovered = false;
+    _bubble.hide();
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent e) {
