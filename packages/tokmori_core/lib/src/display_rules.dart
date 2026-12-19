@@ -15,9 +15,10 @@ class RingSelection {
   const RingSelection({this.outer, this.inner, this.extras = const []});
 }
 
-/// Outer = shortest `duration`, inner = longest, among windows whose id has
-/// no `:`. Windows with an unknown duration sort after known ones, keeping
-/// input order.
+/// Among windows whose id has no `:`, ordered by `duration` (unknown
+/// durations last, keeping input order): outer = the shortest, inner = the
+/// next one. Extras: the remaining unscoped windows in that order, then
+/// the scoped ones (`7d:fable`) in input order.
 RingSelection selectRings(List<UsageWindow> windows) {
   final unscoped = [
     for (var i = 0; i < windows.length; i++)
@@ -31,13 +32,16 @@ RingSelection selectRings(List<UsageWindow> windows) {
     if (da != null && db == null) return -1;
     return a.$1.compareTo(b.$1);
   });
-  final outer = unscoped.isEmpty ? null : unscoped.first.$2;
-  final inner = unscoped.length < 2 ? null : unscoped.last.$2;
-  final extras = [
-    for (final w in windows)
-      if (!identical(w, outer) && !identical(w, inner)) w,
-  ];
-  return RingSelection(outer: outer, inner: inner, extras: extras);
+  final ordered = [for (final e in unscoped) e.$2];
+  return RingSelection(
+    outer: ordered.firstOrNull,
+    inner: ordered.length < 2 ? null : ordered[1],
+    extras: [
+      ...ordered.skip(2),
+      for (final w in windows)
+        if (w.id.contains(':')) w,
+    ],
+  );
 }
 
 /// Mori's stage from the highest `usedPercent` across readable snapshots

@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'opencode_go_collector.dart' show openCodeGoKeyVariable;
+
 class ProcessOutput {
   final int exitCode;
   final String stdout;
@@ -51,6 +53,29 @@ class ExecutableNotFound implements Exception {
 /// - On timeout kills the whole tree (`taskkill /T /F` on Windows).
 ProcessRunner defaultProcessRunner() => _run;
 
+/// Variables no child process gets: the app's own secrets, which no CLI
+/// uses. (`DEEPSEEK_API_KEY` stays: the user's Claude Code or Codex setup
+/// may name it.)
+const _childSecretVariables = {openCodeGoKeyVariable};
+
+/// The environment of a child: [parent] with [overrides], minus
+/// [_childSecretVariables] (names compared ignoring case, as Windows
+/// does).
+Map<String, String> childEnvironment(
+  Map<String, String> parent,
+  Map<String, String>? overrides,
+) {
+  final env = <String, String>{};
+  for (final e in [...parent.entries, ...?overrides?.entries]) {
+    final name = e.key.toUpperCase();
+    if (_childSecretVariables.contains(name)) continue;
+    // An override replaces the parent's value whatever its case.
+    env.removeWhere((k, _) => k.toUpperCase() == name);
+    env[e.key] = e.value;
+  }
+  return env;
+}
+
 /// Captured output per stream is truncated after this many bytes; the rest
 /// is read and dropped so the child never blocks on a full pipe.
 const maxCapturedBytes = 1024 * 1024;
@@ -86,7 +111,8 @@ Future<ProcessOutput> _run(
     process = await Process.start(
       resolved,
       args,
-      environment: environment,
+      environment: childEnvironment(Platform.environment, environment),
+      includeParentEnvironment: false,
       workingDirectory: workingDirectory,
       runInShell: viaShell,
     );

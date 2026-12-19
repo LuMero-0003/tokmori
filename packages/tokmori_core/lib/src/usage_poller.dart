@@ -114,6 +114,25 @@ class UsagePoller {
     }
   }
 
+  /// Forgets everything of [id] (its value, failures and backoff; a fetch
+  /// in flight is dropped like on [setEnabled] false) and, when it is
+  /// enabled and polling runs, collects it at once. For a changed
+  /// credential: nothing of the old one is shown or waited for.
+  void reset(ProviderId id) {
+    if (!_collectors.containsKey(id)) return;
+    _generation[id] = (_generation[id] ?? 0) + 1;
+    _inFlight.remove(id);
+    _current.remove(id);
+    _failures.remove(id);
+    _lastDone.remove(id);
+    _emit();
+    if (_running && _enabled.contains(id)) {
+      unawaited(_collectOne(id));
+    } else {
+      _schedule();
+    }
+  }
+
   /// Closes the stream. The poller cannot be used afterwards.
   Future<void> dispose() async {
     stop();

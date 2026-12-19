@@ -57,15 +57,38 @@ void main() {
       expect(sel.extras.map((e) => e.id), ['7d:fable']);
     });
 
-    test('middle unscoped windows go to extras', () {
+    test('shortest outer, next shortest inner, the rest ascending', () {
+      const d30 = Duration(days: 30);
       final sel = selectRings([
-        w('7d', 1, d: d7),
-        w('24h', 2, d: const Duration(hours: 24)),
+        w('30d', 1, d: d30),
+        w('7d', 2, d: d7),
         w('5h', 3, d: h5),
       ]);
       expect(sel.outer!.id, '5h');
       expect(sel.inner!.id, '7d');
-      expect(sel.extras.map((e) => e.id), ['24h']);
+      expect(sel.extras.map((e) => e.id), ['30d']);
+      final more = selectRings([
+        w('30d', 1, d: d30),
+        w('24h', 2, d: const Duration(hours: 24)),
+        w('7d', 2, d: d7),
+        w('5h', 3, d: h5),
+      ]);
+      expect(more.inner!.id, '24h');
+      expect(more.extras.map((e) => e.id), ['7d', '30d']);
+    });
+
+    test('scoped extras follow the unscoped ones in input order', () {
+      const d30 = Duration(days: 30);
+      final sel = selectRings([
+        w('7d:fable', 5, d: d7),
+        w('30d', 1, d: d30),
+        w('5h:x', 5, d: h5),
+        w('7d', 2, d: d7),
+        w('5h', 3, d: h5),
+      ]);
+      expect(sel.outer!.id, '5h');
+      expect(sel.inner!.id, '7d');
+      expect(sel.extras.map((e) => e.id), ['30d', '7d:fable', '5h:x']);
     });
   });
 

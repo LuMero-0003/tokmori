@@ -150,22 +150,25 @@ void main() {
     expect(b.calls, 1);
   });
 
-  test('a manual refreshOne goes through while the provider backs off', () async {
-    final bad = FakeCollector(
-      ProviderId.codex,
-      (_) async => throw StateError('boom'),
-    );
-    final poller = UsagePoller(
-      collectors: [bad],
-      interval: const Duration(hours: 1),
-    );
-    poller.start();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(bad.calls, 1);
-    await poller.refreshOne(ProviderId.codex);
-    expect(bad.calls, 2);
-    poller.stop();
-  });
+  test(
+    'a manual refreshOne goes through while the provider backs off',
+    () async {
+      final bad = FakeCollector(
+        ProviderId.codex,
+        (_) async => throw StateError('boom'),
+      );
+      final poller = UsagePoller(
+        collectors: [bad],
+        interval: const Duration(hours: 1),
+      );
+      poller.start();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(bad.calls, 1);
+      await poller.refreshOne(ProviderId.codex);
+      expect(bad.calls, 2);
+      poller.stop();
+    },
+  );
 
   test('setEnabled(false) removes the provider from current', () async {
     final a = FakeCollector(
@@ -398,5 +401,84 @@ void main() {
       backoffDelay(const Duration(minutes: 15), 1),
       const Duration(minutes: 30),
     );
+  });
+  group('reset (review 0.3.1 I-3: the credential changed)', () {
+    test('drops the cached value, the failures and the fetch in flight, '
+        'and collects at once', () async {
+      final gates = <Completer<ProviderSnapshot>>[];
+      final c = FakeCollector(ProviderId.opencodeGo, (_) {
+        final g = Completer<ProviderSnapshot>();
+        gates.add(g);
+        return g.future;
+      });
+      final poller = UsagePoller(
+        collectors: [c],
+        initial: {ProviderId.opencodeGo: okSnap(ProviderId.opencodeGo, 50)},
+      );
+      poller.start();
+      await Future<void>.delayed(Duration.zero);
+      expect(c.calls, 1);
+
+      poller.reset(ProviderId.opencodeGo);
+      expect(
+        poller.current,
+        isEmpty,
+        reason: 'the old key\'s values are not shown under the new key',
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(c.calls, 2, reason: 'the new key is asked at once');
+
+      gates[0].complete(okSnap(ProviderId.opencodeGo, 11)); // old key
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(poller.current, isEmpty, reason: 'the old answer is dropped');
+
+      gates[1].complete(okSnap(ProviderId.opencodeGo, 22));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(
+        poller.current[ProviderId.opencodeGo]!.windows.single.usedPercent,
+        22,
+      );
+      poller.stop();
+    });
+
+    test('clears the backoff of the old key', () async {
+      var fail = true;
+      final c = FakeCollector(
+        ProviderId.opencodeGo,
+        (prev) async => fail
+            ? staleFrom(
+                ProviderId.opencodeGo,
+                prev,
+                SnapshotStatus.error,
+                'x',
+                DateTime.utc(2026),
+              )
+            : okSnap(ProviderId.opencodeGo, 5),
+      );
+      final poller = UsagePoller(collectors: [c]);
+      await poller.refreshNow();
+      await poller.refreshNow();
+      fail = false;
+      poller.start();
+      poller.reset(ProviderId.opencodeGo);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(poller.current[ProviderId.opencodeGo]!.status, SnapshotStatus.ok);
+      poller.stop();
+    });
+
+    test('a provider that is off stays off and is not collected', () async {
+      final c = FakeCollector(
+        ProviderId.opencodeGo,
+        (_) async => okSnap(ProviderId.opencodeGo, 1),
+      );
+      final poller = UsagePoller(collectors: [c])
+        ..setEnabled(ProviderId.opencodeGo, false)
+        ..start();
+      poller.reset(ProviderId.opencodeGo);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(c.calls, 0);
+      expect(poller.current, isEmpty);
+      poller.stop();
+    });
   });
 }

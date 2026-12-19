@@ -38,13 +38,11 @@ class _Keys implements OpenCodeGoKeySource {
   int reads = 0;
 
   @override
-  Future<({String? key, bool unreadable})> lookupKey({
-    bool Function()? proceed,
-  }) async {
+  Future<OpenCodeGoKey> lookupKey({bool Function()? proceed}) async {
     reads++;
     onRead?.call();
-    if (proceed != null && !proceed()) return (key: null, unreadable: false);
-    return (key: key, unreadable: unreadable);
+    if (proceed != null && !proceed()) return const OpenCodeGoKey.none();
+    return OpenCodeGoKey(key, unreadable: unreadable);
   }
 }
 
@@ -249,7 +247,8 @@ void main() {
       expect(s.message, openCodeGoReenterMessage);
     });
 
-    test('every failure path keeps the marker out and the last values', () async {
+    test('every failure path keeps the marker out of the snapshot and keeps '
+        'the last values', () async {
       final good = await collector((_) async => http.Response(usage(), 200))
           .collect();
       final cases = <int?, (SnapshotStatus, String)>{
@@ -324,44 +323,185 @@ void main() {
       expect(s.status, SnapshotStatus.needsLogin);
     });
 
-    test('a new generation while asking aborts and drops the answer', () async {
+    test('a new generation while asking fires the abort trigger and drops '
+        'the answer', () async {
       final answer = Completer<http.Response>();
-      final c = collector((_) => answer.future);
+      var aborted = false;
+      // The streaming mock hands over the request itself, with its trigger.
+      final c = OpenCodeGoCollector(
+        client: MockClient.streaming((r, _) async {
+          (r as http.Abortable).abortTrigger?.then((_) => aborted = true);
+          final res = await answer.future;
+          return http.StreamedResponse(
+            Stream.value(res.bodyBytes),
+            res.statusCode,
+          );
+        }),
+        keys: _Keys(marker),
+        consent: gate,
+        userAgent: 'tokenmori/0.3.1',
+        clock: () => now,
+      );
       final f = c.collect();
       await Future<void>.delayed(Duration.zero);
+      expect(aborted, isFalse);
       // Key replaced or deleted: off and on again.
       gate
         ..set(false)
         ..set(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(aborted, isTrue, reason: 'the request itself is aborted');
       answer.complete(http.Response(usage(), 200));
       final s = await f;
       expect(s.status, isNot(SnapshotStatus.ok));
       expect(s.windows, isEmpty);
     });
 
-    test('checkOpenCodeGoKey: one request, one verdict', () async {
-      Future<OpenCodeGoCheck> check(int code) => checkOpenCodeGoKey(
-        MockClient((r) async {
-          sent.add(r);
-          return http.Response(usage(), code);
-        }),
-        marker,
-        userAgent: 'tokenmori/0.3.1',
-      );
-      expect(await check(200), OpenCodeGoCheck.connected);
-      expect(await check(401), OpenCodeGoCheck.rejected);
-      expect(await check(403), OpenCodeGoCheck.notSubscribed);
-      expect(await check(429), OpenCodeGoCheck.failed);
-      expect(await check(500), OpenCodeGoCheck.failed);
+    test('check: one request, one verdict', () async {
+      var code = 200;
+      final c = collector((_) async => http.Response(usage(), code));
+      for (final (status, verdict) in [
+        (200, OpenCodeGoCheck.connected),
+        (401, OpenCodeGoCheck.rejected),
+        (403, OpenCodeGoCheck.notSubscribed),
+        (429, OpenCodeGoCheck.failed),
+        (500, OpenCodeGoCheck.failed),
+      ]) {
+        code = status;
+        expect(await c.check(marker), verdict, reason: '$status');
+      }
       expect(sent, hasLength(5));
-      expect(
-        await checkOpenCodeGoKey(
-          MockClient((_) async => http.Response('{}', 200)),
-          marker,
-          userAgent: 'x',
-        ),
-        OpenCodeGoCheck.failed,
+      final odd = collector((_) async => http.Response('{}', 200));
+      expect(await odd.check(marker), OpenCodeGoCheck.failed);
+    });
+
+    group('check and collect share state (review 0.3.1 I-4)', () {
+      test(
+        'a connected check is the first snapshot: no second request',
+        () async {
+          final c = collector((_) async => http.Response(usage(), 200));
+          expect(await c.check(marker), OpenCodeGoCheck.connected);
+          final s = await c.collect();
+          expect(s.status, SnapshotStatus.ok);
+          expect(s.windows.map((w) => w.id), ['5h', '7d', '30d']);
+          expect(sent, hasLength(1));
+          // Only once: the next poll asks again.
+          await c.collect();
+          expect(sent, hasLength(2));
+        },
       );
+
+      test(
+        'the check result is not used for another key or when old',
+        () async {
+          final keys = _Keys('${marker}2');
+          final c = collector(
+            (_) async => http.Response(usage(), 200),
+            keys: keys,
+          );
+          await c.check(marker);
+          await c.collect();
+          expect(sent, hasLength(2), reason: 'another key');
+          keys.key = marker;
+          await c.check(marker);
+          now = now.add(const Duration(minutes: 3));
+          await c.collect();
+          expect(sent, hasLength(4), reason: 'too old');
+        },
+      );
+
+      test('403 at the check: the poll keeps the 60-minute wait', () async {
+        final c = collector((_) async => http.Response('', 403));
+        expect(await c.check(marker), OpenCodeGoCheck.notSubscribed);
+        final s = await c.collect();
+        expect(s.message, openCodeGoNotSubscribedMessage);
+        expect(sent, hasLength(1));
+        now = now.add(const Duration(minutes: 61));
+        await c.collect();
+        expect(sent, hasLength(2));
+      });
+
+      test('401 at the check: the poll keeps the 30-minute wait', () async {
+        final c = collector((_) async => http.Response('', 401));
+        expect(await c.check(marker), OpenCodeGoCheck.rejected);
+        expect((await c.collect()).status, SnapshotStatus.rejected);
+        expect(sent, hasLength(1));
+      });
+
+      test('a poll while the check is asking joins it', () async {
+        final answer = Completer<http.Response>();
+        final c = collector((_) => answer.future);
+        final checking = c.check(marker);
+        await Future<void>.delayed(Duration.zero);
+        final polling = c.collect();
+        await Future<void>.delayed(Duration.zero);
+        answer.complete(http.Response(usage(), 200));
+        expect(await checking, OpenCodeGoCheck.connected);
+        expect((await polling).status, SnapshotStatus.ok);
+        expect(sent, hasLength(1));
+      });
+    });
+
+    test(
+      'the response is capped while it is received (review 0.3.1 I-5)',
+      () async {
+        var pulled = 0;
+        final c = OpenCodeGoCollector(
+          client: MockClient.streaming((req, _) async {
+            sent.add(req as http.Request);
+            // No Content-Length: an endless stream of 16 KiB chunks.
+            Stream<List<int>> body() async* {
+              while (true) {
+                pulled++;
+                yield List.filled(16 * 1024, 0x20);
+              }
+            }
+
+            return http.StreamedResponse(body(), 200);
+          }),
+          keys: _Keys(marker),
+          consent: gate,
+          userAgent: 'tokenmori/0.3.1',
+          clock: () => now,
+          httpTimeout: const Duration(seconds: 5),
+        );
+        final s = await c.collect();
+        expect(s.status, SnapshotStatus.error);
+        expect(s.message, openCodeGoUnreadableMessage);
+        expect(pulled, lessThanOrEqualTo(6), reason: 'stopped near 64 KiB');
+      },
+    );
+
+    test('a false Content-Length does not lift the cap', () async {
+      var pulled = 0;
+      final c = OpenCodeGoCollector(
+        client: MockClient.streaming((req, _) async {
+          Stream<List<int>> body() async* {
+            for (var i = 0; i < 100; i++) {
+              pulled++;
+              yield List.filled(16 * 1024, 0x20);
+            }
+          }
+
+          return http.StreamedResponse(body(), 200, contentLength: 10);
+        }),
+        keys: _Keys(marker),
+        consent: gate,
+        userAgent: 'tokenmori/0.3.1',
+        clock: () => now,
+        httpTimeout: const Duration(seconds: 5),
+      );
+      expect((await c.collect()).status, SnapshotStatus.error);
+      expect(pulled, lessThanOrEqualTo(6));
+    });
+  });
+
+  group('no key text in diagnostics (review 0.3.1 I-1)', () {
+    test('OpenCodeGoKey.toString hides the key', () {
+      final k = OpenCodeGoKey(marker);
+      expect(k.key, marker);
+      expect(k.toString(), isNot(contains(marker)));
+      expect(k.toString(), isNot(contains('MARKER')));
     });
   });
 

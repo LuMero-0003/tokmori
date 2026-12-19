@@ -37,13 +37,29 @@ const _rejectedWait = Duration(minutes: 30);
 /// No request with a key Go does not cover for this long.
 const _notSubscribedWait = Duration(minutes: 60);
 
-/// Where the key comes from (saved, then the variable). [unreadable]: a
-/// saved key exists but cannot be decrypted on this PC.
+/// A successful check stands in for the first poll this long.
+const _checkFreshFor = Duration(minutes: 2);
+
+/// A key lookup: the key, or none; [unreadable]: a saved key exists but
+/// cannot be decrypted on this PC. [toString] never shows the key, so it
+/// cannot reach a log, an error or a diagnostics dump.
+class OpenCodeGoKey {
+  const OpenCodeGoKey(this.key, {this.unreadable = false});
+  const OpenCodeGoKey.none({this.unreadable = false}) : key = null;
+
+  final String? key;
+  final bool unreadable;
+
+  @override
+  String toString() =>
+      'OpenCodeGoKey(${key == null ? 'none' : 'hidden'}'
+      '${unreadable ? ', unreadable' : ''})';
+}
+
+/// Where the key comes from (saved, then the variable).
 abstract class OpenCodeGoKeySource {
   /// Must stop (return no key) as soon as [proceed] says no.
-  Future<({String? key, bool unreadable})> lookupKey({
-    bool Function()? proceed,
-  });
+  Future<OpenCodeGoKey> lookupKey({bool Function()? proceed});
 }
 
 /// Not empty, printable ASCII without spaces, at most 512 characters
@@ -137,34 +153,9 @@ Map<String, String> _headers(String key, String userAgent) => {
   'User-Agent': userAgent,
 };
 
-/// One usage request with [key]: whether it works. Never throws.
-Future<OpenCodeGoCheck> checkOpenCodeGoKey(
-  http.Client client,
-  String key, {
-  required String userAgent,
-  Duration timeout = _httpTimeout,
-  Future<void>? cancel,
-}) async {
-  try {
-    final res = await boundedGet(
-      client,
-      Uri.parse(openCodeGoUsageUrl),
-      _headers(key, userAgent),
-      timeout,
-      cancel: cancel,
-    );
-    return switch (res.statusCode) {
-      200 when res.body != null && parseOpenCodeGoUsage(res.body!) != null =>
-        OpenCodeGoCheck.connected,
-      401 => OpenCodeGoCheck.rejected,
-      403 => OpenCodeGoCheck.notSubscribed,
-      _ => OpenCodeGoCheck.failed,
-    };
-  } on Object {
-    // Never throw, never pass on an error text (it could hold the key).
-    return OpenCodeGoCheck.failed;
-  }
-}
+/// One answer of the usage endpoint: its status (null: no answer) and the
+/// windows of a readable 200. Never the body or the key.
+typedef _Answer = ({int? status, List<UsageWindow>? windows});
 
 /// OpenCode Go usage limits (5시간, 주간, 월간) from the documented usage
 /// endpoint, with the user's own key.
@@ -177,6 +168,11 @@ Future<OpenCodeGoCheck> checkOpenCodeGoKey(
 /// After a 401 the same key is not used for 30 minutes, after a 403 for
 /// 60; a different key asks at once. Only the key's hash is remembered,
 /// in memory.
+///
+/// [check] (the key dialog) shares this state: a request for the same key
+/// already under way is joined rather than repeated, its refusal starts
+/// the same wait, and a working key's answer is the next poll's snapshot
+/// (within two minutes), so saving a key costs one request.
 class OpenCodeGoCollector implements UsageCollector {
   OpenCodeGoCollector({
     required this.client,
@@ -198,6 +194,12 @@ class OpenCodeGoCollector implements UsageCollector {
 
   /// The last refused key (hash only), why, and until when.
   ({int hash, SnapshotStatus status, String message, DateTime until})? _wait;
+
+  /// The request under way (by key hash), shared by [check] and [collect].
+  ({int hash, Future<_Answer> answer})? _asking;
+
+  /// The windows a successful [check] got, for the next [collect].
+  ({int hash, List<UsageWindow> windows, DateTime at})? _checked;
 
   @override
   ProviderId get id => ProviderId.opencodeGo;
@@ -237,9 +239,97 @@ class OpenCodeGoCollector implements UsageCollector {
         return fail(wait.status, wait.message);
       }
       _wait = null;
+      final checked = _checked;
+      _checked = null;
+      if (checked != null &&
+          checked.hash == key.hashCode &&
+          !now.isBefore(checked.at) &&
+          now.difference(checked.at) < _checkFreshFor) {
+        return ProviderSnapshot(
+          provider: id,
+          windows: checked.windows,
+          fetchedAt: checked.at,
+          status: SnapshotStatus.ok,
+        );
+      }
       return await _ask(key, ticket, now, fail);
     } finally {
       key = null;
+    }
+  }
+
+  /// Checks [key] once for the key dialog: whether it works. Never
+  /// throws. Asks even while the same key waits after a refusal (the user
+  /// asked), and records a refusal for the polls.
+  Future<OpenCodeGoCheck> check(String key, {Future<void>? cancel}) async {
+    final now = _clock().toUtc();
+    final hash = key.hashCode;
+    final answer = await _request(key, cancel);
+    switch (answer.status) {
+      case 200 when answer.windows != null:
+        _wait = null;
+        _checked = (hash: hash, windows: answer.windows!, at: now);
+        return OpenCodeGoCheck.connected;
+      case 401:
+        _refused(hash, 401, now);
+        return OpenCodeGoCheck.rejected;
+      case 403:
+        _refused(hash, 403, now);
+        return OpenCodeGoCheck.notSubscribed;
+      default:
+        return OpenCodeGoCheck.failed;
+    }
+  }
+
+  void _refused(int hash, int status, DateTime now) {
+    _wait = status == 401
+        ? (
+            hash: hash,
+            status: SnapshotStatus.rejected,
+            message: openCodeGoRejectedMessage,
+            until: now.add(_rejectedWait),
+          )
+        : (
+            hash: hash,
+            status: SnapshotStatus.needsLogin,
+            message: openCodeGoNotSubscribedMessage,
+            until: now.add(_notSubscribedWait),
+          );
+  }
+
+  /// One request with [key], or the one already under way for it.
+  Future<_Answer> _request(String key, Future<void>? cancel) {
+    final hash = key.hashCode;
+    final asking = _asking;
+    if (asking != null && asking.hash == hash) return asking.answer;
+    final answer = _send(key, cancel);
+    final entry = (hash: hash, answer: answer);
+    _asking = entry;
+    answer.whenComplete(() {
+      if (identical(_asking, entry)) _asking = null;
+    }).ignore();
+    return answer;
+  }
+
+  Future<_Answer> _send(String key, Future<void>? cancel) async {
+    try {
+      final res = await boundedGet(
+        client,
+        Uri.parse(openCodeGoUsageUrl),
+        _headers(key, userAgent),
+        httpTimeout,
+        cancel: cancel,
+        maxBytes: _maxBody,
+      );
+      return (
+        status: res.statusCode,
+        windows: res.statusCode == 200 && res.body != null
+            ? parseOpenCodeGoUsage(res.body!)
+            : null,
+      );
+    } on Object {
+      // Never throw, never pass on an error text (it could hold the key).
+      return (status: null, windows: null);
     }
   }
 
@@ -249,54 +339,28 @@ class OpenCodeGoCollector implements UsageCollector {
     DateTime now,
     ProviderSnapshot Function(SnapshotStatus, String) fail,
   ) async {
-    try {
-      final res = await boundedGet(
-        client,
-        Uri.parse(openCodeGoUsageUrl),
-        _headers(key, userAgent),
-        httpTimeout,
-        cancel: ticket.withdrawn,
-      );
-      if (!ticket.valid) {
-        return fail(SnapshotStatus.needsLogin, openCodeGoOffMessage);
-      }
-      ProviderSnapshot refuse(SnapshotStatus s, String m, Duration d) {
-        _wait = (hash: key.hashCode, status: s, message: m, until: now.add(d));
-        return fail(s, m);
-      }
-
-      switch (res.statusCode) {
-        case 200:
-          final windows = res.body == null
-              ? null
-              : parseOpenCodeGoUsage(res.body!);
-          if (windows == null) {
-            return fail(SnapshotStatus.error, openCodeGoUnreadableMessage);
-          }
-          return ProviderSnapshot(
-            provider: id,
-            windows: windows,
-            fetchedAt: now,
-            status: SnapshotStatus.ok,
-          );
-        case 401:
-          return refuse(
-            SnapshotStatus.rejected,
-            openCodeGoRejectedMessage,
-            _rejectedWait,
-          );
-        case 403:
-          return refuse(
-            SnapshotStatus.needsLogin,
-            openCodeGoNotSubscribedMessage,
-            _notSubscribedWait,
-          );
-        default:
-          return fail(SnapshotStatus.stale, openCodeGoRetryMessage);
-      }
-    } on Object {
-      // Never throw, never pass on an error text (it could hold the key).
-      return fail(SnapshotStatus.stale, openCodeGoRetryMessage);
+    final answer = await _request(key, ticket.withdrawn);
+    if (!ticket.valid) {
+      return fail(SnapshotStatus.needsLogin, openCodeGoOffMessage);
+    }
+    switch (answer.status) {
+      case 200:
+        final windows = answer.windows;
+        if (windows == null) {
+          return fail(SnapshotStatus.error, openCodeGoUnreadableMessage);
+        }
+        return ProviderSnapshot(
+          provider: id,
+          windows: windows,
+          fetchedAt: now,
+          status: SnapshotStatus.ok,
+        );
+      case 401 || 403:
+        _refused(key.hashCode, answer.status!, now);
+        final wait = _wait!;
+        return fail(wait.status, wait.message);
+      default:
+        return fail(SnapshotStatus.stale, openCodeGoRetryMessage);
     }
   }
 }

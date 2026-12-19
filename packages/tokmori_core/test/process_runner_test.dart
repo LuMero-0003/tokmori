@@ -252,4 +252,31 @@ Future<void> main() async {
     );
     expect(found, p.join(dir.path, 'tool.cmd'));
   });
+  group('our key variable never reaches a child (review 0.3.1 M-2)', () {
+    const marker = 'oc_sk_MARKER0123456789abcdef';
+
+    test('childEnvironment drops it in any case and keeps the rest', () {
+      final env = childEnvironment(
+        {'Path': r'C:\x', 'tokenmori_opencode_go_key': marker, 'A': '1'},
+        {'B': '2', openCodeGoKeyVariable: marker},
+      );
+      expect(env, {'Path': r'C:\x', 'A': '1', 'B': '2'});
+    });
+
+    test('a real child does not see it', () async {
+      final out = await run(
+        'cmd',
+        ['/d', '/c', 'set'],
+        environment: {openCodeGoKeyVariable: marker, 'TM_SEEN': 'yes'},
+        workingDirectory: tmp.path,
+      );
+      // Booleans only: a failure must not print the whole environment.
+      final text = out.stdout.toUpperCase();
+      expect(out.exitCode, 0);
+      expect(text.contains('TM_SEEN=YES'), isTrue, reason: 'overrides kept');
+      expect(text.contains('SYSTEMROOT='), isTrue, reason: 'parent kept');
+      expect(text.contains(marker.toUpperCase()), isFalse);
+      expect(text.contains(openCodeGoKeyVariable), isFalse);
+    });
+  });
 }
