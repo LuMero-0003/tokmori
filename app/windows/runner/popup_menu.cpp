@@ -12,6 +12,7 @@ using std::min;
 }  // namespace Gdiplus
 #include <gdiplus.h>
 
+#include "debug_hooks.h"
 #include "popup_nav.h"
 
 namespace {
@@ -360,13 +361,13 @@ LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case WM_ACTIVATE:
       // A click anywhere else takes the activation away: dismissed.
-      if (LOWORD(wp) == WA_INACTIVE) {
+      if (LOWORD(wp) == WA_INACTIVE && !SyntheticInputDebug()) {
         ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
       }
       return 0;
     case WM_ACTIVATEAPP:
       // Alt+Tab or a click in another program.
-      if (!wp) ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+      if (!wp && !SyntheticInputDebug()) ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
       return 0;
     case WM_CANCELMODE:
       // The system cancels modes (a dialog, the lock screen, ...).
@@ -463,7 +464,7 @@ void ShowPopupMenu(HWND owner, POINT at, std::vector<PopupMenuItem> items,
   // Windows may refuse the activation (another program took the
   // foreground meanwhile). An inactive menu would never see the click
   // outside or Esc that dismisses it, so it is not left on screen.
-  if (::GetForegroundWindow() != hwnd) {
+  if (::GetForegroundWindow() != hwnd && !SyntheticInputDebug()) {
     Finish(-1);
     return;
   }

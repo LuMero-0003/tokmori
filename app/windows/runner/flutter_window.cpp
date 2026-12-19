@@ -13,6 +13,7 @@
 #include <string>
 
 #include "app_ids.h"
+#include "debug_hooks.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "popup_menu.h"
 #include "startup_entry.h"
@@ -277,6 +278,13 @@ bool FlutterWindow::OnCreate() {
           theme.shadow = GetColor(*args, "shadow", theme.shadow);
           POINT at;
           ::GetCursorPos(&at);
+          if (SyntheticInputDebug()) {
+            // Posted clicks: the real cursor is elsewhere; open on the
+            // window that was clicked.
+            RECT r;
+            ::GetWindowRect(GetHandle(), &r);
+            at = {(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+          }
           std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>
               pending(std::move(result));
           ShowPopupMenu(GetHandle(), at, std::move(items), theme,
@@ -485,6 +493,8 @@ LRESULT CALLBACK FlutterWindow::ChildSubclassProc(HWND hwnd, UINT message,
     if (hit != HTCLIENT && hit != HTNOWHERE) return HTTRANSPARENT;
   } else if (message == WM_NCDESTROY) {
     ::RemoveWindowSubclass(hwnd, ChildSubclassProc, id);
+  } else if (message == WM_MOUSELEAVE && SyntheticInputDebug()) {
+    return 0;
   }
   return ::DefSubclassProc(hwnd, message, wparam, lparam);
 }
