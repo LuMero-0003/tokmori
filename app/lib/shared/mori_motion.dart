@@ -4,6 +4,14 @@ import 'package:tokmori_core/tokmori_core.dart';
 
 import 'mori_manifest.dart';
 
+/// Milliseconds until `px.round()` changes for a position [px] moving at
+/// [speed] per ms (infinite when it holds still).
+double msToNextPixel(double px, double speed) {
+  if (speed == 0) return double.infinity;
+  final r = px.roundToDouble();
+  return ((speed > 0 ? r + 0.5 : r - 0.5) - px) / speed;
+}
+
 /// Mori's behaviour: which clip and frame to show, where Mori stands and
 /// which way it faces. Pure Dart; driven by [advance] with elapsed time, so
 /// tests use a fake clock and a seeded [Random].
@@ -95,19 +103,25 @@ class MoriMotion {
   /// Equals [x] at every frame boundary, so the planted foot still lands
   /// where the art puts it.
   double get smoothX {
-    if (_clip != MoriClips.walk) return _x.toDouble();
-    final frames = manifest.clip(_set, _clip).frames;
-    if (_i == frames.length - 1) {
-      // The cycle's last frame only steps when another cycle follows.
-      final frameEnd = _t - _into + frame.ms;
-      final goesOn = _cyclesLeft > 1 &&
-          roam &&
-          !_lookWanted &&
-          _pending == _set &&
-          frameEnd < _nextLookup;
-      if (!goesOn) return _x.toDouble();
-    }
+    if (!_gliding) return _x.toDouble();
     return _x + stepPx * facing * (_into / frame.ms).clamp(0.0, 1.0);
+  }
+
+  /// How fast [smoothX] moves until the next frame change, in art pixels
+  /// per ms (0 while it holds still).
+  double get glideSpeed => _gliding ? stepPx * facing / frame.ms : 0;
+
+  bool get _gliding {
+    if (_clip != MoriClips.walk) return false;
+    final frames = manifest.clip(_set, _clip).frames;
+    if (_i < frames.length - 1) return true;
+    // The cycle's last frame only steps when another cycle follows.
+    final frameEnd = _t - _into + frame.ms;
+    return _cyclesLeft > 1 &&
+        roam &&
+        !_lookWanted &&
+        _pending == _set &&
+        frameEnd < _nextLookup;
   }
 
   /// 1 = facing right (as drawn), -1 = flipped.
@@ -119,6 +133,7 @@ class MoriMotion {
     final nx = _x + stepPx * _dir;
     return nx < 0 || nx > _maxX ? -_dir : _dir;
   }
+
   bool get walking => _clip == MoriClips.walk;
 
   /// Time until the shown frame changes. Nothing else moves in between

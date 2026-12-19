@@ -132,7 +132,21 @@ class Mori extends StatefulWidget {
 
 class _MoriState extends State<Mori> with TickerProviderStateMixin {
   late final Ticker _ticker;
-  Duration _last = Duration.zero;
+
+  /// The last tick's frame time (null: the next tick starts the clock).
+  Duration? _lastStamp;
+
+  /// A walk between two drawing changes: the ticker sleeps until just
+  /// before the next sprite or physical pixel change.
+  Timer? _glide;
+  bool _resumed = false;
+
+  /// Physical pixels per art pixel in the last build.
+  double _pxPerArt = 1;
+
+  /// How long before a due change the ticker wakes, so the change still
+  /// shows on the first frame past it (the timer may fire ~2 ms late).
+  static const _glideEarlyMs = 4.0;
   MoriMotion? _motion;
   bool _reduced = false;
   final _bubble = OverlayPortalController();
@@ -234,7 +248,7 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     final m = _motion?.manifest;
     if (m == null || !_precached.add(stage)) return;
     for (final f in m.files(stage).toSet()) {
-      unawaited(precacheImage(AssetImage(MoriSprites.path(f)), context));
+      unawaited(precacheImage(MoriSprites.image(f, m.frameSize), context));
     }
   }
 
@@ -243,15 +257,20 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
   /// (TickerMode off) or reduced motion: neither.
   void _syncTicker() {
     final m = _motion;
-    final run =
-        m != null && !_reduced && TickerMode.valuesOf(context).enabled;
+    final run = m != null && !_reduced && TickerMode.valuesOf(context).enabled;
     if (!run || m.walking) {
       _wake?.cancel();
       _wake = null;
     }
+    if (!run || !m.walking) {
+      _glide?.cancel();
+      _glide = null;
+    }
     if (run && m.walking) {
+      // Asleep until its next change: the glide timer wakes it.
+      if (_glide != null) return;
       if (!_ticker.isActive) {
-        _last = Duration.zero;
+        _lastStamp = null;
         _ticker.start();
       }
       return;
@@ -269,13 +288,46 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
   }
 
   void _onTick(Duration elapsed) {
-    final dt = (elapsed - _last).inMicroseconds / 1000;
-    _last = elapsed;
+    // Frame times, not the ticker's own clock: they run on through a
+    // glide pause.
+    final stamp = SchedulerBinding.instance.currentSystemFrameTimeStamp;
+    final last = _lastStamp;
+    _lastStamp = stamp;
+    final dt = last == null ? 0.0 : (stamp - last).inMicroseconds / 1000;
     final m = _motion;
     if (m == null || dt <= 0) return;
-    if (m.advance(math.min(dt, _maxStepMs))) setState(() {});
+    final step = _resumed ? dt : math.min(dt, _maxStepMs);
+    _resumed = false;
+    if (m.advance(step)) setState(() {});
     // The walk ended: switch to the timer.
-    if (!m.walking) _syncTicker();
+    if (!m.walking) {
+      _syncTicker();
+      return;
+    }
+    _pauseGlide(m);
+  }
+
+  /// Walking: nothing new to draw until the next sprite change or until
+  /// the glide reaches the next physical pixel (every few vsyncs on a fast
+  /// display), so no frames until just before then.
+  void _pauseGlide(MoriMotion m) {
+    final speed = widget.roam ? m.glideSpeed * _pxPerArt : 0.0;
+    final due = math.min(
+      m.msToNextFrame,
+      msToNextPixel(m.smoothX * _pxPerArt, speed),
+    );
+    if (due <= _glideEarlyMs * 2) return;
+    _ticker.stop();
+    _glide = Timer(
+      Duration(microseconds: ((due - _glideEarlyMs) * 1000).floor()),
+      () {
+        _glide = null;
+        if (!mounted || !identical(_motion, m)) return;
+        // The first tick covers the pause (the last frame time is kept).
+        _resumed = true;
+        if (!_ticker.isActive) _ticker.start();
+      },
+    );
   }
 
   /// The summary, on click, Enter or Space. Already open: the text is
@@ -382,6 +434,7 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     _bubbleAnim.dispose();
     _focus.dispose();
     _wake?.cancel();
+    _glide?.cancel();
     _ticker.dispose();
     super.dispose();
   }
@@ -398,10 +451,11 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final unit = math.max(1, (h * dpr / n).round()) / dpr;
     final size = n * unit;
+    _pxPerArt = unit * dpr;
     final file = _reduced ? m.restFrame(widget.stage).file : m.frame.file;
 
-    Widget sprite = Image.asset(
-      MoriSprites.path(file),
+    Widget sprite = Image(
+      image: MoriSprites.image(file, n),
       width: size,
       height: size,
       fit: BoxFit.fill,

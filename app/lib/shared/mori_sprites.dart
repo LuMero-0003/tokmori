@@ -11,6 +11,12 @@ abstract final class MoriSprites {
 
   static String path(String file) => '$dir$file';
 
+  /// A sprite decoded at its art size ([frameSize] square; the files are
+  /// stored 8x larger): drawn nearest-neighbour at whole multiples, it
+  /// looks the same and takes 1/64 of the memory.
+  static ImageProvider image(String file, int frameSize) =>
+      ResizeImage(AssetImage(path(file)), width: frameSize, height: frameSize);
+
   /// Still sprite for headers and icons.
   static String idle(MoriStage s) => path(
     s == MoriStage.asleep ? 'asleep_sleep_0.png' : '${s.name}_idle_0.png',

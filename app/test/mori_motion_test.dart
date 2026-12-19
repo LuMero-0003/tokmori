@@ -373,6 +373,33 @@ void main() {
     );
   });
 
+  test('glideSpeed is how fast smoothX moves inside a frame', () {
+    final m = make(seed: 3);
+    var checked = 0;
+    for (var i = 0; i < 40000; i++) {
+      m.advance(4);
+      final v = m.glideSpeed;
+      if (!m.walking) expect(v, 0);
+      // Far from a frame change: 1 ms on gives v art px.
+      if (m.walking && m.msToNextFrame > 2) {
+        final s0 = m.smoothX;
+        final copy = make(seed: 3)..advance(m.elapsedMs + 1);
+        if (copy.clip == m.clip && copy.frameIndex == m.frameIndex) {
+          expect(copy.smoothX - s0, closeTo(v, 1e-9));
+          checked++;
+        }
+      }
+    }
+    expect(checked, greaterThan(100));
+  });
+
+  test('msToNextPixel: until the rounded position changes', () {
+    expect(msToNextPixel(10.0, 0.25), closeTo(2, 1e-9));
+    expect(msToNextPixel(10.4, 0.25), closeTo(0.4, 1e-9));
+    expect(msToNextPixel(10.0, -0.5), closeTo(1, 1e-9));
+    expect(msToNextPixel(10.0, 0), double.infinity);
+  });
+
   test('smoothX glides between steps and meets x at frame changes', () {
     final m = make(seed: 3);
     var prevX = m.x, prevFrame = m.frameIndex, prevClip = m.clip;

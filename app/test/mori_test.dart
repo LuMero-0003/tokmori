@@ -34,7 +34,8 @@ Widget host(Widget child, {double width = 600, MediaQueryData? media}) {
 
 String? assetOf(WidgetTester t) {
   final img = t.widget<Image>(find.byType(Image));
-  final p = img.image;
+  var p = img.image;
+  if (p is ResizeImage) p = p.imageProvider;
   return p is AssetImage ? p.assetName : null;
 }
 
@@ -117,6 +118,9 @@ void main() {
     expect(img.filterQuality, FilterQuality.none);
     expect(img.isAntiAlias, isFalse);
     expect(img.gaplessPlayback, isTrue);
+    // Decoded at the 32x32 art size, not the 256x256 file.
+    final r = img.image as ResizeImage;
+    expect((r.width, r.height), (32, 32));
     // dpr 3, height 64: 6 physical px per art px, 2 logical; 600 / 2 = 300.
     expect(t.getSize(find.byType(Image)), const Size(64, 64));
     expect(leftOf(t), (300 - 32) * 2.0);
@@ -188,21 +192,54 @@ void main() {
     }
   });
 
-  testWidgets('walking keeps frames coming for the glide', (t) async {
+  testWidgets('walking moves on at every frame that reaches a new pixel', (
+    t,
+  ) async {
+    // dpr 3: a 12 px step in ~100 ms, a new pixel every ~8 ms, so at 16 ms
+    // frames a gliding Mori is somewhere else on nearly every frame.
     await t.pumpWidget(host(mori(seed: 3)));
-    var walkingFrames = 0;
-    var scheduled = 0;
+    var gliding = 0;
+    var moved = 0;
+    var prev = leftOf(t);
+    String? prevAsset;
     for (var i = 0; i < 30000 ~/ 16; i++) {
       await t.pump(const Duration(milliseconds: 16));
+      final a = assetOf(t)!;
+      final l = leftOf(t);
+      // Inside one walk sprite (the step's last frame may hold still).
+      if (a.contains('_walk_') && a == prevAsset) {
+        gliding++;
+        if (l != prev) moved++;
+      }
+      prev = l;
+      prevAsset = a;
+    }
+    expect(gliding, greaterThan(100));
+    expect(moved, greaterThan(gliding * 0.6), reason: '$moved/$gliding');
+  });
+
+  testWidgets('a glide draws only when Mori reaches another pixel', (t) async {
+    // 1 physical px per logical px: a 4 px step takes ~100 ms, so a new
+    // pixel every ~25 ms; frames come every 4 ms (a fast display).
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(host(mori(seed: 3)));
+    var walking = 0;
+    var scheduled = 0;
+    var moves = 0;
+    var prev = leftOf(t);
+    for (var i = 0; i < 30000 ~/ 4; i++) {
+      await t.pump(const Duration(milliseconds: 4));
+      final l = leftOf(t);
+      if (l != prev) moves++;
+      prev = l;
       if (assetOf(t)!.contains('_walk_')) {
-        walkingFrames++;
+        walking++;
         if (t.binding.hasScheduledFrame) scheduled++;
       }
     }
-    expect(walkingFrames, greaterThan(100));
-    // Every walking frame asks for the next one (the last before a stop
-    // may not).
-    expect(scheduled, greaterThan(walkingFrames * 0.9));
+    expect(moves, greaterThan(100));
+    expect(scheduled, lessThan(walking * 0.6), reason: '$scheduled/$walking');
   });
 
   testWidgets('walking glides between sprite changes, not in steps', (t) async {
