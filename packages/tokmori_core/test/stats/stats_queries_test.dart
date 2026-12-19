@@ -96,40 +96,76 @@ void main() {
   });
 
   group('limitForecast', () {
-    final now = day.add(const Duration(minutes: 32));
-    test('shown when the last 30 minutes reach 100% before reset', () {
-      // 40 -> 70 in 30 min: 1%/min, 30% left -> 30 min (2 min elapsed).
+    // The fixture's 5 hour window resets at 05:00, so it started at 00:00.
+    final two = day.add(const Duration(hours: 2));
+
+    test('a burst is capped at twice the window average', () {
+      // Last 25 min: 30 -> 60, 1.2%/min. Window so far: 60% in 120 min,
+      // 0.5%/min, twice that 1.0%/min. 40% left at 1.0%/min: 40 min.
       final f = limitForecast(
-        [s(-20, 10), s(0, 40), s(15, 55), s(30, 70)],
+        [s(95, 30), s(105, 45), s(120, 60)],
         ProviderId.claude,
-        now,
+        two,
       )!;
       expect(f.window, '5h');
-      expect(f.eta, const Duration(minutes: 28));
+      expect(f.eta, const Duration(minutes: 40));
+    });
+
+    test('a slower recent pace is used as it is', () {
+      // Last 25 min: 50 -> 60, 0.4%/min (under the 1.0%/min cap): 100 min.
+      final f = limitForecast(
+        [s(95, 50), s(107, 55), s(120, 60)],
+        ProviderId.claude,
+        two,
+      )!;
+      expect(f.eta, const Duration(minutes: 100));
+      // Slow enough that the reset comes first: nothing.
+      expect(
+        limitForecast(
+          [s(95, 58), s(105, 59), s(120, 60)],
+          ProviderId.claude,
+          two,
+        ),
+        isNull,
+      );
     });
 
     test('hidden when the reset comes first, it falls, or data is thin', () {
+      final now = day.add(const Duration(minutes: 32));
       final soon = DateTime.utc(2026, 12, 1, 0, 40);
       expect(
         limitForecast(
-          [s(2, 40, reset: soon), s(30, 70, reset: soon)],
+          [
+            s(2, 40, reset: soon),
+            s(15, 55, reset: soon),
+            s(30, 70, reset: soon),
+          ],
           ProviderId.claude,
           now,
         ),
         isNull,
       );
       expect(
-        limitForecast([s(2, 70), s(30, 40)], ProviderId.claude, now),
+        limitForecast([s(2, 70), s(15, 60), s(30, 40)], ProviderId.claude, now),
+        isNull,
+      );
+      // Two samples, or three within 15 minutes: too little to go on.
+      expect(
+        limitForecast([s(2, 40), s(30, 70)], ProviderId.claude, now),
         isNull,
       );
       expect(
-        limitForecast([s(25, 40), s(30, 70)], ProviderId.claude, now),
+        limitForecast(
+          [s(15, 40), s(22, 55), s(30, 70)],
+          ProviderId.claude,
+          now,
+        ),
         isNull,
       );
       // Stale: the app stopped polling long ago.
       expect(
         limitForecast(
-          [s(2, 40), s(30, 70)],
+          [s(2, 40), s(15, 55), s(30, 70)],
           ProviderId.claude,
           now.add(const Duration(hours: 1)),
         ),
@@ -138,28 +174,33 @@ void main() {
     });
 
     test('ignores samples from before the last reset', () {
+      // The window resetting at 03:00 started at 22:00 the day before.
+      // Before the reset 90 -> 99 would predict 100% within minutes. After
+      // it: 10 -> 40 in 20 min (1.5%/min), capped at twice 40% in 152 min:
+      // 60% left takes 114 min, before the reset at 03:00.
       final next = DateTime.utc(2026, 12, 1, 3);
-      // Before the reset: 90 -> 99 would predict 100% within minutes.
-      // After it: 10 -> 40 in 20 min (1.5%/min) reaches 100% in 40 min,
-      // before the next reset. Mixing in the old samples would show a
-      // drop and no forecast at all.
       final f = limitForecast(
-        [s(5, 90), s(9, 99), s(12, 10, reset: next), s(32, 40, reset: next)],
+        [
+          s(5, 90),
+          s(9, 99),
+          s(12, 10, reset: next),
+          s(22, 25, reset: next),
+          s(32, 40, reset: next),
+        ],
         ProviderId.claude,
         day.add(const Duration(minutes: 32)),
       )!;
-      expect(f.eta, const Duration(minutes: 40));
+      expect(f.eta, const Duration(minutes: 114));
     });
 
     test('the 30 minutes end now, not at the last sample', () {
-      // Last sample 15 minutes ago: only samples since now - 30 min count.
       final at = day.add(const Duration(minutes: 45));
       expect(
-        limitForecast([s(0, 10), s(30, 70)], ProviderId.claude, at),
+        limitForecast([s(0, 10), s(10, 30), s(30, 70)], ProviderId.claude, at),
         isNull,
       );
       expect(
-        limitForecast([s(15, 40), s(30, 70)], ProviderId.claude, at),
+        limitForecast([s(15, 40), s(25, 55), s(35, 70)], ProviderId.claude, at),
         isNotNull,
       );
     });
@@ -169,12 +210,34 @@ void main() {
       final r2 = r1.add(const Duration(seconds: 40));
       expect(
         limitForecast(
-          [s(2, 40, reset: r1), s(30, 70, reset: r2)],
+          [s(2, 40, reset: r1), s(15, 55, reset: r2), s(30, 70, reset: r2)],
           ProviderId.claude,
           day.add(const Duration(minutes: 32)),
         ),
         isNotNull,
       );
+    });
+
+    test('a window of unknown length uses the recent pace alone', () {
+      final f = limitForecast(
+        [
+          s(95, 30, w: 'x1234abcd'),
+          s(105, 45, w: 'x1234abcd'),
+          s(120, 60, w: 'x1234abcd'),
+        ],
+        ProviderId.claude,
+        two,
+      )!;
+      // 1.2%/min, 40% left: 33 min 20 s.
+      expect(f.eta, const Duration(seconds: 2000));
+    });
+
+    test('window lengths come from the ids', () {
+      expect(windowLength('5h'), const Duration(hours: 5));
+      expect(windowLength('24h'), const Duration(hours: 24));
+      expect(windowLength('7d'), const Duration(days: 7));
+      expect(windowLength('7d:fable'), const Duration(days: 7));
+      expect(windowLength('x1234abcd'), isNull);
     });
   });
 
@@ -267,6 +330,30 @@ void main() {
         ).expand((r) => r).every((v) => v == 0),
         isTrue,
       );
+    });
+
+    test('hourly cost follows the pattern cells', () {
+      final c = hourlyCost(
+        buckets,
+        defaultPriceTable,
+        DateTime(2026, 12, 20, 12),
+      );
+      expect(c[1][9].usd, closeTo(4, 1e-9));
+      expect(c[1][10].usd, closeTo(20, 1e-9));
+      expect(c[2][10].unpricedTokens, 500);
+      expect(c[0][0], same(CostSum.zero));
+    });
+
+    test('history start is the first sample of the provider', () {
+      expect(
+        historyStart([
+          s(30, 1),
+          s(10, 2),
+          s(5, 3, provider: ProviderId.codex),
+        ], ProviderId.claude),
+        day.add(const Duration(minutes: 10)),
+      );
+      expect(historyStart([], ProviderId.claude), isNull);
     });
 
     test('summarize gives one view', () {

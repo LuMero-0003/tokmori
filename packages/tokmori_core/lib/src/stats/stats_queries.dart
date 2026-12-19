@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../models.dart';
 import 'price_table.dart';
 import 'privacy.dart';
@@ -151,19 +153,33 @@ class Forecast {
 /// from "seconds left", which wobble a little).
 const _sameReset = Duration(minutes: 5);
 
-/// When a current window of [provider], rising at its rate over the last
-/// [span] before [now], reaches 100% before it resets: the soonest such
-/// window.
+/// How long a limit window lasts, from its id ("5h", "24h", "7d",
+/// "7d:<model>"); null when the id does not say.
+Duration? windowLength(String id) {
+  final base = id.split(':').first;
+  if (base == '7d') return const Duration(days: 7);
+  final h = RegExp(r'^(\d{1,3})h$').firstMatch(base);
+  return h == null ? null : Duration(hours: int.parse(h.group(1)!));
+}
+
+/// When a current window of [provider] would reach 100% before it resets
+/// if use went on at its pace: the soonest such window.
 ///
-/// Needs a fresh sample (within [fresh]), samples of the same window
-/// (same reset time) at least [minSpan] apart within the span and a
-/// rising value.
+/// The pace is the rise over the last [span] before [now], but at most
+/// twice the window's average so far (its use since it started, at 0%,
+/// over the time since then). A short burst therefore does not predict
+/// running out unless the whole window has been busy; a recent slowdown
+/// counts as it is. A window whose length is unknown uses the recent pace.
+///
+/// Needs a fresh sample (within [fresh]) and at least [minSamples] samples
+/// of the same window (same reset time) in the span, [minSpan] apart.
 Forecast? limitForecast(
   List<UsageSample> samples,
   ProviderId provider,
   DateTime now, {
   Duration span = const Duration(minutes: 30),
-  Duration minSpan = const Duration(minutes: 10),
+  Duration minSpan = const Duration(minutes: 20),
+  int minSamples = 3,
   Duration fresh = const Duration(minutes: 20),
 }) {
   final n = now.toUtc();
@@ -188,12 +204,20 @@ Forecast? limitForecast(
               x.resetAt!.difference(reset).abs() <= _sameReset,
         )
         .toList();
+    if (window.length < minSamples) continue;
     final first = window.first;
     final dt = last.time.difference(first.time);
     if (dt < minSpan) continue;
     final rise = last.percent - first.percent;
     if (rise <= 0) continue;
-    final perSecond = rise / dt.inSeconds;
+    var perSecond = rise / dt.inSeconds;
+    final length = windowLength(last.window);
+    if (length != null) {
+      final elapsed = last.time.difference(reset.subtract(length)).inSeconds;
+      if (elapsed > 0) {
+        perSecond = math.min(perSecond, 2 * last.percent / elapsed);
+      }
+    }
     var eta =
         Duration(seconds: ((100 - last.percent) / perSecond).ceil()) -
         n.difference(last.time);
@@ -346,6 +370,39 @@ List<List<int>> hourlyPattern(
   return grid;
 }
 
+/// Estimated cost per weekday and local hour, over the same days as
+/// [hourlyPattern].
+List<List<CostSum>> hourlyCost(
+  Map<BucketKey, TokenCounts> buckets,
+  PriceTable prices,
+  DateTime now, {
+  Set<ProviderId>? providers,
+  int days = 28,
+}) {
+  final grid = List.generate(7, (_) => List.filled(24, CostSum.zero));
+  final l = now.toLocal();
+  final first = DateTime(l.year, l.month, l.day - (days - 1));
+  final end = DateTime(l.year, l.month, l.day + 1);
+  buckets.forEach((k, v) {
+    if (providers != null && !providers.contains(k.provider)) return;
+    final t = k.utc.toLocal();
+    if (t.isBefore(first) || !t.isBefore(end)) return;
+    final row = grid[t.weekday - 1];
+    row[t.hour] += prices.cost(k.provider, k.model, k.variant, v);
+  });
+  return grid;
+}
+
+/// The earliest usage sample of [provider] (UTC); null without any.
+DateTime? historyStart(List<UsageSample> samples, ProviderId provider) {
+  DateTime? first;
+  for (final x in samples) {
+    if (x.provider != provider) continue;
+    if (first == null || x.time.isBefore(first)) first = x.time;
+  }
+  return first;
+}
+
 /// Everything one view of the statistics page shows, worked out in one
 /// go (off the UI thread).
 class StatsSummary {
@@ -357,6 +414,10 @@ class StatsSummary {
   final CostSum? trendCost;
   final List<UsageRow> rows;
   final List<List<int>> pattern;
+  final List<List<CostSum>> patternCost;
+
+  /// When the trend provider's usage history begins (UTC).
+  final DateTime? historyStart;
 
   const StatsSummary({
     required this.trend,
@@ -364,6 +425,8 @@ class StatsSummary {
     required this.trendCost,
     required this.rows,
     required this.pattern,
+    required this.patternCost,
+    this.historyStart,
   });
 }
 
@@ -401,5 +464,7 @@ StatsSummary summarize({
       providers: rankProviders,
     ),
     pattern: hourlyPattern(buckets, now, providers: rankProviders),
+    patternCost: hourlyCost(buckets, prices, now, providers: rankProviders),
+    historyStart: historyStart(samples, trendProvider),
   );
 }
