@@ -127,3 +127,64 @@ class DebugOpenCodeCollector implements UsageCollector {
     );
   }
 }
+
+/// Debug builds only: `TOKMORI_DEBUG_SAMPLE=<absolute folder>` runs the
+/// app on sample data, for screenshots: every service is a fixed fake
+/// ([debugSampleCollectors], no plan names, nothing read or sent), the
+/// home folder (where the statistics read logs) is `<folder>\home` and
+/// the statistics files are in `<folder>\stats`. Null when not asked for,
+/// for a relative path, or in a release build.
+String? debugSampleDir(Map<String, String> env, {bool debug = kDebugMode}) {
+  if (!debug) return null;
+  final dir = env['TOKMORI_DEBUG_SAMPLE'];
+  if (dir == null || !RegExp(r'^[A-Za-z]:\\').hasMatch(dir)) return null;
+  return dir;
+}
+
+/// See [debugSampleDir]: one fake per service, in [ProviderId] order.
+List<UsageCollector> debugSampleCollectors() => [
+  for (final id in ProviderId.values)
+    switch (id) {
+      ProviderId.claude => _DebugLimits(id, five: 34, week: 58),
+      ProviderId.codex => _DebugLimits(id, five: 71, week: 40),
+      ProviderId.antigravity => _DebugLimits(id, five: 12, week: 25),
+      ProviderId.deepseek => DebugDeepSeekCollector(),
+      ProviderId.opencodeGo => DebugOpenCodeCollector(),
+    },
+];
+
+/// Fixed 5시간 and 주간 windows.
+class _DebugLimits implements UsageCollector {
+  _DebugLimits(this.id, {required this.five, required this.week});
+
+  @override
+  final ProviderId id;
+  final double five;
+  final double week;
+
+  @override
+  Future<ProviderSnapshot> collect({ProviderSnapshot? previous}) async {
+    final now = DateTime.now().toUtc();
+    return ProviderSnapshot(
+      provider: id,
+      windows: [
+        UsageWindow(
+          id: '5h',
+          label: '5시간',
+          duration: const Duration(hours: 5),
+          usedPercent: five,
+          resetAt: now.add(const Duration(hours: 2, minutes: 15)),
+        ),
+        UsageWindow(
+          id: '7d',
+          label: '주간',
+          duration: const Duration(days: 7),
+          usedPercent: week,
+          resetAt: now.add(const Duration(days: 3, hours: 4)),
+        ),
+      ],
+      fetchedAt: now,
+      status: SnapshotStatus.ok,
+    );
+  }
+}

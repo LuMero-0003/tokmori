@@ -79,4 +79,23 @@ void main() {
     await n.installNow();
     expect(c.read(updateProvider).phase, UpdatePhase.ready);
   });
+
+  test('sample data: only with an absolute folder, only in debug builds; '
+      'every service fake, no plan names', () async {
+    const on = {'TOKMORI_DEBUG_SAMPLE': r'C:\sample'};
+    expect(debugSampleDir(const {}, debug: true), isNull);
+    expect(debugSampleDir(on, debug: false), isNull);
+    expect(
+      debugSampleDir(const {'TOKMORI_DEBUG_SAMPLE': 'rel'}, debug: true),
+      isNull,
+    );
+    expect(debugSampleDir(on, debug: true), r'C:\sample');
+    final list = debugSampleCollectors();
+    expect(list.map((c) => c.id), ProviderId.values);
+    for (final c in list) {
+      final s = await c.collect();
+      expect(s.status, SnapshotStatus.ok, reason: '${c.id}');
+      expect(s.plan, isNull, reason: '${c.id}');
+    }
+  });
 }

@@ -50,6 +50,25 @@ Future<void> main(List<String> args) async {
   final env = Platform.environment;
   final fakeDeepSeek = debugFakeDeepSeek(const [], env) != null;
   final fakeOpenCode = debugFakeOpenCode(const [], env) != null;
+  final sample = debugSampleDir(env);
+  if (sample != null) {
+    runApp(
+      ProviderScope(
+        overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
+          homeDirProvider.overrideWithValue('$sample\\home'),
+          statsDirProvider.overrideWithValue('$sample\\stats'),
+          secretsDirProvider.overrideWithValue(null),
+          userAgentProvider.overrideWithValue('tokenmori/${info.version}'),
+          collectorsProvider.overrideWith((ref) => debugSampleCollectors()),
+          deepSeekKeysProvider.overrideWithValue(debugNoKeys),
+          environmentProvider.overrideWithValue(const {}),
+        ],
+        child: TokmoriApp(desktop: true, launchArgs: args),
+      ),
+    );
+    return;
+  }
   runApp(
     ProviderScope(
       overrides: [
