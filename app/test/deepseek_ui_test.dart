@@ -10,6 +10,7 @@ import 'package:tokmori/desktop/widget_page.dart';
 import 'package:tokmori/settings.dart';
 import 'package:tokmori/shared/mori.dart';
 import 'package:tokmori/shared/mori_reaction.dart';
+import 'package:tokmori/shared/balance_strip.dart';
 import 'package:tokmori/shared/provider_card.dart';
 import 'package:tokmori/shared/provider_meta.dart';
 import 'package:tokmori/shared/summary.dart';
@@ -30,42 +31,45 @@ ProviderSnapshot ds(SnapshotStatus status, {bool cached = false}) =>
     );
 
 void main() {
-  test('the consent follows the settings at once; a new grant is new', () async {
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
-    final c = ProviderContainer(
-      overrides: [sharedPrefsProvider.overrideWithValue(prefs)],
-    );
-    addTearDown(c.dispose);
-    final gate = c.read(deepSeekConsentProvider);
-    expect(gate.take(), isNull);
-    final settings = c.read(settingsProvider.notifier);
-    await settings.update(
-      (s) => s.copyWith(
-        deepseekConsent: true,
-        enabled: {...s.enabled, ProviderId.deepseek},
-      ),
-    );
-    final ticket = gate.take()!;
-    expect(ticket.valid, isTrue);
-    // Off and on again before anything else runs: the old grant is over.
-    final off = settings.update(
-      (s) => s.copyWith(
-        deepseekConsent: false,
-        enabled: {...s.enabled}..remove(ProviderId.deepseek),
-      ),
-    );
-    expect(ticket.valid, isFalse);
-    await off;
-    await settings.update(
-      (s) => s.copyWith(
-        deepseekConsent: true,
-        enabled: {...s.enabled, ProviderId.deepseek},
-      ),
-    );
-    expect(ticket.valid, isFalse);
-    expect(gate.take()!.valid, isTrue);
-  });
+  test(
+    'the consent follows the settings at once; a new grant is new',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final c = ProviderContainer(
+        overrides: [sharedPrefsProvider.overrideWithValue(prefs)],
+      );
+      addTearDown(c.dispose);
+      final gate = c.read(deepSeekConsentProvider);
+      expect(gate.take(), isNull);
+      final settings = c.read(settingsProvider.notifier);
+      await settings.update(
+        (s) => s.copyWith(
+          deepseekConsent: true,
+          enabled: {...s.enabled, ProviderId.deepseek},
+        ),
+      );
+      final ticket = gate.take()!;
+      expect(ticket.valid, isTrue);
+      // Off and on again before anything else runs: the old grant is over.
+      final off = settings.update(
+        (s) => s.copyWith(
+          deepseekConsent: false,
+          enabled: {...s.enabled}..remove(ProviderId.deepseek),
+        ),
+      );
+      expect(ticket.valid, isFalse);
+      await off;
+      await settings.update(
+        (s) => s.copyWith(
+          deepseekConsent: true,
+          enabled: {...s.enabled, ProviderId.deepseek},
+        ),
+      );
+      expect(ticket.valid, isFalse);
+      expect(gate.take()!.valid, isTrue);
+    },
+  );
 
   group('copy', () {
     test('a declined config file has its own calm copy', () {
@@ -348,18 +352,116 @@ void main() {
     );
   });
 
-  for (final size in const [Size(900, 560), Size(640, 420), Size(1600, 900)]) {
-    testWidgets('dashboard with four cards at $size', (t) async {
+  // DeepSeek is a low strip under the ring cards: everything fits in the
+  // window without scrolling (at 640x420 the rings may scroll, the strip
+  // stays in view), with and without the update banner.
+  for (final size in const [
+    Size(900, 560),
+    Size(640, 420),
+    Size(1600, 900),
+    Size(2560, 1440),
+  ]) {
+    for (final banner in [false, true]) {
+      testWidgets('dashboard: three rings and the balance strip at $size, '
+          'banner $banner', (t) async {
+        await pumpIn(
+          t,
+          DashboardPage(
+            providers: ProviderId.values,
+            bannerShown: banner,
+            banner: banner ? const SizedBox(height: 56) : null,
+          ),
+          size: size,
+        );
+        expect(t.takeException(), isNull, reason: 'no overflow');
+        expect(find.byType(ProviderCard), findsNWidgets(3));
+        final strip = t.getRect(find.byType(BalanceStrip));
+        final view = Offset.zero & size;
+        expect(view.contains(strip.topLeft), isTrue, reason: '$strip');
+        expect(view.contains(strip.bottomRight - const Offset(1, 1)), isTrue);
+        expect(strip.height, inInclusiveRange(56, 72));
+        expect(find.text('잔액 ¥110.00'), findsOneWidget);
+        expect(find.text('충전 100.00 · 무료 10.00'), findsOneWidget);
+        // The ring cards scroll (if at all) in their own area above the
+        // strip, never under it.
+        final area = t.getRect(find.byType(SingleChildScrollView).first);
+        expect(area.bottom, lessThanOrEqualTo(strip.top));
+        final cards = [
+          for (var i = 0; i < 3; i++)
+            t.getRect(find.byType(ProviderCard).at(i)),
+        ];
+        for (var i = 0; i < cards.length; i++) {
+          expect(cards[i].top, greaterThanOrEqualTo(area.top));
+          for (var j = i + 1; j < cards.length; j++) {
+            expect(cards[i].overlaps(cards[j]), isFalse);
+          }
+        }
+        // The strip lines up with the row of ring cards.
+        expect(strip.left, closeTo(cards.first.left, 0.5));
+        expect(
+          strip.right,
+          closeTo(cards[cardColumns(size.width, 3) - 1].right, 0.5),
+        );
+        if (size.width >= 1600 && !banner) {
+          // Wide cards (no legend wraps in the test font): all in view.
+          for (final r in cards) {
+            expect(r.bottom, lessThanOrEqualTo(area.bottom));
+          }
+        }
+      });
+    }
+  }
+
+  testWidgets('dashboard: only DeepSeek is the strip with a pointer', (
+    t,
+  ) async {
+    await pumpIn(t, const DashboardPage(providers: [ProviderId.deepseek]));
+    expect(t.takeException(), isNull);
+    expect(find.byType(ProviderCard), findsNothing);
+    final strip = t.getRect(find.byType(BalanceStrip));
+    expect((strip.center.dy - 280).abs(), lessThan(120), reason: 'centred');
+    expect(find.text('사용량 한도가 있는 서비스는 설정에서 켤 수 있어요'), findsOneWidget);
+  });
+
+  testWidgets('balance strip: every state has a place', (t) async {
+    final cases = <ProviderSnapshot?, String>{
+      null: '불러오는 중…',
+      dsSnap(available: false): '잔액이 부족해요',
+      ProviderSnapshot(
+        provider: ProviderId.deepseek,
+        windows: const [],
+        fetchedAt: fixedNow,
+        status: SnapshotStatus.needsLogin,
+        message: deepSeekDeclinedMessage,
+      ): deepSeekDeclinedMessage,
+      dsSnap().copyWith(status: SnapshotStatus.stale): '이전 값',
+    };
+    for (final e in cases.entries) {
       await pumpIn(
         t,
-        const DashboardPage(providers: ProviderId.values),
-        size: size,
+        Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 600,
+              child: BalanceStrip(
+                provider: ProviderId.deepseek,
+                snapshot: e.key,
+                now: fixedNow,
+              ),
+            ),
+          ),
+        ),
       );
       expect(t.takeException(), isNull);
-      expect(find.byType(ProviderCard), findsNWidgets(4));
-      expect(find.text('¥110.00'), findsOneWidget);
-    });
-  }
+      expect(find.textContaining(e.value), findsOneWidget, reason: e.value);
+    }
+  });
+
+  testWidgets('balance strips: several flow in rows', (t) async {
+    expect(balanceStripColumns(860, 2), 2);
+    expect(balanceStripColumns(600, 2), 1);
+    expect(balanceStripColumns(2000, 1), 1);
+  });
 
   testWidgets('dashboard: checking, empty, notice', (t) async {
     await pumpIn(t, const DashboardPage(checking: true));

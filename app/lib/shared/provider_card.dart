@@ -23,15 +23,17 @@ double ringCapFor(Size window) {
 
 /// Ring diameter for a card (motion spec §7 P1): at most [ringCapFor] the
 /// window, the card's inner width, and what the card height [minHeight]
-/// leaves after the title, legend and [extras] rows; at least 140; even.
+/// leaves after the title, legend and [extras] rows; at least [minRing]
+/// (140; less where balance strips share the height); even.
 double cardRingSize({
   required double cardWidth,
   required double minHeight,
   int extras = 0,
   Size window = const Size(900, 560),
+  double minRing = 140,
 }) {
   final fromHeight = (minHeight - 152 - 24 * extras).clamp(
-    140,
+    minRing,
     double.infinity,
   );
   final d = [

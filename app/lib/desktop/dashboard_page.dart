@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import '../app_state.dart';
+import '../shared/balance_strip.dart';
 import '../shared/motion.dart';
 import '../shared/provider_card.dart';
 import '../shared/provider_meta.dart';
@@ -140,13 +141,17 @@ class DashboardPage extends ConsumerWidget {
                       showRemaining: showRemaining,
                       compact: compact,
                       // Final card height: window minus header, bottom strip,
-                      // padding and the banner (48 + 8) when it is shown.
+                      // padding, the banner (48 + 8) when it is shown and
+                      // the balance strips under the rings.
                       ringBasis:
                           size.height -
                           (compact ? 52 : 64) -
                           bottomHeight -
                           16 -
-                          (bannerShown ? 56 : 0),
+                          (bannerShown ? 56 : 0) -
+                          (providers.any(isBalanceProvider)
+                              ? balanceStripHeight + 12
+                              : 0),
                     ),
             ),
             SizedBox(
@@ -419,9 +424,83 @@ class _CardsState extends ConsumerState<_Cards> {
     final outcome = ref.watch(refreshOutcomeProvider);
     final compact = widget.compact;
     final pad = compact ? 16.0 : 20.0;
+    // Balance providers (no ring) go to low strips under the ring cards.
+    final ringIds = [
+      for (final id in providers)
+        if (!isBalanceProvider(id)) id,
+    ];
+    final balanceIds = [
+      for (final id in providers)
+        if (isBalanceProvider(id)) id,
+    ];
 
-    return LayoutBuilder(
+    Widget strips(double width) {
+      final cols = balanceStripColumns(width, balanceIds.length, gap: _gap);
+      final w = (width - _gap * (cols - 1)) / cols;
+      return Wrap(
+        spacing: _gap,
+        runSpacing: 8,
+        children: [
+          for (final id in balanceIds)
+            SizedBox(
+              width: w,
+              child: BalanceStrip(
+                key: ValueKey(id),
+                provider: id,
+                snapshot: snaps[id],
+                now: now,
+                compact: compact,
+                onTap: widget.onCardTap == null
+                    ? null
+                    : () => widget.onCardTap!(id),
+                onRefresh: () => _refreshOne(id),
+                refreshing: allBusy || busy.contains(id),
+                onSecondaryTap: (at) => _cardMenu(id, at),
+              ),
+            ),
+        ],
+      );
+    }
+
+    if (ringIds.isEmpty) {
+      // Only balances: the strips, centred, with a pointer to the rest.
+      final palette = TokPalette.of(context);
+      return LayoutBuilder(
+        builder: (context, c) => SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(pad, _vpad, pad, _vpad),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: math.max(0, c.maxHeight - _vpad * 2),
+            ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    LayoutBuilder(builder: (context, c) => strips(c.maxWidth)),
+                    const SizedBox(height: 12),
+                    Text(
+                      '사용량 한도가 있는 서비스는 설정에서 켤 수 있어요',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: palette.mutedText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final rings = LayoutBuilder(
       builder: (context, c) {
+        final providers = ringIds;
         final n = providers.length;
         final cols = cardColumns(MediaQuery.sizeOf(context).width, n);
         final cardW = math.min(
@@ -442,6 +521,9 @@ class _CardsState extends ConsumerState<_Cards> {
               : cardRingSize(
                   cardWidth: cardW,
                   minHeight: widget.ringBasis,
+                  // With balance strips (and the update banner) the rings
+                  // may get smaller so nothing has to scroll at 900x560.
+                  minRing: balanceIds.isEmpty ? 140 : 72,
                   extras: extras,
                   window: window,
                 );
@@ -511,6 +593,34 @@ class _CardsState extends ConsumerState<_Cards> {
           ),
         );
       },
+    );
+    if (balanceIds.isEmpty) return rings;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(child: rings),
+        Padding(
+          // With the ring area's own bottom padding: the card gap (12).
+          padding: EdgeInsets.fromLTRB(pad, _gap - _vpad, pad, _vpad),
+          child: LayoutBuilder(
+            builder: (context, c) {
+              // As wide as the row of ring cards above it.
+              final cols = cardColumns(
+                MediaQuery.sizeOf(context).width,
+                ringIds.length,
+              );
+              final cardW = math.min(
+                maxCardWidth,
+                (c.maxWidth - _gap * (cols - 1)) / cols,
+              );
+              final w = math.min(c.maxWidth, cardW * cols + _gap * (cols - 1));
+              return Center(
+                child: SizedBox(width: w, child: strips(w)),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }
