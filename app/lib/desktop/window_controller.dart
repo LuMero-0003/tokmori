@@ -152,6 +152,17 @@ Size widgetSizeFrom(List<double>? b) {
   return Size(w, w / widgetAspect);
 }
 
+/// Whether the window's rect in mode [m] is saved: not while minimized,
+/// and not for a dashboard that is maximized or snapped (arranged: vertical,
+/// half or quarter screen), which comes back at its last normal rect, as
+/// Windows does when unsnapping.
+bool keepsBounds(
+  WindowMode m, {
+  required bool maximized,
+  required bool arranged,
+  required bool minimized,
+}) => !minimized && (m != WindowMode.dashboard || (!maximized && !arranged));
+
 /// The order in which the two pin flags are written. On Windows, clearing
 /// "always on bottom" also clears "topmost", so the flag being turned on
 /// must come last.
@@ -243,6 +254,9 @@ class WindowController {
       await _applyFrame(force: true);
       if (m == WindowMode.widget) {
         _window.bounds = (saved ?? _defaultWidgetRect()).toNative();
+        // A dashboard left snapped or maximized: Windows would show the
+        // widget at the dashboard's restore rect otherwise.
+        await shell.syncPlacement();
         await applyPin(s.widgetPin);
       } else {
         _window.isAlwaysOnBottom = false;
@@ -390,8 +404,16 @@ class WindowController {
     _saveBounds?.cancel();
     _saveBounds = null;
     _pendingSaveMode = null;
-    if (m == null || m != _mode || _window.isMinimized) return;
-    if (m == WindowMode.dashboard && _window.isMaximized) return;
+    if (m == null || m != _mode) return;
+    final arranged = m == WindowMode.dashboard && await shell.windowArranged();
+    if (!keepsBounds(
+      m,
+      maximized: _window.isMaximized,
+      arranged: arranged,
+      minimized: _window.isMinimized,
+    )) {
+      return;
+    }
     final r = _window.bounds.toRect();
     final s = readSettings();
     await writeSettings(

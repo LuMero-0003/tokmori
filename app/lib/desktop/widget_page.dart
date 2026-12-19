@@ -53,6 +53,9 @@ bool widgetCountdownCached(Iterable<ProviderSnapshot> snaps) {
 /// so 296 wide = Mori 60 + 4 + rings 52×3 + 4 + clock 72.
 abstract final class WidgetLayout {
   static const outer = 4.0;
+
+  /// The card's corner radius (the runner resizes along it).
+  static const radius = 22.0;
   static const inner = 8.0;
   static const mori = 60.0;
   static const ringSlot = 50.0;
@@ -293,7 +296,7 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
       // the desktop; only the corners outside it are transparent.
       decoration: BoxDecoration(
         color: palette.background,
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(WidgetLayout.radius),
         border: Border.all(color: palette.divider),
         boxShadow: [BoxShadow(color: palette.shadow, blurRadius: 4)],
       ),

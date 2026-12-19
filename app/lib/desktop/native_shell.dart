@@ -205,6 +205,26 @@ class NativeShell {
     }
   }
 
+  /// Whether Windows holds the window as snapped (arranged). False when
+  /// the runner cannot say.
+  Future<bool> windowArranged() async {
+    try {
+      final state = await _channel.invokeMapMethod<String, Object?>(
+        'windowState',
+      );
+      return state?['arranged'] == true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException catch (e) {
+      stderr.writeln('window: state not read: ${e.code}');
+      return false;
+    }
+  }
+
+  /// Makes the hidden window's restore rect its current rect when Windows
+  /// still holds it snapped or maximized (the runner's `PlacementAt`).
+  Future<void> syncPlacement() => _command('syncPlacement');
+
   Future<void> minimize() => _command('minimize');
 
   /// Maximizes, or restores a maximized window.
@@ -263,7 +283,10 @@ class FrameSpec {
   }) : widget = false,
        resizable = true,
        aspect = 0,
-       maxSize = Size.zero;
+       maxSize = Size.zero,
+       shapeWidth = 0,
+       shapeInset = 0,
+       shapeRadius = 0;
 
   const FrameSpec.widget({
     required this.dark,
@@ -271,6 +294,9 @@ class FrameSpec {
     required this.aspect,
     required this.minSize,
     required this.maxSize,
+    this.shapeWidth = 0,
+    this.shapeInset = 0,
+    this.shapeRadius = 0,
   }) : widget = true,
        captionHeight = 0,
        captionLeftInset = 0,
@@ -290,6 +316,13 @@ class FrameSpec {
   final Size minSize;
   final Size maxSize;
 
+  /// The widget's visible card at its design width: inset from the edge
+  /// and corner radius. The runner scales them to the window and resizes
+  /// only along that outline.
+  final double shapeWidth;
+  final double shapeInset;
+  final double shapeRadius;
+
   Map<String, Object> toMap() => {
     'mode': widget ? 'widget' : 'dashboard',
     'dark': dark,
@@ -306,6 +339,9 @@ class FrameSpec {
     'minHeight': minSize.height,
     'maxWidth': maxSize.width,
     'maxHeight': maxSize.height,
+    'shapeWidth': shapeWidth,
+    'shapeInset': shapeInset,
+    'shapeRadius': shapeRadius,
   };
 
   @override
@@ -320,7 +356,10 @@ class FrameSpec {
       other.resizable == resizable &&
       other.aspect == aspect &&
       other.minSize == minSize &&
-      other.maxSize == maxSize;
+      other.maxSize == maxSize &&
+      other.shapeWidth == shapeWidth &&
+      other.shapeInset == shapeInset &&
+      other.shapeRadius == shapeRadius;
 
   @override
   int get hashCode => Object.hash(
@@ -334,6 +373,9 @@ class FrameSpec {
     aspect,
     minSize,
     maxSize,
+    shapeWidth,
+    shapeInset,
+    shapeRadius,
   );
 }
 

@@ -1,0 +1,147 @@
+// Tests of the widget switch's window state and the widget's resize hit
+// test (runner/window_state.h, runner/widget_hit.h).
+#include <cmath>
+#include <cstdio>
+
+#include "widget_hit.h"
+#include "window_state.h"
+
+namespace {
+
+WINDOWPLACEMENT Placement(UINT show, UINT flags, RECT normal) {
+  WINDOWPLACEMENT p{};
+  p.length = sizeof(p);
+  p.showCmd = show;
+  p.flags = flags;
+  p.rcNormalPosition = normal;
+  return p;
+}
+
+}  // namespace
+
+int WindowStateTests() {
+  int failures = 0;
+  auto check = [&](bool ok, const char* what) {
+    if (!ok) {
+      std::printf("FAIL window_state: %s\n", what);
+      ++failures;
+    }
+  };
+  const RECT pre{300, 180, 1650, 1020};  // the dashboard before a snap
+  const RECT widget{1050, 450, 1530, 630};  // the widget's rect, just set
+  const POINT top_taskbar{0, 48};  // workspace origin, taskbar on top
+  // A normal window: its restore rect already follows it.
+  check(!PlacementAt(Placement(SW_SHOWNORMAL, 0, pre), widget, POINT{0, 0},
+                     false),
+        "normal: left alone");
+  // Snapped: Windows keeps it arranged while hidden and showing it
+  // (SW_SHOWNOACTIVATE) restores the pre-snap rect over the widget's. The
+  // restore rect becomes the widget's rect (workspace coordinates), and it
+  // stays hidden.
+  {
+    const auto p = PlacementAt(Placement(SW_SHOWNORMAL, 0, pre), widget,
+                               top_taskbar, true);
+    check(p.has_value(), "snapped: synced");
+    if (p) {
+      const RECT want{1050, 402, 1530, 582};
+      check(::EqualRect(&p->rcNormalPosition, &want),
+            "snapped: restore rect = widget rect in workspace coordinates");
+      check(p->showCmd == SW_HIDE, "snapped: stays hidden");
+    }
+  }
+  // Left maximized: never restores maximized, restores to the widget.
+  {
+    const auto p =
+        PlacementAt(Placement(SW_SHOWMAXIMIZED, WPF_RESTORETOMAXIMIZED, pre),
+                    widget, POINT{0, 0}, false);
+    check(p.has_value(), "maximized: synced");
+    if (p) {
+      check(::EqualRect(&p->rcNormalPosition, &widget),
+            "maximized: restore rect = widget rect");
+      check((p->flags & WPF_RESTORETOMAXIMIZED) == 0,
+            "maximized: never restores maximized");
+      check(p->showCmd == SW_HIDE, "maximized: stays hidden");
+    }
+  }
+
+  // Arranged: a normal-state window that is not where its placement says.
+  // Workspace coordinates are relative to the work area (taskbar on top:
+  // origin 0,48).
+  const POINT origin{0, 48};
+  const RECT normal_ws{300, 132, 1650, 972};  // = pre in screen coordinates
+  check(!LooksArranged(pre, normal_ws, origin, false, false),
+        "at its normal rect: not arranged");
+  check(LooksArranged(RECT{300, 48, 1650, 2097}, normal_ws, origin, false,
+                      false),
+        "vertical snap: arranged");
+  check(LooksArranged(RECT{0, 48, 1920, 1080}, normal_ws, origin, false,
+                      false),
+        "half/quarter snap: arranged");
+  check(!LooksArranged(RECT{0, 0, 1920, 1080}, normal_ws, origin, true, false),
+        "maximized is not arranged");
+  check(!LooksArranged(RECT{-32000, -32000, -31840, -31972}, normal_ws, origin,
+                       false, true),
+        "minimized is not arranged");
+  return failures;
+}
+
+int WidgetHitTests() {
+  int failures = 0;
+  auto check = [&](bool ok, const char* what) {
+    if (!ok) {
+      std::printf("FAIL widget_hit: %s\n", what);
+      ++failures;
+    }
+  };
+  // The widget's design: 320x120, card inset 4, radius 22.
+  for (double dpr : {1.0, 1.5, 2.0}) {
+    for (double logical_w : {240.0, 320.0, 640.0}) {
+      const LONG w = static_cast<LONG>(std::lround(logical_w * dpr));
+      const LONG h = static_cast<LONG>(std::lround(logical_w / 320 * 120 * dpr));
+      const WidgetShape shape = WidgetShapeFor(w, dpr, 320, 4, 22);
+      const double k = w / 320.0;  // physical px per design unit
+      const double inset = 4 * k, r = 22 * k;
+      auto at = [&](double x, double y) {
+        return WidgetHit(POINT{static_cast<LONG>(std::lround(x)),
+                               static_cast<LONG>(std::lround(y))},
+                         w, h, shape);
+      };
+      // On the straight edges: edge codes.
+      check(at(w / 2.0, inset) == HTTOP, "top edge");
+      check(at(w / 2.0, h - inset) == HTBOTTOM, "bottom edge");
+      check(at(inset, h / 2.0) == HTLEFT, "left edge");
+      check(at(w - inset, h / 2.0) == HTRIGHT, "right edge");
+      // Just inside and just outside the outline, within the band.
+      check(at(w / 2.0, inset + 3 * dpr) == HTTOP, "top, inside the band");
+      check(at(w / 2.0, inset - 2 * dpr) == HTTOP, "top, outside the band");
+      // Well inside: content (drag), not resize.
+      check(at(w / 2.0, inset + 12 * dpr) == HTCLIENT, "inside: content");
+      check(at(w / 2.0, h / 2.0) == HTCLIENT, "centre: content");
+      // On the corner arcs (45 degrees): corner codes.
+      const double d = r * (1 - std::sqrt(0.5));
+      check(at(inset + d, inset + d) == HTTOPLEFT, "top-left arc");
+      check(at(w - inset - d, inset + d) == HTTOPRIGHT, "top-right arc");
+      check(at(inset + d, h - inset - d) == HTBOTTOMLEFT, "bottom-left arc");
+      check(at(w - inset - d, h - inset - d) == HTBOTTOMRIGHT,
+            "bottom-right arc");
+      // The square corner outside the arc, beyond the band: not a resize
+      // zone (the old rectangle made it one).
+      check(at(inset + 1, inset + 1) == HTCLIENT, "outside the arc: none");
+      check(at(1, 1) == HTCLIENT, "window corner: none");
+      // Where the arc meets the straight edge: still the corner.
+      check(at(inset + r * 0.5, inset + 1 * dpr) == HTTOPLEFT ||
+                at(inset + r * 0.5, inset + 1 * dpr) == HTTOP,
+            "arc end: corner or edge");
+    }
+  }
+  // The band follows the display scale: 6 logical px inside at 2x is 12
+  // physical px.
+  {
+    const WidgetShape s2 = WidgetShapeFor(640, 2.0, 320, 4, 22);
+    check(WidgetHit(POINT{320, 8 + 11}, 640, 240, s2) == HTTOP,
+          "2x: band 6 logical inside");
+    check(WidgetHit(POINT{320, 8 + 14}, 640, 240, s2) == HTCLIENT,
+          "2x: past the band");
+  }
+  return failures;
+}

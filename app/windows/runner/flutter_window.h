@@ -83,6 +83,8 @@ class FlutterWindow : public Win32Window {
   void SetMaxButtonState(ButtonState state);
   // Widget: edges grab for resizing unless locked.
   bool widget_resizable_ = false;
+  // The widget's card at its design width (see widget_hit.h).
+  double shape_width_ = 0, shape_inset_ = 0, shape_radius_ = 0;
   // Width / height kept while the widget is resized; 0 = free.
   double aspect_ = 0;
   // Track size limits, logical px; 0 = none.

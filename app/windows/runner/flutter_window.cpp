@@ -20,6 +20,51 @@
 #include "startup_entry.h"
 #include "uninstall_entry.h"
 #include "utils.h"
+#include "widget_hit.h"
+#include "window_state.h"
+
+namespace {
+
+// Whether Windows holds [hwnd] as arranged (snapped). IsWindowArranged is
+// in user32 only on newer Windows 10/11; without it, a normal window that is
+// not at its placement's normal rect.
+bool WindowArranged(HWND hwnd) {
+  using Fn = BOOL(WINAPI*)(HWND);
+  static const Fn arranged = reinterpret_cast<Fn>(
+      ::GetProcAddress(::GetModuleHandleW(L"user32.dll"), "IsWindowArranged"));
+  if (arranged) return arranged(hwnd) != FALSE;
+  WINDOWPLACEMENT wp{sizeof(wp)};
+  RECT window;
+  MONITORINFO mi{sizeof(mi)};
+  if (!::GetWindowPlacement(hwnd, &wp) || !::GetWindowRect(hwnd, &window) ||
+      !::GetMonitorInfoW(::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                         &mi)) {
+    return false;
+  }
+  const POINT origin{mi.rcWork.left - mi.rcMonitor.left,
+                     mi.rcWork.top - mi.rcMonitor.top};
+  return LooksArranged(window, wp.rcNormalPosition, origin,
+                       ::IsZoomed(hwnd) != FALSE, ::IsIconic(hwnd) != FALSE);
+}
+
+// Makes the hidden window's restore rect its current rect when Windows
+// still holds it snapped or maximized (see PlacementAt).
+void SyncPlacement(HWND hwnd) {
+  WINDOWPLACEMENT wp{sizeof(wp)};
+  RECT window;
+  MONITORINFO mi{sizeof(mi)};
+  if (!::GetWindowPlacement(hwnd, &wp) || !::GetWindowRect(hwnd, &window) ||
+      !::GetMonitorInfoW(::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                         &mi)) {
+    return;
+  }
+  const POINT origin{mi.rcWork.left - mi.rcMonitor.left,
+                     mi.rcWork.top - mi.rcMonitor.top};
+  const auto at = PlacementAt(wp, window, origin, WindowArranged(hwnd));
+  if (at) ::SetWindowPlacement(hwnd, &*at);
+}
+
+}  // namespace
 
 namespace {
 
@@ -220,6 +265,17 @@ bool FlutterWindow::OnCreate() {
           ::ShowWindow(GetHandle(),
                        ::IsZoomed(GetHandle()) ? SW_RESTORE : SW_MAXIMIZE);
           result->Success();
+        } else if (method == "syncPlacement") {
+          // After the widget's rect is set on the hidden window: see
+          // PlacementAt.
+          SyncPlacement(GetHandle());
+          result->Success();
+        } else if (method == "windowState") {
+          // The dashboard snapped (arranged): its rect is not one to keep.
+          flutter::EncodableMap out;
+          out[flutter::EncodableValue("arranged")] =
+              flutter::EncodableValue(WindowArranged(GetHandle()));
+          result->Success(flutter::EncodableValue(out));
         } else if (method == "setFrame") {
           const auto* args =
               std::get_if<flutter::EncodableMap>(call.arguments());
@@ -417,6 +473,9 @@ void FlutterWindow::ApplyFrame(const flutter::EncodableMap& args) {
   maxbtn_width_ = GetDouble(args, "maxButtonWidth");
   maxbtn_height_ = GetDouble(args, "maxButtonHeight");
   widget_resizable_ = GetBool(args, "resizable");
+  shape_width_ = GetDouble(args, "shapeWidth");
+  shape_inset_ = GetDouble(args, "shapeInset");
+  shape_radius_ = GetDouble(args, "shapeRadius");
   aspect_ = GetDouble(args, "aspect");
   min_width_ = GetDouble(args, "minWidth");
   min_height_ = GetDouble(args, "minHeight");
@@ -506,22 +565,10 @@ LRESULT FlutterWindow::HitTest(POINT screen) {
     return HTCLIENT;
   }
   if (frame_mode_ == FrameMode::kWidget && widget_resizable_) {
-    const LONG e = static_cast<LONG>(std::lround(6 * s));
-    const LONG c = static_cast<LONG>(std::lround(14 * s));
-    const bool left = p.x < e, right = p.x >= w - e;
-    const bool top = p.y < e, bottom = p.y >= h - e;
-    const bool near_left = p.x < c, near_right = p.x >= w - c;
-    const bool near_top = p.y < c, near_bottom = p.y >= h - c;
-    if ((top && near_left) || (left && near_top)) return HTTOPLEFT;
-    if ((top && near_right) || (right && near_top)) return HTTOPRIGHT;
-    if ((bottom && near_left) || (left && near_bottom)) return HTBOTTOMLEFT;
-    if ((bottom && near_right) || (right && near_bottom)) {
-      return HTBOTTOMRIGHT;
-    }
-    if (left) return HTLEFT;
-    if (right) return HTRIGHT;
-    if (top) return HTTOP;
-    if (bottom) return HTBOTTOM;
+    // Along the card's visible rounded outline only (widget_hit.h).
+    return WidgetHit(p, w, h,
+                     WidgetShapeFor(w, s, shape_width_, shape_inset_,
+                                    shape_radius_));
   }
   return HTCLIENT;
 }

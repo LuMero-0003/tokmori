@@ -109,6 +109,8 @@ static void UnknownGenerationIgnored() {
 int PopupNavTests();
 int PopupPlaceTests();
 int PopupFitTests();
+int WindowStateTests();
+int WidgetHitTests();
 
 int main() {
   FrameBeforeShow();
@@ -122,6 +124,8 @@ int main() {
   failures += PopupNavTests();
   failures += PopupPlaceTests();
   failures += PopupFitTests();
+  failures += WindowStateTests();
+  failures += WidgetHitTests();
   if (failures) {
     std::printf("%d check(s) failed\n", failures);
     return EXIT_FAILURE;

@@ -66,6 +66,26 @@ void main() {
     });
   });
 
+  test('a snapped or maximized dashboard keeps its last normal rect', () {
+    bool keep(WindowMode m, {bool max = false, bool snap = false}) =>
+        keepsBounds(m, maximized: max, arranged: snap, minimized: false);
+    expect(keep(WindowMode.dashboard), isTrue);
+    // Vertical, half or quarter snap: the rect before it is the one to
+    // come back to (as Windows does when unsnapping).
+    expect(keep(WindowMode.dashboard, snap: true), isFalse);
+    expect(keep(WindowMode.dashboard, max: true), isFalse);
+    expect(keep(WindowMode.widget), isTrue);
+    expect(
+      keepsBounds(
+        WindowMode.dashboard,
+        maximized: false,
+        arranged: false,
+        minimized: true,
+      ),
+      isFalse,
+    );
+  });
+
   test('the pin being turned on is written last', () {
     expect(pinSteps(WidgetPin.alwaysOnTop).last, ('top', true));
     expect(pinSteps(WidgetPin.desktop).last, ('bottom', true));

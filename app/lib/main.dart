@@ -580,6 +580,9 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         aspect: widgetAspect,
         minSize: widgetMinSize,
         maxSize: widgetMaxSize,
+        shapeWidth: widgetSize.width,
+        shapeInset: WidgetLayout.outer,
+        shapeRadius: WidgetLayout.radius,
       );
     }
     final c = _caption();
