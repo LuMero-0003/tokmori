@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori/settings.dart';
 import 'package:tokmori/desktop/debug_hooks.dart';
@@ -98,4 +99,35 @@ void main() {
       expect(s.plan, isNull, reason: '${c.id}');
     }
   });
+
+  test('sample data: nothing goes out; the OpenCode check answers by the '
+      "key's ending", () async {
+    final client = debugSampleHttpClient();
+    Future<int> check(String key) async => (await client.get(
+      Uri.parse(openCodeGoUsageUrl),
+      headers: {'Authorization': 'Bearer $key'},
+    )).statusCode;
+    expect(await check('FAKE-oc-403'), 403);
+    expect(await check('FAKE-oc-401'), 401);
+    expect(await check('FAKE-oc'), 401, reason: 'never a working key');
+    await expectLater(
+      client.get(Uri.parse('https://api.github.com/repos/x/y/releases')),
+      throwsA(isA<http.ClientException>()),
+    );
+    // The key dialog's two "그래도 저장" states.
+    final collector = OpenCodeGoCollector(
+      client: client,
+      keys: _NoKeys(),
+      consent: ConsentGate()..set(true),
+      userAgent: 'test',
+    );
+    expect(await collector.check('FAKE-oc-401'), OpenCodeGoCheck.rejected);
+    expect(await collector.check('FAKE-oc-403'), OpenCodeGoCheck.notSubscribed);
+  });
+}
+
+class _NoKeys implements OpenCodeGoKeySource {
+  @override
+  Future<OpenCodeGoKey> lookupKey({bool Function()? proceed}) =>
+      throw StateError('no key is read in this test');
 }

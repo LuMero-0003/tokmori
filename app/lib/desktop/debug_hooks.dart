@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 /// Debug builds only: `TOKMORI_DEBUG_FAKE_DEEPSEEK=1` replaces the DeepSeek
@@ -140,6 +142,17 @@ String? debugSampleDir(Map<String, String> env, {bool debug = kDebugMode}) {
   if (dir == null || !RegExp(r'^[A-Za-z]:\\').hasMatch(dir)) return null;
   return dir;
 }
+
+/// See [debugSampleDir]: the app's HTTP client, which sends nothing. The
+/// OpenCode key dialog's check gets 403 for a key ending in "403" and 401
+/// for any other (never a working key); every other request fails.
+http.Client debugSampleHttpClient() => MockClient((request) async {
+  if (request.url.toString() == openCodeGoUsageUrl) {
+    final auth = request.headers['Authorization'] ?? '';
+    return http.Response('', auth.endsWith('403') ? 403 : 401);
+  }
+  throw http.ClientException('sample data: nothing is sent', request.url);
+});
 
 /// See [debugSampleDir]: one fake per service, in [ProviderId] order.
 List<UsageCollector> debugSampleCollectors() => [

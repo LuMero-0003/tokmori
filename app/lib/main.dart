@@ -63,6 +63,7 @@ Future<void> main(List<String> args) async {
           collectorsProvider.overrideWith((ref) => debugSampleCollectors()),
           deepSeekKeysProvider.overrideWithValue(debugNoKeys),
           environmentProvider.overrideWithValue(const {}),
+          httpClientProvider.overrideWithValue(debugSampleHttpClient()),
         ],
         child: TokmoriApp(desktop: true, launchArgs: args),
       ),
