@@ -1,65 +1,74 @@
+import 'dart:math' as math;
+
 import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Where a speech bubble's tail sits: on [side] of the bubble, its base
-/// centred [at] along that side (x for top and bottom, y for left and
-/// right, in the bubble's own coordinates).
-typedef BubbleTail = ({AxisDirection side, double at});
+/// [halfWidth] * 2 wide and centred [at] along that side (x for top and
+/// bottom, y for left and right, in the bubble's own coordinates).
+typedef BubbleTail = ({AxisDirection side, double at, double halfWidth});
 
-/// The tail of a bubble at [bubble] pointing at [target]: on the side
-/// facing it, at the point of that side nearest to it, but never into
-/// the rounded corners ([radius] plus the tail's [halfWidth]); centred on
-/// a side too short for that.
-BubbleTail bubbleTail(
+/// The tail of a bubble at [bubble] pointing at [target], or null when the
+/// bubble is too small for one.
+///
+/// The side: on [axis] when given (the way the bubble was placed: above
+/// or below Mori, or beside it), toward the target; else the side the
+/// line from the bubble's centre to the target leaves through. Along it,
+/// the point nearest to the target, but never into the rounded corners
+/// ([radius], as far as the size allows); the base narrows on a short
+/// side.
+BubbleTail? bubbleTail(
   Rect bubble,
   Offset target, {
   required double radius,
   required double halfWidth,
+  Axis? axis,
 }) {
-  final AxisDirection side;
-  if (target.dy >= bubble.bottom) {
-    side = AxisDirection.down;
-  } else if (target.dy <= bubble.top) {
-    side = AxisDirection.up;
-  } else if (target.dx <= bubble.left) {
-    side = AxisDirection.left;
-  } else if (target.dx >= bubble.right) {
-    side = AxisDirection.right;
-  } else {
-    // Inside (should not happen): the nearest side.
-    final d = {
-      AxisDirection.up: target.dy - bubble.top,
-      AxisDirection.down: bubble.bottom - target.dy,
-      AxisDirection.left: target.dx - bubble.left,
-      AxisDirection.right: bubble.right - target.dx,
-    };
-    side = d.entries.reduce((a, b) => a.value <= b.value ? a : b).key;
-  }
-  final horizontal = side == AxisDirection.up || side == AxisDirection.down;
-  final length = horizontal ? bubble.width : bubble.height;
-  final want = horizontal ? target.dx - bubble.left : target.dy - bubble.top;
-  final lo = radius + halfWidth;
-  final hi = length - radius - halfWidth;
-  final at = hi < lo ? length / 2 : want.clamp(lo, hi).toDouble();
-  return (side: side, at: at);
+  final c = bubble.center;
+  final dx = target.dx - c.dx, dy = target.dy - c.dy;
+  final horizontal =
+      axis == Axis.horizontal ||
+      (axis == null &&
+          bubble.width > 0 &&
+          bubble.height > 0 &&
+          (dx / bubble.width).abs() > (dy / bubble.height).abs());
+  final AxisDirection side = horizontal
+      ? (dx < 0 ? AxisDirection.left : AxisDirection.right)
+      : (dy < 0 ? AxisDirection.up : AxisDirection.down);
+  final along = side == AxisDirection.up || side == AxisDirection.down;
+  final length = along ? bubble.width : bubble.height;
+  // The corners as drawn: a radius larger than half a side is cut down.
+  final r = math.max(
+    0.0,
+    math.min(radius, math.min(bubble.width, bubble.height) / 2),
+  );
+  final hw = math.min(halfWidth, (length - 2 * r) / 2);
+  if (hw < minTailHalfWidth) return null;
+  final want = along ? target.dx - bubble.left : target.dy - bubble.top;
+  final at = want.clamp(r + hw, length - r - hw).toDouble();
+  return (side: side, at: at, halfWidth: hw);
 }
 
-/// The outline of a [size] bubble with corner [radius] and a tail [tail]
-/// [length] long and [halfWidth] * 2 wide at its base, its tip leaning
-/// toward [target] (local coordinates) by at most [halfWidth]: one closed
-/// path, so fill and border have no seam.
+/// A narrower tail is left out.
+const minTailHalfWidth = 2.0;
+
+/// The outline of a [size] bubble with corner [radius] and [tail] (none
+/// when null), [length] long, its tip leaning toward [target] (local
+/// coordinates) by at most its half width: one closed path, so fill and
+/// border have no seam.
 Path bubblePath(
   Size size,
-  BubbleTail tail, {
+  BubbleTail? tail, {
   required double radius,
   required double length,
-  required double halfWidth,
   required Offset target,
 }) {
   final body = Path()
     ..addRRect(
       RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius)),
     );
+  if (tail == null) return body;
+  final halfWidth = tail.halfWidth;
   final a = tail.at;
   late final Offset b1, b2, tip;
   // The base sits a little inside the body, so the union has no gap.
@@ -105,10 +114,15 @@ class TailedBubble extends SingleChildRenderObjectWidget {
     required this.borderColor,
     required this.shadowColor,
     this.radius = 12,
+    this.axis,
     super.child,
   });
 
   final Offset? target;
+
+  /// How the bubble sits by Mori: above or below it (vertical), beside it
+  /// (horizontal); the tail goes on that axis.
+  final Axis? axis;
   final Color color;
   final Color borderColor;
   final Color shadowColor;
@@ -125,6 +139,7 @@ class TailedBubble extends SingleChildRenderObjectWidget {
         borderColor: borderColor,
         shadowColor: shadowColor,
         radius: radius,
+        axis: axis,
       );
 
   @override
@@ -137,7 +152,8 @@ class TailedBubble extends SingleChildRenderObjectWidget {
       ..color = color
       ..borderColor = borderColor
       ..shadowColor = shadowColor
-      ..radius = radius;
+      ..radius = radius
+      ..axis = axis;
   }
 }
 
@@ -148,7 +164,15 @@ class RenderTailedBubble extends RenderProxyBox {
     required this._borderColor,
     required this._shadowColor,
     required this._radius,
+    this._axis,
   });
+
+  Axis? _axis;
+  set axis(Axis? v) {
+    if (v == _axis) return;
+    _axis = v;
+    markNeedsPaint();
+  }
 
   Offset? _target;
   set target(Offset? v) {
@@ -192,32 +216,24 @@ class RenderTailedBubble extends RenderProxyBox {
   void paint(PaintingContext context, Offset offset) {
     final canvas = context.canvas;
     final target = _target;
-    Path path;
-    if (target == null) {
-      lastTail = null;
-      path = Path()
-        ..addRRect(
-          RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(_radius)),
-        );
-    } else {
-      final origin = localToGlobal(Offset.zero);
-      final local = target - origin;
-      final tail = bubbleTail(
-        Offset.zero & size,
-        local,
-        radius: _radius,
-        halfWidth: TailedBubble.tailHalfWidth,
-      );
-      lastTail = tail;
-      path = bubblePath(
-        size,
-        tail,
-        radius: _radius,
-        length: TailedBubble.tailLength,
-        halfWidth: TailedBubble.tailHalfWidth,
-        target: local,
-      );
-    }
+    final local = target == null ? null : target - localToGlobal(Offset.zero);
+    final tail = local == null
+        ? null
+        : bubbleTail(
+            Offset.zero & size,
+            local,
+            radius: _radius,
+            halfWidth: TailedBubble.tailHalfWidth,
+            axis: _axis,
+          );
+    lastTail = tail;
+    var path = bubblePath(
+      size,
+      tail,
+      radius: _radius,
+      length: TailedBubble.tailLength,
+      target: local ?? Offset.zero,
+    );
     path = path.shift(offset);
     canvas
       ..drawPath(path, BoxShadow(color: _shadowColor, blurRadius: 4).toPaint())

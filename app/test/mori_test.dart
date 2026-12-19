@@ -606,14 +606,12 @@ void main() {
     // Not covering Mori.
     final sprite = t.getRect(find.byType(Image));
     expect(bubble.overlaps(sprite), isFalse, reason: '$bubble over $sprite');
-    // Its tail on the side toward Mori's head, between the corners (this
-    // test's window does not run the fade-in, so it is not painted here).
-    final tail = bubbleTail(
-      bubble,
-      Offset(sprite.center.dx, sprite.top + sprite.height * 0.3),
-      radius: 12,
-      halfWidth: TailedBubble.tailHalfWidth,
-    );
+    // Its tail, as painted: on the side toward Mori, between the corners.
+    // The fade-in's clock starts with the frame after the tap's.
+    await t.pump(const Duration(milliseconds: 300));
+    final tail = t
+        .renderObject<RenderTailedBubble>(find.byType(TailedBubble))
+        .lastTail!;
     expect(tail.side, AxisDirection.left);
     expect(tail.at, inInclusiveRange(17, bubble.height - 17));
   });

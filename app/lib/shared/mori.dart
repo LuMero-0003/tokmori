@@ -907,6 +907,7 @@ class _MoriState extends State<Mori>
                             final main = _mainText();
                             return _Bubble(
                               target: head,
+                              beside: !widget.roam,
                               text: main,
                               label: _shownText ?? widget.summary,
                               extra: _extra,
@@ -1097,6 +1098,7 @@ class _BubbleLayout extends SingleChildLayoutDelegate {
 class _Bubble extends StatelessWidget {
   const _Bubble({
     required this.target,
+    required this.beside,
     required this.text,
     required this.label,
     required this.letters,
@@ -1107,6 +1109,9 @@ class _Bubble extends StatelessWidget {
 
   /// Mori's head, where the tail points (global coordinates).
   final Offset target;
+
+  /// Placed beside Mori (the widget), not above or below it.
+  final bool beside;
 
   /// The main text as shown; [label] is what screen readers get, whole
   /// from the start.
@@ -1172,6 +1177,7 @@ class _Bubble extends StatelessWidget {
       excludeSemantics: true,
       child: TailedBubble(
         target: target,
+        axis: beside ? Axis.horizontal : Axis.vertical,
         color: palette.card,
         borderColor: TokColors.accent.withValues(alpha: 0.6),
         shadowColor: palette.shadow,
