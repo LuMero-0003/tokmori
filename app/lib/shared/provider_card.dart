@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
@@ -70,6 +72,7 @@ class ProviderCard extends StatefulWidget {
     this.onRefresh,
     this.refreshing = false,
     this.onSecondaryTap,
+    this.failPulse,
   }) : assert(snapshot != null || provider != null),
        _provider = provider;
 
@@ -108,15 +111,61 @@ class ProviderCard extends StatefulWidget {
   /// Right-click on the card, at this global position.
   final ValueChanged<Offset>? onSecondaryTap;
 
+  /// Changes when a manual refresh ended with this provider still failing:
+  /// the status line pulses once (not under reduced motion).
+  final int? failPulse;
+
   ProviderId get provider => snapshot?.provider ?? _provider!;
 
   @override
   State<ProviderCard> createState() => _ProviderCardState();
 }
 
-class _ProviderCardState extends State<ProviderCard> {
+class _ProviderCardState extends State<ProviderCard>
+    with SingleTickerProviderStateMixin {
   bool _hover = false;
   bool _pressed = false;
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: _pulseLength,
+  );
+  static const _pulseLength = Duration(milliseconds: 720);
+
+  @override
+  void didUpdateWidget(ProviderCard old) {
+    super.didUpdateWidget(old);
+    final s = widget.snapshot?.status;
+    if (widget.failPulse != null &&
+        widget.failPulse != old.failPulse &&
+        (s == SnapshotStatus.error || s == SnapshotStatus.stale) &&
+        !Motion.reduced(context)) {
+      _pulse.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  /// The status line, under a tint that rises and fades once per pulse.
+  Widget _pulsed(Widget child) => AnimatedBuilder(
+    animation: _pulse,
+    child: child,
+    builder: (context, child) => DecoratedBox(
+      key: const ValueKey('status-pulse'),
+      decoration: BoxDecoration(
+        color: TokColors.accent.withValues(
+          alpha: _pulse.isAnimating
+              ? 0.18 * math.sin(math.pi * _pulse.value)
+              : 0,
+        ),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: child,
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -206,16 +255,18 @@ class _ProviderCardState extends State<ProviderCard> {
       );
     } else if (!hasValues) {
       rows.add(
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Text(
-            copy!.detail,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 13,
-              height: 18 / 13,
-              fontWeight: FontWeight.w600,
-              color: palette.mutedText,
+        _pulsed(
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Text(
+              copy!.detail,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                height: 18 / 13,
+                fontWeight: FontWeight.w600,
+                color: palette.mutedText,
+              ),
             ),
           ),
         ),
@@ -276,7 +327,13 @@ class _ProviderCardState extends State<ProviderCard> {
       }
       if (copy != null) {
         rows.add(
-          _StatusLine(icon: copy.icon, title: copy.title, detail: copy.detail),
+          _pulsed(
+            _StatusLine(
+              icon: copy.icon,
+              title: copy.title,
+              detail: copy.detail,
+            ),
+          ),
         );
       }
     }

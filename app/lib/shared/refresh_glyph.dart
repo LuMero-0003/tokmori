@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +8,10 @@ import 'motion.dart';
 /// `refresh_rounded` that turns clockwise (one turn per [Motion.spin]) while
 /// [busy], then settles on the nearest upright position in [Motion.tap].
 /// Under reduced motion a still hourglass stands in while busy.
+///
+/// With [confirm] a check stands in for [confirmShown] once busy ends (a
+/// manual refresh finished); it pops in, or just appears under reduced
+/// motion.
 class RefreshGlyph extends StatefulWidget {
   const RefreshGlyph({
     super.key,
@@ -14,9 +19,13 @@ class RefreshGlyph extends StatefulWidget {
     this.size = 24,
     this.color,
     this.idleIcon = Icons.refresh_rounded,
+    this.confirm = false,
   });
 
+  static const confirmShown = Duration(milliseconds: 900);
+
   final bool busy;
+  final bool confirm;
   final double size;
   final Color? color;
 
@@ -34,6 +43,8 @@ class _RefreshGlyphState extends State<RefreshGlyph>
     duration: Motion.spin,
   );
   bool _reduced = false;
+  bool _confirming = false;
+  Timer? _confirmEnd;
 
   @override
   void didChangeDependencies() {
@@ -45,7 +56,22 @@ class _RefreshGlyphState extends State<RefreshGlyph>
   @override
   void didUpdateWidget(RefreshGlyph old) {
     super.didUpdateWidget(old);
-    if (old.busy != widget.busy) _sync();
+    if (old.busy != widget.busy) {
+      if (old.busy && widget.confirm) {
+        _confirmEnd?.cancel();
+        _confirming = true;
+        _c
+          ..stop()
+          ..value = 0;
+        _confirmEnd = Timer(RefreshGlyph.confirmShown, () {
+          if (mounted) setState(() => _confirming = false);
+        });
+      } else if (widget.busy) {
+        _confirmEnd?.cancel();
+        _confirming = false;
+      }
+      _sync();
+    }
   }
 
   void _sync() {
@@ -71,6 +97,7 @@ class _RefreshGlyphState extends State<RefreshGlyph>
 
   @override
   void dispose() {
+    _confirmEnd?.cancel();
     _c.dispose();
     super.dispose();
   }
@@ -86,6 +113,35 @@ class _RefreshGlyphState extends State<RefreshGlyph>
         semanticLabel: '갱신 중',
       );
     }
+    final Widget glyph;
+    if (_confirming) {
+      final check = Icon(
+        Icons.check_rounded,
+        key: const ValueKey('done'),
+        size: widget.size,
+        color: color,
+        semanticLabel: '갱신 완료',
+      );
+      glyph = _reduced
+          ? check
+          : TweenAnimationBuilder<double>(
+              key: const ValueKey('done'),
+              tween: Tween(begin: 0.6, end: 1),
+              duration: Motion.base,
+              curve: Motion.enter,
+              builder: (_, v, child) => Transform.scale(scale: v, child: child),
+              child: check,
+            );
+    } else {
+      glyph = KeyedSubtree(key: const ValueKey('spin'), child: _spinner(color));
+    }
+    return AnimatedSwitcher(
+      duration: _reduced ? Duration.zero : Motion.fast,
+      child: glyph,
+    );
+  }
+
+  Widget _spinner(Color? color) {
     return RepaintBoundary(
       child: AnimatedBuilder(
         animation: _c,

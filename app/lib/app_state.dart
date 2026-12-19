@@ -154,6 +154,33 @@ final snapshotsProvider = StreamProvider<Map<ProviderId, ProviderSnapshot>>((
   return out.stream;
 });
 
+/// How the last manual refresh ended: which providers still failed
+/// (status line pulses once). [seq] tells one refresh from the next.
+typedef RefreshOutcome = ({int seq, Set<ProviderId> failed});
+
+class RefreshOutcomes extends Notifier<RefreshOutcome?> {
+  var _seq = 0;
+
+  @override
+  RefreshOutcome? build() => null;
+
+  void report(Iterable<ProviderId> ids) {
+    final current = ref.read(pollerProvider).current;
+    state = (
+      seq: ++_seq,
+      failed: {
+        for (final id in ids)
+          if (current[id]?.status
+              case SnapshotStatus.error || SnapshotStatus.stale)
+            id,
+      },
+    );
+  }
+}
+
+final refreshOutcomeProvider =
+    NotifierProvider<RefreshOutcomes, RefreshOutcome?>(RefreshOutcomes.new);
+
 /// The one manual refresh in flight, shared by the header button, the tray
 /// and the widget menu (motion spec §5). True from the request until the
 /// later of the refresh finishing and [minShown]; repeats are ignored.
@@ -173,6 +200,11 @@ class Refreshing extends Notifier<bool> {
       ]);
     } finally {
       state = false;
+    }
+    if (ref.mounted) {
+      ref
+          .read(refreshOutcomeProvider.notifier)
+          .report(ref.read(pollerProvider).current.keys);
     }
   }
 }
@@ -203,6 +235,7 @@ class ProviderRefreshing extends Notifier<Set<ProviderId>> {
     } finally {
       if (identical(_runs[id], token)) forget(id);
     }
+    if (ref.mounted) ref.read(refreshOutcomeProvider.notifier).report([id]);
   }
 
   /// Drops [id]'s refresh (the provider was turned off; the poller no

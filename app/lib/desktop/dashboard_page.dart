@@ -258,7 +258,11 @@ class _Header extends ConsumerWidget {
             IconButton(
               tooltip: busy ? '갱신 중' : '새로고침 (F5)',
               onPressed: onRefresh,
-              icon: RefreshGlyph(busy: busy, color: palette.text),
+              icon: RefreshGlyph(
+                busy: busy,
+                color: palette.text,
+                confirm: true,
+              ),
             ),
             if (onOpenSettings != null)
               IconButton(
@@ -343,6 +347,7 @@ class _CardsState extends ConsumerState<_Cards> {
     final snaps = ref.watch(snapshotsProvider).value ?? const {};
     final allBusy = ref.watch(refreshingProvider);
     final busy = ref.watch(providerRefreshingProvider);
+    final outcome = ref.watch(refreshOutcomeProvider);
     final compact = widget.compact;
     final pad = compact ? 16.0 : 20.0;
 
@@ -404,6 +409,10 @@ class _CardsState extends ConsumerState<_Cards> {
                           fillDelay: Motion.step * (start + i),
                           legendHeight: legendHeightFor(extras),
                           refreshing: allBusy || busy.contains(ids[i]),
+                          failPulse:
+                              outcome != null && outcome.failed.contains(ids[i])
+                              ? outcome.seq
+                              : null,
                           onRefresh: () => _refreshOne(ids[i]),
                           onSecondaryTap: (at) => _cardMenu(ids[i], at),
                         ),
