@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:nativeapi/nativeapi.dart' as na;
@@ -90,7 +91,9 @@ Rect? fitToWorkAreas(
 }
 
 /// The widget back at its default size ([widgetSize]), its top left
-/// corner kept where possible, fully on screen.
+/// corner kept where possible, fully inside a work area: the one the
+/// widget overlapped most before, or the nearest one when it was on none
+/// (a monitor since removed).
 Rect resetWidgetRect(Rect current, Iterable<Rect> workAreas) {
   final r = Rect.fromLTWH(
     current.left,
@@ -98,7 +101,36 @@ Rect resetWidgetRect(Rect current, Iterable<Rect> workAreas) {
     widgetSize.width,
     widgetSize.height,
   );
-  return fitToWorkAreas(r, workAreas, keepAspect: true) ?? r;
+  Rect? area;
+  var best = 0.0;
+  for (final a in workAreas) {
+    final o = a.intersect(current);
+    if (o.width <= 0 || o.height <= 0) continue;
+    if (o.width * o.height > best) {
+      best = o.width * o.height;
+      area = a;
+    }
+  }
+  if (area == null) {
+    var nearest = double.infinity;
+    for (final a in workAreas) {
+      final d = (a.center - current.center).distance;
+      if (d < nearest) {
+        nearest = d;
+        area = a;
+      }
+    }
+  }
+  if (area == null) return r;
+  // Into that area first, so the fit below keeps it there (and shrinks it
+  // only when the area is smaller than the widget).
+  final moved = Rect.fromLTWH(
+    r.left.clamp(area.left, math.max(area.left, area.right - r.width)),
+    r.top.clamp(area.top, math.max(area.top, area.bottom - r.height)),
+    r.width,
+    r.height,
+  );
+  return fitToWorkAreas(moved, [area], keepAspect: true) ?? moved;
 }
 
 /// Whether the window is somewhere else than where a mode switch put it

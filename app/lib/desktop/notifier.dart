@@ -18,59 +18,122 @@ const alertMuteKey = 'alerts.muteUntil';
 const alertMuteSpan = Duration(hours: 1);
 
 /// The menu item: what it does now, or how long the pause still lasts.
-String alertMuteLabel(DateTime? until, DateTime now) {
-  if (until == null || !until.isAfter(now)) return '알림 1시간 끄기';
-  final minutes = (until.difference(now).inSeconds / 60).ceil();
+String alertMuteLabel(Duration? left) {
+  if (left == null || left <= Duration.zero) return '알림 1시간 끄기';
+  final minutes = (left.inSeconds / 60).ceil();
   return '알림 끔 · $minutes분 남음';
 }
 
-/// "알림 1시간 끄기": the end of the pause, or null. The end is an absolute
-/// time, so a restart keeps it; it turns itself off when it is reached.
-/// Alerts crossed meanwhile are recorded but not sent (see
-/// [AlertService.onSnapshots]), so nothing piles up for the end.
+/// Whether alerts are sent now: on in the settings and not paused.
+bool alertsAllowed({required bool enabled, required AlertMute mute}) =>
+    enabled && !mute.active;
+
+/// Time that only moves forward (not with the wall clock).
+final monotonicProvider = Provider<Duration Function()>((ref) {
+  final watch = Stopwatch()..start();
+  return () => watch.elapsed;
+});
+
+/// "알림 1시간 끄기": the wall-clock end of the pause (for display), or
+/// null.
+///
+/// While running, the pause lasts [alertMuteSpan] of monotonic time, so
+/// changing the system clock neither ends nor extends it. The absolute end
+/// is saved only for a restart (at most [alertMuteSpan] from then), and is
+/// rewritten when the wall clock moved ([sync]). Alerts crossed meanwhile
+/// are recorded but not sent (see [AlertService.onSnapshots]), so nothing
+/// piles up for the end.
 class AlertMute extends Notifier<DateTime?> {
   Timer? _end;
+  Duration? _endMono;
 
   SharedPreferences get _prefs => ref.read(sharedPrefsProvider);
+  DateTime _now() => ref.read(clockProvider)();
+  Duration _mono() => ref.read(monotonicProvider)();
 
   @override
   DateTime? build() {
     ref.onDispose(() => _end?.cancel());
+    _endMono = null;
     final raw = readStringPref(_prefs, alertMuteKey);
     final until = raw == null ? null : DateTime.tryParse(raw);
-    if (until == null || !until.isAfter(ref.read(clockProvider)())) {
+    var left = until?.difference(_now());
+    if (left == null || left <= Duration.zero) {
       if (raw != null) unawaited(_prefs.remove(alertMuteKey));
       return null;
     }
-    _schedule(until);
-    return until;
+    // Saved before the clock went back: never more than a whole pause.
+    final clamped = left > alertMuteSpan;
+    return _start(clamped ? alertMuteSpan : left, save: clamped);
   }
 
-  bool get muted => state != null;
+  /// Pause time left; null when not paused.
+  Duration? get left {
+    final end = _endMono;
+    if (end == null) return null;
+    final l = end - _mono();
+    return l > Duration.zero ? l : Duration.zero;
+  }
 
-  /// Off for an hour, or back on when already off.
+  /// Paused right now (ends a pause whose time is up).
+  bool get active {
+    sync();
+    return _endMono != null;
+  }
+
+  /// Off for an hour, or back on when paused.
   void toggle() {
-    _end?.cancel();
-    if (state != null) {
-      state = null;
-      unawaited(_prefs.remove(alertMuteKey));
+    if (active) {
+      _stop();
+    } else {
+      state = _start(alertMuteSpan, save: true);
+    }
+  }
+
+  /// Ends a finished pause; after a wall-clock change, moves the displayed
+  /// and saved end to now + time left.
+  void sync() {
+    final l = left;
+    if (l == null) return;
+    if (l <= Duration.zero) {
+      _stop();
       return;
     }
-    final until = ref.read(clockProvider)().add(alertMuteSpan);
-    state = until;
-    unawaited(_prefs.setString(alertMuteKey, until.toUtc().toIso8601String()));
-    _schedule(until);
+    final end = _now().add(l);
+    final shown = state;
+    if (shown == null ||
+        end.difference(shown).abs() > const Duration(minutes: 1)) {
+      state = end;
+      _save(end);
+    }
   }
 
-  void _schedule(DateTime until) {
+  DateTime _start(Duration left, {required bool save}) {
+    _endMono = _mono() + left;
+    final end = _now().add(left);
+    if (save) _save(end);
     _end?.cancel();
-    final left = until.difference(ref.read(clockProvider)());
-    _end = Timer(left.isNegative ? Duration.zero : left, () {
-      if (!ref.mounted) return;
-      state = null;
-      unawaited(_prefs.remove(alertMuteKey));
-    });
+    _end = Timer(left, _onTimer);
+    return end;
   }
+
+  void _onTimer() {
+    if (!ref.mounted) return;
+    sync();
+    // Timers may fire a little early: wait out the rest.
+    final l = left;
+    if (l != null && l > Duration.zero) _end = Timer(l, _onTimer);
+  }
+
+  void _stop() {
+    _end?.cancel();
+    _endMono = null;
+    state = null;
+    unawaited(_prefs.remove(alertMuteKey));
+  }
+
+  void _save(DateTime end) =>
+      unawaited(_prefs.setString(alertMuteKey, end.toUtc().toIso8601String()));
 }
 
 final alertMuteProvider = NotifierProvider<AlertMute, DateTime?>(AlertMute.new);

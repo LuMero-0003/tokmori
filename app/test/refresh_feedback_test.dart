@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -78,6 +80,26 @@ void main() {
     expect(c.read(refreshOutcomeProvider)!.failed, {ProviderId.codex});
   });
 
+  test('a forgotten per-card refresh reports nothing', () async {
+    final gate = Completer<void>();
+    final poller = UsagePoller(
+      collectors: [_Gated(failed(codexSnap()), gate.future)],
+    );
+    addTearDown(poller.dispose);
+    final c = ProviderContainer(
+      overrides: [pollerProvider.overrideWithValue(poller)],
+    );
+    addTearDown(c.dispose);
+    final run = c
+        .read(providerRefreshingProvider.notifier)
+        .run(ProviderId.codex);
+    // Turned off meanwhile.
+    c.read(providerRefreshingProvider.notifier).forget(ProviderId.codex);
+    gate.complete();
+    await run;
+    expect(c.read(refreshOutcomeProvider), isNull);
+  });
+
   for (final reduced in [false, true]) {
     testWidgets('a failed card pulses its status line once '
         '(reduced: $reduced)', (t) async {
@@ -114,5 +136,18 @@ void main() {
       await t.pump(const Duration(milliseconds: 100));
       expect(alpha(), 0);
     });
+  }
+}
+
+class _Gated implements UsageCollector {
+  _Gated(this.snapshot, this.gate);
+  final ProviderSnapshot snapshot;
+  final Future<void> gate;
+  @override
+  ProviderId get id => snapshot.provider;
+  @override
+  Future<ProviderSnapshot> collect({ProviderSnapshot? previous}) async {
+    await gate;
+    return snapshot;
   }
 }

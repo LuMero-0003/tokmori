@@ -268,7 +268,10 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       },
       thresholds: settings.thresholds,
       // Paused: crossings are still recorded, so none arrive afterwards.
-      notify: settings.notifications && ref.read(alertMuteProvider) == null,
+      notify: alertsAllowed(
+        enabled: settings.notifications,
+        mute: ref.read(alertMuteProvider.notifier),
+      ),
     );
   }
 
@@ -697,9 +700,9 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     final settings = ref.read(settingsProvider);
     final snaps = ref.read(snapshotsProvider).value ?? const {};
     t.setTooltip(trayTooltip(snaps, settings.visibleProviders));
-    final until = ref.read(alertMuteProvider);
-    final now = ref.read(clockProvider)();
-    t.setMute(alertMuteLabel(until, now), on: until != null);
+    final mute = ref.read(alertMuteProvider.notifier);
+    final on = mute.active;
+    t.setMute(alertMuteLabel(on ? mute.left : null), on: on);
   }
 
   /// Keeps the minutes left in the tray menu current while alerts are
@@ -724,7 +727,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     final p = dark ? TokPalette.dark : TokPalette.light;
     const refresh = 1, desktop = 2, top = 3, lock = 4, dashboard = 5, quit = 6;
     const remaining = 7, mute = 8, resetSize = 9;
-    final muteUntil = ref.read(alertMuteProvider);
+    final pause = ref.read(alertMuteProvider.notifier);
+    final muted = pause.active;
     final int? id;
     try {
       id = await _shell.showMenu(
@@ -739,9 +743,9 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
           ),
           PopupItem(
             mute,
-            alertMuteLabel(muteUntil, ref.read(clockProvider)()),
+            alertMuteLabel(muted ? pause.left : null),
             icon: 0xE7ED,
-            checked: muteUntil != null,
+            checked: muted,
           ),
           const PopupItem.separator(),
           PopupItem(
@@ -883,7 +887,10 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
           _maybeAutoUpdate();
         }
       });
-      ref.listen(appVisibleProvider, (_, _) => _maybeAutoUpdate());
+      ref.listen(appVisibleProvider, (_, _) {
+        _maybeAutoUpdate();
+        ref.read(alertMuteProvider.notifier).sync();
+      });
       ref.listen(alertMuteProvider, (_, until) => _syncMuteTicker(until));
     }
 
@@ -962,10 +969,16 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         // has focus; a page pushed over it has its own keys).
         : CallbackShortcuts(
             bindings: {
-              const SingleActivator(LogicalKeyboardKey.f5): () =>
+              const SingleActivator(
+                LogicalKeyboardKey.f5,
+                includeRepeats: false,
+              ): () =>
                   unawaited(ref.read(refreshingProvider.notifier).run()),
-              const SingleActivator(LogicalKeyboardKey.comma, control: true):
-                  _openSettings,
+              const SingleActivator(
+                LogicalKeyboardKey.comma,
+                control: true,
+                includeRepeats: false,
+              ): _openSettings,
             },
             child: Focus(
               autofocus: true,

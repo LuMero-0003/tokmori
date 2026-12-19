@@ -141,10 +141,19 @@ void main() {
   testWidgets('dashboard shortcuts: F5, Ctrl+, and Esc', (t) async {
     final collectors = await pumpApp(t, const Size(900, 560), const Settings());
     final before = [for (final c in collectors) c.calls];
-    await t.sendKeyEvent(LogicalKeyboardKey.f5);
+    // Held down: key repeats do not start more refreshes.
+    // Each wait outlasts a refresh (Refreshing.minShown), so a repeat
+    // that acted would start a new one.
+    await t.sendKeyDownEvent(LogicalKeyboardKey.f5);
+    await t.pump(const Duration(seconds: 1));
+    for (var r = 0; r < 3; r++) {
+      await t.sendKeyRepeatEvent(LogicalKeyboardKey.f5);
+      await t.pump(const Duration(seconds: 1));
+    }
+    await t.sendKeyUpEvent(LogicalKeyboardKey.f5);
     await t.pumpAndSettle();
     for (var i = 0; i < collectors.length; i++) {
-      expect(collectors[i].calls, greaterThan(before[i]));
+      expect(collectors[i].calls, before[i] + 1);
     }
     await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await t.sendKeyEvent(LogicalKeyboardKey.comma);

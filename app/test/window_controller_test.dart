@@ -110,6 +110,26 @@ void main() {
         const Rect.fromLTWH(100, 200, 320, 120),
       );
     });
+    test('a widget hanging off the left edge stays visible', () {
+      // 240 px of a 640 px widget were visible at x = -400.
+      expect(
+        resetWidgetRect(const Rect.fromLTWH(-400, 300, 640, 240), [primary]),
+        const Rect.fromLTWH(0, 300, 320, 120),
+      );
+    });
+    test('on a monitor that is gone: moved to the nearest one', () {
+      expect(
+        resetWidgetRect(const Rect.fromLTWH(3400, 100, 640, 240), [
+          primary,
+          right,
+        ]),
+        const Rect.fromLTWH(2880, 100, 320, 120),
+      );
+      expect(
+        resetWidgetRect(const Rect.fromLTWH(3400, 100, 640, 240), [primary]),
+        const Rect.fromLTWH(1600, 100, 320, 120),
+      );
+    });
     test('kept on screen', () {
       expect(
         resetWidgetRect(const Rect.fromLTWH(1700, 980, 200, 75), [primary]),

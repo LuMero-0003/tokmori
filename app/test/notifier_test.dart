@@ -98,86 +98,126 @@ void main() {
 
   group('알림 1시간 끄기', () {
     test('labels say what is left', () {
-      expect(alertMuteLabel(null, fixedNow), '알림 1시간 끄기');
-      expect(
-        alertMuteLabel(fixedNow.add(const Duration(minutes: 37)), fixedNow),
-        '알림 끔 · 37분 남음',
-      );
+      expect(alertMuteLabel(null), '알림 1시간 끄기');
+      expect(alertMuteLabel(const Duration(minutes: 37)), '알림 끔 · 37분 남음');
       // Rounded up: never "0분".
-      expect(
-        alertMuteLabel(fixedNow.add(const Duration(seconds: 20)), fixedNow),
-        '알림 끔 · 1분 남음',
-      );
-      expect(
-        alertMuteLabel(fixedNow.subtract(const Duration(minutes: 1)), fixedNow),
-        '알림 1시간 끄기',
-      );
+      expect(alertMuteLabel(const Duration(seconds: 20)), '알림 끔 · 1분 남음');
+      expect(alertMuteLabel(Duration.zero), '알림 1시간 끄기');
     });
 
-    testWidgets('mutes for an hour, persists, ends by itself', (t) async {
+    late SharedPreferences prefs;
+    late DateTime wall;
+    late Duration mono;
+    setUp(() async {
       SharedPreferences.setMockInitialValues({});
-      final prefs = await SharedPreferences.getInstance();
-      var now = fixedNow;
-      ProviderContainer make() {
-        final c = ProviderContainer(
-          overrides: [
-            sharedPrefsProvider.overrideWithValue(prefs),
-            clockProvider.overrideWithValue(() => now),
-          ],
-        );
-        addTearDown(c.dispose);
-        return c;
-      }
-
-      final c = make();
-      expect(c.read(alertMuteProvider), isNull);
-      c.read(alertMuteProvider.notifier).toggle();
-      final until = fixedNow.add(alertMuteSpan);
-      expect(c.read(alertMuteProvider), until);
-      expect(
-        readStringPref(prefs, alertMuteKey),
-        until.toUtc().toIso8601String(),
+      prefs = await SharedPreferences.getInstance();
+      wall = fixedNow;
+      mono = Duration.zero;
+    });
+    ProviderContainer make() {
+      final c = ProviderContainer(
+        overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
+          clockProvider.overrideWithValue(() => wall),
+          monotonicProvider.overrideWithValue(() => mono),
+        ],
       );
-      // A restart 20 minutes later keeps the same end.
-      now = fixedNow.add(const Duration(minutes: 20));
-      final c2 = make();
-      expect(c2.read(alertMuteProvider), until);
-      // At the end it turns itself off and forgets the time.
-      now = until;
-      await t.pump(const Duration(minutes: 40));
-      expect(c2.read(alertMuteProvider), isNull);
-      expect(readStringPref(prefs, alertMuteKey), isNull);
+      addTearDown(c.dispose);
+      return c;
+    }
+
+    String? saved() => readStringPref(prefs, alertMuteKey);
+
+    testWidgets('an hour of running time, whatever the wall clock does', (
+      t,
+    ) async {
+      final c = make();
+      final mute = c.read(alertMuteProvider.notifier);
+      expect(mute.active, isFalse);
+      mute.toggle();
+      expect(mute.active, isTrue);
+      expect(saved(), fixedNow.add(alertMuteSpan).toUtc().toIso8601String());
+      // 10 minutes later the clock jumps 2 hours ahead: still 50 left, and
+      // the end kept for a restart follows the clock.
+      mono = const Duration(minutes: 10);
+      wall = fixedNow.add(const Duration(hours: 2, minutes: 10));
+      await t.pump(const Duration(minutes: 10));
+      expect(mute.active, isTrue);
+      expect(mute.left, const Duration(minutes: 50));
+      expect(
+        saved(),
+        wall.add(const Duration(minutes: 50)).toUtc().toIso8601String(),
+      );
+      // Then 3 hours back: it still ends 60 minutes after it began.
+      wall = wall.subtract(const Duration(hours: 3));
+      mono = const Duration(minutes: 59);
+      await t.pump(const Duration(minutes: 49));
+      expect(mute.active, isTrue);
+      mono = const Duration(minutes: 60);
+      await t.pump(const Duration(minutes: 1));
+      expect(c.read(alertMuteProvider), isNull);
+      expect(mute.active, isFalse);
+      expect(saved(), isNull);
       // Toggling while muted turns it off at once.
-      c2.read(alertMuteProvider.notifier).toggle();
-      expect(c2.read(alertMuteProvider), isNotNull);
-      c2.read(alertMuteProvider.notifier).toggle();
-      expect(c2.read(alertMuteProvider), isNull);
-      expect(readStringPref(prefs, alertMuteKey), isNull);
-      // An end already past is dropped on start.
+      mute.toggle();
+      expect(mute.active, isTrue);
+      mute.toggle();
+      expect(mute.active, isFalse);
+      expect(saved(), isNull);
+    });
+
+    testWidgets('a restart keeps what is left, at most an hour', (t) async {
+      await prefs.setString(
+        alertMuteKey,
+        fixedNow.add(const Duration(minutes: 40)).toUtc().toIso8601String(),
+      );
+      expect(
+        make().read(alertMuteProvider.notifier).left,
+        const Duration(minutes: 40),
+      );
+      // Saved before the clock went back a day: no longer than an hour.
+      await prefs.setString(
+        alertMuteKey,
+        fixedNow.add(const Duration(days: 1)).toUtc().toIso8601String(),
+      );
+      expect(make().read(alertMuteProvider.notifier).left, alertMuteSpan);
+      // An end already past is dropped.
       await prefs.setString(alertMuteKey, fixedNow.toUtc().toIso8601String());
-      now = fixedNow.add(const Duration(minutes: 1));
-      expect(make().read(alertMuteProvider), isNull);
+      final c = make();
+      expect(c.read(alertMuteProvider.notifier).active, isFalse);
+      expect(saved(), isNull);
       await t.pump(const Duration(hours: 2));
     });
 
-    test('crossings while muted are not sent afterwards', () async {
-      SharedPreferences.setMockInitialValues({});
-      final prefs = await SharedPreferences.getInstance();
+    testWidgets('sending follows the pause', (t) async {
+      final c = make();
+      final mute = c.read(alertMuteProvider.notifier);
       final sent = <String>[];
       final service = AlertService(
         prefs: prefs,
         send: (title, body) async => sent.add(title),
         clock: () => fixedNow,
       );
-      final low = {ProviderId.codex: codexSnap(fiveHour: 50)};
-      service.onSnapshots(low, thresholds: const [80], notify: true);
-      sent.clear();
-      final high = {ProviderId.codex: codexSnap(fiveHour: 85)};
-      // Muted: notify is false, the crossing is still recorded.
-      service.onSnapshots(high, thresholds: const [80], notify: false);
+      void evaluate(Map<ProviderId, ProviderSnapshot> snaps) =>
+          service.onSnapshots(
+            snaps,
+            thresholds: const [80, 95],
+            notify: alertsAllowed(enabled: true, mute: mute),
+          );
+      evaluate({ProviderId.codex: codexSnap(fiveHour: 50)});
+      mute.toggle();
+      // Crossed while paused: recorded, not sent, and not sent afterwards.
+      evaluate({ProviderId.codex: codexSnap(fiveHour: 85)});
       expect(sent, isEmpty);
-      service.onSnapshots(high, thresholds: const [80], notify: true);
+      mono = alertMuteSpan;
+      await t.pump(alertMuteSpan);
+      expect(alertsAllowed(enabled: true, mute: mute), isTrue);
+      expect(alertsAllowed(enabled: false, mute: mute), isFalse);
+      evaluate({ProviderId.codex: codexSnap(fiveHour: 85)});
       expect(sent, isEmpty);
+      // A new crossing after the pause is sent.
+      evaluate({ProviderId.codex: codexSnap(fiveHour: 96)});
+      expect(sent, ['Codex 5시간 한도 95% 도달']);
     });
   });
 }

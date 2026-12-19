@@ -226,6 +226,7 @@ class ProviderRefreshing extends Notifier<Set<ProviderId>> {
     if (state.contains(id)) return;
     final token = Object();
     _runs[id] = token;
+    var current = false;
     state = {...state, id};
     try {
       await Future.wait([
@@ -233,9 +234,13 @@ class ProviderRefreshing extends Notifier<Set<ProviderId>> {
         Future<void>.delayed(Refreshing.minShown),
       ]);
     } finally {
-      if (identical(_runs[id], token)) forget(id);
+      current = identical(_runs[id], token);
+      if (current) forget(id);
     }
-    if (ref.mounted) ref.read(refreshOutcomeProvider.notifier).report([id]);
+    // A forgotten run (the provider was turned off) shows no outcome.
+    if (current && ref.mounted) {
+      ref.read(refreshOutcomeProvider.notifier).report([id]);
+    }
   }
 
   /// Drops [id]'s refresh (the provider was turned off; the poller no

@@ -53,8 +53,11 @@ Route<void> settingsRoute({
   reverseTransitionDuration: reduced ? Duration.zero : Motion.base,
   pageBuilder: (context, _, _) => CallbackShortcuts(
     bindings: {
-      const SingleActivator(LogicalKeyboardKey.escape): () =>
-          Navigator.of(context).maybePop(),
+      const SingleActivator(
+        LogicalKeyboardKey.escape,
+        includeRepeats: false,
+      ): () => Navigator.of(context)
+          .maybePop(),
     },
     child: FocusScope(autofocus: true, child: builder(context)),
   ),
