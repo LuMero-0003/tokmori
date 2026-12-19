@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -18,11 +19,14 @@ import 'package:tokmori/desktop/opencode_ui.dart';
 import 'package:tokmori/desktop/secret_store.dart';
 import 'package:tokmori/opencode_state.dart';
 import 'package:tokmori/settings.dart';
+import 'package:tokmori/shared/balance_strip.dart';
+import 'package:tokmori/shared/mori.dart';
 import 'package:tokmori/shared/summary.dart';
 import 'package:tokmori/shared/theme.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'support/fixtures.dart';
+import 'support/mori_fixture.dart';
 
 const marker = 'oc_sk_MARKER0123456789abcdef';
 
@@ -301,6 +305,7 @@ void main() {
   });
 
   group('I-6: small cards and the key dialog at larger text', () {
+    final manifest = loadMoriManifest();
     ProviderSnapshot failed(ProviderId id, SnapshotStatus s, String m) =>
         ProviderSnapshot(
           provider: id,
@@ -341,6 +346,8 @@ void main() {
             SnapshotStatus.needsLogin,
             openCodeGoNotSubscribedMessage,
           ),
+          // The balance strip under the rings (review 2 M-6).
+          ProviderId.deepseek: dsSnap(),
         };
         final collectors = [for (final s in snaps.values) FakeCollector(s)];
         final poller = UsagePoller(collectors: collectors, initial: snaps);
@@ -358,8 +365,17 @@ void main() {
               theme: tokTheme(Brightness.light),
               home: DashboardPage(
                 providers: snaps.keys.toList(),
-                // The Mori strip's height, as in main.
-                bottom: (h) => SizedBox(height: h),
+                // Mori as in main (review 2 M-6: not a stand-in).
+                bottom: (h) => Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 160, 0),
+                  child: Mori(
+                    stage: MoriStage.calm,
+                    summary: '사용량을 가져오지 못했어요',
+                    height: math.min(72, h),
+                    manifest: manifest,
+                    random: math.Random(1),
+                  ),
+                ),
                 banner: const SizedBox(height: 48),
                 bannerShown: true,
               ),
@@ -369,6 +385,8 @@ void main() {
         await t.pump(const Duration(seconds: 2));
         await t.pump(const Duration(seconds: 2));
         expect(t.takeException(), isNull, reason: 'no overflow');
+        expect(find.byType(Mori), findsOneWidget);
+        expect(find.byType(BalanceStrip), findsOneWidget);
       });
     }
 
@@ -495,11 +513,16 @@ void main() {
       expect(f.write('x' * (maxSecretBytes + 1)), isFalse);
       expect(f.exists, isFalse);
       if (Platform.isWindows) {
+        final codec = DpapiCodec('tokmori-test-a');
         final big = Uint8List(maxSecretBytes + 1);
-        expect(DpapiCodec('tokmori-test-a').protect(big), isNull);
-        expect(DpapiCodec('tokmori-test-a').unprotect(big), isNull);
-        final ok = DpapiCodec('tokmori-test-a').protect(Uint8List(16));
-        expect(ok, isNotNull);
+        expect(codec.protect(big), isNull);
+        // A real sealed value, then the same past the sealed size limit
+        // (review 2 M-6): DPAPI itself would still open it (it ignores
+        // what follows the blob), so only the limit refuses it.
+        final sealed = codec.protect(Uint8List.fromList([1, 2, 3]))!;
+        expect(codec.unprotect(sealed), [1, 2, 3]);
+        final padded = Uint8List(maxSecretBytes + 1024 + 1)..setAll(0, sealed);
+        expect(codec.unprotect(padded), isNull);
       }
     });
   });

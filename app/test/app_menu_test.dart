@@ -3,7 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tokmori/desktop/native_shell.dart';
 import 'package:tokmori/settings.dart';
 import 'package:tokmori/shared/app_menu.dart';
+import 'package:tokmori/shared/provider_meta.dart';
 import 'package:tokmori/shared/summary.dart';
+import 'package:tokmori/shared/usage_ring.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'support/fixtures.dart';
@@ -237,21 +239,24 @@ void main() {
         fetchedAt: fixedNow,
         status: SnapshotStatus.stale,
       );
-      final tip = trayTooltip(
-        {...allSnaps(), ProviderId.opencodeGo: long},
-        [...ProviderId.values],
-      );
+      final snaps = {...allSnaps(), ProviderId.opencodeGo: long};
+      final tip = trayTooltip(snaps, [...ProviderId.values]);
       expect(tip.length, lessThanOrEqualTo(127));
       final lines = tip.split('\n');
-      final full = {
-        for (final id in ProviderId.values) id: providerLineFor(id),
-      };
-      for (final l in lines.skip(1)) {
-        expect(
-          l == '…' || l.startsWith('외 ') || full.values.any((f) => f(l)),
-          isTrue,
-          reason: l,
-        );
+      expect(lines.first, '토큰모리');
+      final allowed = allowedTooltipLines(snaps.values);
+      final rest = lines.skip(1).toList();
+      final more = rest.isNotEmpty && rest.last.startsWith('외 ')
+          ? rest.removeLast()
+          : null;
+      for (final l in rest) {
+        expect(allowed, contains(l), reason: 'a whole or short line: $l');
+      }
+      expect(rest.toSet(), hasLength(rest.length), reason: 'each once');
+      if (more != null) {
+        expect(more, '외 ${snaps.length - rest.length}개');
+      } else {
+        expect(rest, hasLength(snaps.length));
       }
     });
   });
@@ -432,12 +437,15 @@ void main() {
   });
 }
 
-/// Whether [line] starts with a provider's name (a whole line was kept).
-bool Function(String) providerLineFor(ProviderId id) =>
-    (line) => line.startsWith(switch (id) {
-      ProviderId.claude => 'Claude',
-      ProviderId.codex => 'Codex',
-      ProviderId.antigravity => 'Gemini',
-      ProviderId.deepseek => 'DeepSeek',
-      ProviderId.opencodeGo => 'OpenCode',
-    });
+/// Every line the tooltip may show for [snaps]: each provider's whole
+/// line, or its short one (name, shortest window, percent).
+Set<String> allowedTooltipLines(Iterable<ProviderSnapshot> snaps) => {
+  for (final s in snaps) ...[
+    providerLine(s),
+    switch (s.balances.isEmpty ? selectRings(s.windows).outer : null) {
+      final w? =>
+        '${providerName(s.provider)} ${w.label} ${percentText(w.usedPercent)}',
+      null => providerName(s.provider),
+    },
+  ],
+};

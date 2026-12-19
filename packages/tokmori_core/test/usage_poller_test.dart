@@ -441,29 +441,33 @@ void main() {
       poller.stop();
     });
 
-    test('clears the backoff of the old key', () async {
-      var fail = true;
+    test('clears the backoff of the old key (review 2 M-6)', () async {
+      // Always failing: only the backoff decides how often it is asked.
       final c = FakeCollector(
         ProviderId.opencodeGo,
-        (prev) async => fail
-            ? staleFrom(
-                ProviderId.opencodeGo,
-                prev,
-                SnapshotStatus.error,
-                'x',
-                DateTime.utc(2026),
-              )
-            : okSnap(ProviderId.opencodeGo, 5),
+        (prev) async => staleFrom(
+          ProviderId.opencodeGo,
+          prev,
+          SnapshotStatus.error,
+          'x',
+          DateTime.utc(2026),
+        ),
       );
-      final poller = UsagePoller(collectors: [c]);
-      await poller.refreshNow();
-      await poller.refreshNow();
-      fail = false;
+      final poller = UsagePoller(
+        collectors: [c],
+        interval: const Duration(milliseconds: 40),
+      );
+      for (var i = 0; i < 5; i++) {
+        await poller.refreshNow();
+      }
+      // Five failures: the next try would wait 40 ms * 2^5 (1.3 s).
       poller.start();
+      final before = c.calls;
       poller.reset(ProviderId.opencodeGo);
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(poller.current[ProviderId.opencodeGo]!.status, SnapshotStatus.ok);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
       poller.stop();
+      // From one failure again: asked at once, after 80 ms and 160 ms more.
+      expect(c.calls - before, greaterThanOrEqualTo(3));
     });
 
     test('a provider that is off stays off and is not collected', () async {
