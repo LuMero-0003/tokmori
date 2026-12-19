@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import '../models.dart';
@@ -157,6 +159,52 @@ Map<String, String> _headers(String key, String userAgent) => {
 /// windows of a readable 200. Never the body or the key.
 typedef _Answer = ({int? status, List<UsageWindow>? windows});
 
+const _noAnswer = (status: null, windows: null);
+
+/// A key's identity in memory: its SHA-256, never the key itself.
+String _digestOf(String key) => sha256.convert(utf8.encode(key)).toString();
+
+/// Why a key is not asked for a while.
+class _Wait {
+  _Wait(this.status, this.message, this.until);
+  final SnapshotStatus status;
+  final String message;
+  final DateTime until;
+}
+
+/// One request under way for one key. Whoever waits for it ([join]) can
+/// leave on their own (their cancel); the request is aborted only when the
+/// last one has left. [owner]: the consent ticket of the poll that started
+/// it (null for a check); a poll never joins a request whose grant has
+/// ended.
+class _Request {
+  _Request(this.digest, this.owner);
+
+  final String digest;
+  final ConsentTicket? owner;
+  final abort = Completer<void>();
+  late final Future<_Answer> answer;
+  int _waiting = 0;
+
+  bool get joinable => !abort.isCompleted && (owner == null || owner!.valid);
+
+  /// The answer, or null when [cancel] completes first.
+  Future<_Answer?> join(Future<void>? cancel) {
+    _waiting++;
+    final out = Completer<_Answer?>();
+    void leave(_Answer? a) {
+      if (out.isCompleted) return;
+      _waiting--;
+      if (a == null && _waiting == 0 && !abort.isCompleted) abort.complete();
+      out.complete(a);
+    }
+
+    answer.then(leave);
+    cancel?.then((_) => leave(null));
+    return out.future;
+  }
+}
+
 /// OpenCode Go usage limits (5시간, 주간, 월간) from the documented usage
 /// endpoint, with the user's own key.
 ///
@@ -165,14 +213,16 @@ typedef _Answer = ({int? status, List<UsageWindow>? windows});
 /// or deleted) stops: nothing is sent, a request in flight is aborted and
 /// its answer dropped.
 ///
-/// After a 401 the same key is not used for 30 minutes, after a 403 for
-/// 60; a different key asks at once. Only the key's hash is remembered,
-/// in memory.
+/// After a 401 a key is not used for 30 minutes, after a 403 for 60, by
+/// the polls and by [check] alike; each key has its own wait, so checking
+/// another key never lifts or replaces it. Keys are known by their SHA-256
+/// only, in memory.
 ///
 /// [check] (the key dialog) shares this state: a request for the same key
 /// already under way is joined rather than repeated, its refusal starts
-/// the same wait, and a working key's answer is the next poll's snapshot
-/// (within two minutes), so saving a key costs one request.
+/// the key's wait, and a working key's answer is the next poll's snapshot
+/// (within two minutes), so saving a key costs one request. A check that
+/// is cancelled changes nothing shared.
 class OpenCodeGoCollector implements UsageCollector {
   OpenCodeGoCollector({
     required this.client,
@@ -192,14 +242,20 @@ class OpenCodeGoCollector implements UsageCollector {
   final Duration httpTimeout;
   final DateTime Function() _clock;
 
-  /// The last refused key (hash only), why, and until when.
-  ({int hash, SnapshotStatus status, String message, DateTime until})? _wait;
+  /// Refused keys (by digest) and until when they are not asked.
+  final Map<String, _Wait> _waits = {};
 
-  /// The request under way (by key hash), shared by [check] and [collect].
-  ({int hash, Future<_Answer> answer})? _asking;
+  /// Requests under way, by key digest; shared by [check] and [collect].
+  final Map<String, _Request> _requests = {};
 
   /// The windows a successful [check] got, for the next [collect].
-  ({int hash, List<UsageWindow> windows, DateTime at})? _checked;
+  ({String digest, List<UsageWindow> windows, DateTime at})? _checked;
+
+  /// The wait of [digest] at [now], dropping waits that are over.
+  _Wait? _waitFor(String digest, DateTime now) {
+    _waits.removeWhere((_, w) => !now.isBefore(w.until));
+    return _waits[digest];
+  }
 
   @override
   ProviderId get id => ProviderId.opencodeGo;
@@ -232,17 +288,13 @@ class OpenCodeGoCollector implements UsageCollector {
           unreadable ? openCodeGoReenterMessage : openCodeGoNoKeyMessage,
         );
       }
-      final wait = _wait;
-      if (wait != null &&
-          wait.hash == key.hashCode &&
-          now.isBefore(wait.until)) {
-        return fail(wait.status, wait.message);
-      }
-      _wait = null;
+      final digest = _digestOf(key);
+      final wait = _waitFor(digest, now);
+      if (wait != null) return fail(wait.status, wait.message);
       final checked = _checked;
       _checked = null;
       if (checked != null &&
-          checked.hash == key.hashCode &&
+          checked.digest == digest &&
           !now.isBefore(checked.at) &&
           now.difference(checked.at) < _checkFreshFor) {
         return ProviderSnapshot(
@@ -252,63 +304,67 @@ class OpenCodeGoCollector implements UsageCollector {
           status: SnapshotStatus.ok,
         );
       }
-      return await _ask(key, ticket, now, fail);
+      return await _ask(key, digest, ticket, now, fail);
     } finally {
       key = null;
     }
   }
 
   /// Checks [key] once for the key dialog: whether it works. Never
-  /// throws. Asks even while the same key waits after a refusal (the user
-  /// asked), and records a refusal for the polls.
+  /// throws. A key that waits after a refusal gets that verdict without a
+  /// request. When [cancel] completes first: failed, and nothing is
+  /// recorded.
   Future<OpenCodeGoCheck> check(String key, {Future<void>? cancel}) async {
     final now = _clock().toUtc();
-    final hash = key.hashCode;
-    final answer = await _request(key, cancel);
+    final digest = _digestOf(key);
+    final wait = _waitFor(digest, now);
+    if (wait != null) {
+      return wait.status == SnapshotStatus.rejected
+          ? OpenCodeGoCheck.rejected
+          : OpenCodeGoCheck.notSubscribed;
+    }
+    final answer = await _request(key, digest, null).join(cancel);
+    if (answer == null) return OpenCodeGoCheck.failed;
     switch (answer.status) {
       case 200 when answer.windows != null:
-        _wait = null;
-        _checked = (hash: hash, windows: answer.windows!, at: now);
+        _checked = (digest: digest, windows: answer.windows!, at: now);
         return OpenCodeGoCheck.connected;
       case 401:
-        _refused(hash, 401, now);
+        _refused(digest, 401, now);
         return OpenCodeGoCheck.rejected;
       case 403:
-        _refused(hash, 403, now);
+        _refused(digest, 403, now);
         return OpenCodeGoCheck.notSubscribed;
       default:
         return OpenCodeGoCheck.failed;
     }
   }
 
-  void _refused(int hash, int status, DateTime now) {
-    _wait = status == 401
-        ? (
-            hash: hash,
-            status: SnapshotStatus.rejected,
-            message: openCodeGoRejectedMessage,
-            until: now.add(_rejectedWait),
+  void _refused(String digest, int status, DateTime now) {
+    _waits[digest] = status == 401
+        ? _Wait(
+            SnapshotStatus.rejected,
+            openCodeGoRejectedMessage,
+            now.add(_rejectedWait),
           )
-        : (
-            hash: hash,
-            status: SnapshotStatus.needsLogin,
-            message: openCodeGoNotSubscribedMessage,
-            until: now.add(_notSubscribedWait),
+        : _Wait(
+            SnapshotStatus.needsLogin,
+            openCodeGoNotSubscribedMessage,
+            now.add(_notSubscribedWait),
           );
   }
 
-  /// One request with [key], or the one already under way for it.
-  Future<_Answer> _request(String key, Future<void>? cancel) {
-    final hash = key.hashCode;
-    final asking = _asking;
-    if (asking != null && asking.hash == hash) return asking.answer;
-    final answer = _send(key, cancel);
-    final entry = (hash: hash, answer: answer);
-    _asking = entry;
-    answer.whenComplete(() {
-      if (identical(_asking, entry)) _asking = null;
+  /// The request under way for [digest] that may be joined, or a new one.
+  _Request _request(String key, String digest, ConsentTicket? owner) {
+    final running = _requests[digest];
+    if (running != null && running.joinable) return running;
+    final r = _Request(digest, owner);
+    r.answer = _send(key, r.abort.future);
+    _requests[digest] = r;
+    r.answer.whenComplete(() {
+      if (identical(_requests[digest], r)) _requests.remove(digest);
     }).ignore();
-    return answer;
+    return r;
   }
 
   Future<_Answer> _send(String key, Future<void>? cancel) async {
@@ -335,11 +391,13 @@ class OpenCodeGoCollector implements UsageCollector {
 
   Future<ProviderSnapshot> _ask(
     String key,
+    String digest,
     ConsentTicket ticket,
     DateTime now,
     ProviderSnapshot Function(SnapshotStatus, String) fail,
   ) async {
-    final answer = await _request(key, ticket.withdrawn);
+    final answer =
+        await _request(key, digest, ticket).join(ticket.withdrawn) ?? _noAnswer;
     if (!ticket.valid) {
       return fail(SnapshotStatus.needsLogin, openCodeGoOffMessage);
     }
@@ -356,8 +414,8 @@ class OpenCodeGoCollector implements UsageCollector {
           status: SnapshotStatus.ok,
         );
       case 401 || 403:
-        _refused(key.hashCode, answer.status!, now);
-        final wait = _wait!;
+        _refused(digest, answer.status!, now);
+        final wait = _waits[digest]!;
         return fail(wait.status, wait.message);
       default:
         return fail(SnapshotStatus.stale, openCodeGoRetryMessage);

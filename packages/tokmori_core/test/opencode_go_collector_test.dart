@@ -368,7 +368,8 @@ void main() {
         (500, OpenCodeGoCheck.failed),
       ]) {
         code = status;
-        expect(await c.check(marker), verdict, reason: '$status');
+        // A key per answer: a refused key is not asked again (its wait).
+        expect(await c.check('$marker$status'), verdict, reason: '$status');
       }
       expect(sent, hasLength(5));
       final odd = collector((_) async => http.Response('{}', 200));
