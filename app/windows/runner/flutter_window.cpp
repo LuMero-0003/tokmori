@@ -170,13 +170,12 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "waitForFrame") {
           // Answers once the next frame has been drawn, so Dart can show a
           // hidden window without a half laid out first frame.
-          frame_waiters_.push_back(std::move(result));
-          frame_seen_ = false;
-          RequestFrameCallback();
+          const auto gen = RequestFrameCallback();
+          frame_waiters_.push_back({gen, std::move(result)});
           flutter_controller_->ForceRedraw();
         } else if (method == "show") {
           ::KillTimer(GetHandle(), kShowFallbackTimer);
-          ShowWindowNow();
+          Show();
           ::SetForegroundWindow(GetHandle());
           result->Success();
         } else if (method == "reduceMotion") {
@@ -306,34 +305,32 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
-void FlutterWindow::RequestFrameCallback() {
-  if (!flutter_controller_) return;
+FrameGate::Gen FlutterWindow::RequestFrameCallback() {
+  const auto gen = frame_gate_.Request();
+  if (!flutter_controller_) return gen;
   // Posted, so the work happens on this thread whatever thread the engine
-  // calls back on; a window gone meanwhile just drops the message.
+  // calls back on; a window gone meanwhile just drops the message. The
+  // engine keeps one next-frame callback: a newer request replaces an
+  // older one, whose waits the newer frame then answers.
   const HWND hwnd = GetHandle();
-  flutter_controller_->engine()->SetNextFrameCallback(
-      [hwnd]() { ::PostMessageW(hwnd, kFrameDrawnMessage, 0, 0); });
+  flutter_controller_->engine()->SetNextFrameCallback([hwnd, gen]() {
+    ::PostMessageW(hwnd, kFrameDrawnMessage, static_cast<WPARAM>(gen), 0);
+  });
+  return gen;
 }
 
-void FlutterWindow::OnFrameDrawn() {
-  frame_seen_ = true;
+void FlutterWindow::OnFrameDrawn(FrameGate::Gen gen) {
+  const bool repaint = frame_gate_.Drawn(gen);
+  std::vector<FrameWaiter> waiting;
   for (auto& waiter : frame_waiters_) {
-    waiter->Success();
+    if (frame_gate_.IsDone(waiter.gen)) {
+      waiter.result->Success();
+    } else {
+      waiting.push_back(std::move(waiter));
+    }
   }
-  frame_waiters_.clear();
-  if (repaint_on_frame_) {
-    repaint_on_frame_ = false;
-    Repaint();
-  }
-}
-
-void FlutterWindow::ShowWindowNow() {
-  Show();
-  if (!frame_seen_) {
-    // Shown before anything was drawn: paint it again once a frame comes.
-    repaint_on_frame_ = true;
-    RequestFrameCallback();
-  }
+  frame_waiters_ = std::move(waiting);
+  if (repaint) Repaint();
 }
 
 void FlutterWindow::Repaint() {
@@ -511,7 +508,7 @@ void FlutterWindow::OnDestroy() {
   }
   // Unanswered waits end with the window.
   for (auto& waiter : frame_waiters_) {
-    waiter->Error("closed", "window closed before a frame was drawn");
+    waiter.result->Error("closed", "window closed before a frame was drawn");
   }
   frame_waiters_.clear();
   channel_ = nullptr;
@@ -571,13 +568,18 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == WM_TIMER && wparam == kShowFallbackTimer) {
     ::KillTimer(hwnd, kShowFallbackTimer);
     if (!::IsWindowVisible(hwnd)) {
-      ShowWindowNow();
+      Show();
     }
     return 0;
   }
   if (message == kFrameDrawnMessage) {
-    OnFrameDrawn();
+    OnFrameDrawn(static_cast<FrameGate::Gen>(wparam));
     return 0;
+  }
+  if (message == WM_SHOWWINDOW && wparam == TRUE) {
+    // Any show (Dart's, nativeapi's show/showInactive, the fallback timer)
+    // before the frame it waited for: repaint when that frame comes.
+    frame_gate_.Shown();
   }
   if (message == WM_POWERBROADCAST && wparam == PBT_POWERSETTINGCHANGE) {
     const auto* setting = reinterpret_cast<const POWERBROADCAST_SETTING*>(lparam);

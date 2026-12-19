@@ -9,6 +9,7 @@
 #include <memory>
 #include <vector>
 
+#include "frame_gate.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -48,20 +49,22 @@ class FlutterWindow : public Win32Window {
 
   double Scale();
 
-  // Frames. Every "waitForFrame" result waits in frame_waiters_ until the
-  // engine has drawn a frame (kFrameDrawnMessage). A window shown before
-  // any frame was confirmed (Dart's wait timed out, or the fallback timer:
-  // e.g. the app started while the display was off and the engine drew
-  // nothing) is repainted once a frame does arrive, and whenever a display
+  // Frames (see FrameGate). Every frame request gets a generation that the
+  // engine's callback posts back (kFrameDrawnMessage, WPARAM); a
+  // "waitForFrame" result is answered by a frame of its generation or
+  // newer. A window shown (WM_SHOWWINDOW, whoever showed it) before its
+  // latest requested frame was drawn, e.g. while the display was off, is
+  // repainted when that frame comes, and every window when a display
   // comes on, so it never stays blank.
-  void RequestFrameCallback();
-  void OnFrameDrawn();
-  void ShowWindowNow();
+  FrameGate::Gen RequestFrameCallback();
+  void OnFrameDrawn(FrameGate::Gen gen);
   void Repaint();
-  std::vector<std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>>
-      frame_waiters_;
-  bool frame_seen_ = false;
-  bool repaint_on_frame_ = false;
+  FrameGate frame_gate_;
+  struct FrameWaiter {
+    FrameGate::Gen gen;
+    std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> result;
+  };
+  std::vector<FrameWaiter> frame_waiters_;
   HPOWERNOTIFY display_notify_ = nullptr;
 
   FrameMode frame_mode_ = FrameMode::kNone;

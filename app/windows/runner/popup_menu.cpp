@@ -12,6 +12,8 @@ using std::min;
 }  // namespace Gdiplus
 #include <gdiplus.h>
 
+#include "popup_nav.h"
+
 namespace {
 
 constexpr wchar_t kMenuClassName[] = L"TOKMORI_POPUP_MENU";
@@ -277,15 +279,16 @@ int ItemAt(const MenuState& m, POINT p) {
   return -1;
 }
 
+std::vector<bool> Selectable(const MenuState& m) {
+  std::vector<bool> out;
+  out.reserve(m.items.size());
+  for (const auto& it : m.items) out.push_back(!it.separator && !it.disabled);
+  return out;
+}
+
 void MoveHover(MenuState& m, int dir) {
-  const int n = static_cast<int>(m.items.size());
-  if (n == 0) return;
-  int i = m.hover;
-  for (int step = 0; step < n; ++step) {
-    i = i < 0 ? (dir > 0 ? 0 : n - 1) : (i + dir + n) % n;
-    if (!m.items[i].separator && !m.items[i].disabled) break;
-  }
-  m.hover = i;
+  // -1 (no hover) when nothing can be chosen.
+  m.hover = NextSelectable(Selectable(m), m.hover, dir);
   Render(m);
 }
 
@@ -349,7 +352,9 @@ LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           return 0;
         case VK_RETURN:
         case VK_SPACE:
-          if (m->hover >= 0) Finish(m->items[m->hover].id);
+          if (CanChoose(Selectable(*m), m->hover)) {
+            Finish(m->items[m->hover].id);
+          }
           return 0;
       }
       break;
