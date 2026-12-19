@@ -42,7 +42,7 @@ class UsageSample {
   };
 
   /// Reads a line back; window id and label are checked again
-  /// ([safeWindow]), so nothing but known ids and the app's own labels come
+  /// ([storedWindow]), so nothing but known ids and the app's own labels come
   /// out of the file.
   static UsageSample? fromJson(Object? j) {
     if (j is! Map) return null;
@@ -55,7 +55,7 @@ class UsageSample {
     if (t is! String || provider == null || w is! String || l is! String) {
       return null;
     }
-    final window = safeWindow(w);
+    final window = storedWindow(w, gemini: provider == ProviderId.antigravity);
     if (v is! num || !v.isFinite) return null;
     final time = DateTime.tryParse(t);
     if (time == null) return null;

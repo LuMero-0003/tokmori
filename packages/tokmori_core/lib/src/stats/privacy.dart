@@ -149,11 +149,9 @@ String _title(String w) =>
 /// their id with a label made here (no text from the provider); anything
 /// else becomes "기타 한도" under a hashed id.
 ///
-/// An id made here comes back unchanged (the history is read through this
-/// again), and Gemini's "weekly" is the weekly window "7d".
+/// For ids as a provider gives them (Gemini's "weekly" is the weekly window
+/// "7d"); an id read back from the history goes through [storedWindow].
 ({String id, String label}) safeWindow(String id) {
-  if (_rehashedWeekly.contains(id)) id = '7d';
-  if (_hashedId.hasMatch(id)) return (id: id, label: '기타 한도');
   final colon = id.indexOf(':');
   var base = colon < 0 ? id : id.substring(0, colon);
   if (base == 'weekly') base = '7d';
@@ -163,9 +161,6 @@ String _title(String w) =>
   final baseLabel = _baseLabel(base);
   if (colon < 0) return (id: base, label: baseLabel);
   final scope = id.substring(colon + 1);
-  if (_hashedId.hasMatch(scope)) {
-    return (id: '$base:$scope', label: '$baseLabel · 기타 한도');
-  }
   final words = scope.split('-');
   final known =
       scope.isNotEmpty &&
@@ -183,6 +178,28 @@ String _title(String w) =>
   return (id: '$base:${_hashedWindow(scope)}', label: '$baseLabel · 기타 한도');
 }
 
+/// The id and label of a window id read back from the history: what
+/// [safeWindow] made of it when it was recorded stays as it is (a hashed id
+/// is not hashed again); anything else is treated like a provider's id.
+/// [gemini]: the line is Gemini's, whose weekly window older versions
+/// recorded under other ids (see [_rehashedWeekly]).
+({String id, String label}) storedWindow(String id, {bool gemini = false}) {
+  if (gemini && _rehashedWeekly.contains(id)) return safeWindow('7d');
+  if (_hashedId.hasMatch(id)) return (id: id, label: '기타 한도');
+  final colon = id.indexOf(':');
+  if (colon > 0 && _hashedId.hasMatch(id.substring(colon + 1))) {
+    final base = safeWindow(id.substring(0, colon));
+    // A base that is not a known window: the whole id is hashed below.
+    if (!_hashedId.hasMatch(base.id)) {
+      return (
+        id: '${base.id}:${id.substring(colon + 1)}',
+        label: '${base.label} · 기타 한도',
+      );
+    }
+  }
+  return safeWindow(id);
+}
+
 String _hashedWindow(String s) => 'x${_hash(s).substring(0, 8)}';
 
 /// What [_hashedWindow] returns.
@@ -191,7 +208,9 @@ final _hashedId = RegExp(r'^x[0-9a-f]{8}$');
 /// Up to 0.3.1 "weekly" was not a known window, so it was recorded hashed,
 /// and hashed once more every time the history was read back and written
 /// again (each start of the app): one window became a new "기타 한도" a
-/// day. These are those ids, far more generations than any history holds.
+/// day. These are those ids: 512 generations, where a history of a few
+/// months of daily starts holds about a hundred. Only Gemini had a "weekly"
+/// window, so only its lines are read this way.
 final Set<String> _rehashedWeekly = () {
   final ids = <String>{};
   var id = 'weekly';

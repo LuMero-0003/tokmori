@@ -532,9 +532,26 @@ void main() {
         'weird id',
       ]) {
         final once = safeWindow(id);
-        expect(safeWindow(once.id), once, reason: id);
+        expect(storedWindow(once.id), once, reason: id);
+        expect(storedWindow(once.id, gemini: true), once, reason: id);
+        expect(storedWindow(storedWindow(once.id).id), once, reason: id);
       }
+      // Never trusted as is: text that is not an id made by the app.
+      expect(storedWindow('kim@example.com').label, '기타 한도');
+      expect(storedWindow('kim@example.com').id, matches(r'^x[0-9a-f]{8}$'));
+      expect(storedWindow('secret:x0123abcd').id, matches(r'^x[0-9a-f]{8}$'));
     });
+
+    test(
+      'a provider\'s id that looks like a hashed one is not taken as one',
+      () {
+        // Two different windows of a provider stay two.
+        final named = safeWindow('7d:weekly');
+        final lookalike = safeWindow('7d:${named.id.substring(3)}');
+        expect(lookalike.id, isNot(named.id));
+        expect(safeWindow('x0123abcd').id, isNot('x0123abcd'));
+      },
+    );
 
     test('weekly ids hashed over and over by 0.3.1 are weekly again', () {
       // What 0.3.1 wrote for "weekly", and for that after each restart.
@@ -543,10 +560,19 @@ void main() {
       var id = 'weekly';
       for (var i = 0; i < 40; i++) {
         id = hashed(id);
-        expect(safeWindow(id), (id: '7d', label: '주간'), reason: '$i');
+        expect(storedWindow(id, gemini: true), (
+          id: '7d',
+          label: '주간',
+        ), reason: '$i');
+        // Only in Gemini's lines; a provider's own id never.
+        expect(storedWindow(id).id, id);
+        expect(safeWindow(id).id, isNot('7d'));
       }
       // Some other hashed id is left as it is.
-      expect(safeWindow('x0123abcd'), (id: 'x0123abcd', label: '기타 한도'));
+      expect(storedWindow('x0123abcd', gemini: true), (
+        id: 'x0123abcd',
+        label: '기타 한도',
+      ));
     });
 
     test('a history with rehashed Gemini weekly ids reads as one window', () {
@@ -564,6 +590,12 @@ void main() {
       ];
       expect({for (final s in samples) s.window}, {'7d'});
       expect({for (final s in samples) s.label}, {'주간'});
+      // The same ids in another provider's lines are that provider's own.
+      final other = UsageSample.fromJson({
+        ...line('xb99a4ddb', 4) as Map,
+        'p': 'claude',
+      })!;
+      expect(other.window, 'xb99a4ddb');
     });
   });
 
