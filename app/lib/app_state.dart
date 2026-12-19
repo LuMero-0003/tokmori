@@ -56,6 +56,24 @@ final deepSeekConsentProvider = Provider<ConsentGate>((ref) {
 
 final collectorsProvider = Provider<List<UsageCollector>>(buildCollectors);
 
+/// The OpenCode Go collector. The key dialog checks through it too, so a
+/// check and the polls share one request, the refusal wait and the first
+/// answer (see [OpenCodeGoCollector.check]).
+final openCodeGoCollectorProvider = Provider<OpenCodeGoCollector>(
+  (ref) => OpenCodeGoCollector(
+    client: ref.watch(httpClientProvider),
+    keys: AppOpenCodeKeys(
+      file: ref.watch(openCodeKeyFileProvider),
+      env: ref.watch(environmentProvider),
+      onUnreadable: () =>
+          ref.read(openCodeKeyProvider.notifier).markUnreadable(),
+    ),
+    // Off: no key is read, nothing is sent.
+    consent: ref.watch(openCodeGoConsentProvider),
+    userAgent: ref.watch(userAgentProvider),
+  ),
+);
+
 /// The collectors of [collectorsProvider].
 List<UsageCollector> buildCollectors(Ref ref) {
   final client = ref.watch(httpClientProvider);
@@ -71,18 +89,7 @@ List<UsageCollector> buildCollectors(Ref ref) {
       // Off or no consent: no key is read.
       consent: ref.watch(deepSeekConsentProvider),
     ),
-    OpenCodeGoCollector(
-      client: client,
-      keys: AppOpenCodeKeys(
-        file: ref.watch(openCodeKeyFileProvider),
-        env: ref.watch(environmentProvider),
-        onUnreadable: () =>
-            ref.read(openCodeKeyProvider.notifier).markUnreadable(),
-      ),
-      // Off: no key is read, nothing is sent.
-      consent: ref.watch(openCodeGoConsentProvider),
-      userAgent: ref.watch(userAgentProvider),
-    ),
+    ref.watch(openCodeGoCollectorProvider),
   ];
 }
 
@@ -233,6 +240,13 @@ final pollerProvider = Provider<UsagePoller>((ref) {
           ref.read(providerRefreshingProvider.notifier).forget(id),
     ),
   );
+  // A saved key replaced or deleted: nothing of the old key stays (value,
+  // backoff, a fetch under way) and the new one is asked at once. Listened
+  // to after the collectors were built, so the consent gate (which hears
+  // the same change first) has already started its new generation.
+  ref.listen<OpenCodeKeyState>(openCodeKeyProvider, (prev, next) {
+    if (prev?.revision != next.revision) poller.reset(ProviderId.opencodeGo);
+  });
   poller.start();
   ref.onDispose(poller.dispose);
   return poller;

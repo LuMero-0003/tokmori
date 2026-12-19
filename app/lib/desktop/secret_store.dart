@@ -5,6 +5,9 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
+/// The largest secret (in bytes) the store and [DpapiCodec] accept.
+const maxSecretBytes = 8 * 1024;
+
 /// Encrypts and decrypts small secrets for this Windows user only.
 abstract class SecretCodec {
   /// Null when it cannot encrypt.
@@ -23,13 +26,20 @@ class DpapiCodec implements SecretCodec {
 
   final String entropy;
 
+  /// Sealed data is somewhat larger than the plaintext.
+  static const _maxSealed = maxSecretBytes + 1024;
+
   @override
   Uint8List? protect(Uint8List plain) =>
-      Platform.isWindows ? _dpapi.run(plain, entropy, protect: true) : null;
+      Platform.isWindows && plain.length <= maxSecretBytes
+      ? _dpapi.run(plain, entropy, protect: true)
+      : null;
 
   @override
   Uint8List? unprotect(Uint8List sealed) =>
-      Platform.isWindows ? _dpapi.run(sealed, entropy, protect: false) : null;
+      Platform.isWindows && sealed.length <= _maxSealed
+      ? _dpapi.run(sealed, entropy, protect: false)
+      : null;
 }
 
 /// DATA_BLOB.
@@ -153,6 +163,18 @@ class _Dpapi {
 /// What is saved: nothing, a key, or one that cannot be opened here.
 enum SavedKey { none, saved, unreadable }
 
+/// What [SecretFile.read] found. [toString] never shows [value], so it
+/// cannot reach a log, an error or a diagnostics dump.
+class SecretRead {
+  const SecretRead(this.state, [this.value]);
+
+  final SavedKey state;
+  final String? value;
+
+  @override
+  String toString() => 'SecretRead(${state.name})';
+}
+
 /// One secret kept encrypted ([SecretCodec]) as base64 in its own file,
 /// `secrets\<name>.key` under the app's settings folder — never in the
 /// settings file, so a later settings export or sync must leave the
@@ -173,37 +195,43 @@ class SecretFile {
   }
 
   /// The secret, or why there is none. Never throws.
-  ({String? value, SavedKey state}) read() {
+  SecretRead read() {
     final at = path;
-    if (at == null) return (value: null, state: SavedKey.none);
+    if (at == null) return const SecretRead(SavedKey.none);
     Uint8List? plain;
     try {
       final file = File(at);
-      if (!file.existsSync()) return (value: null, state: SavedKey.none);
+      if (!file.existsSync()) return const SecretRead(SavedKey.none);
       // A key file is tiny; anything big is not ours.
       if (file.lengthSync() > 16 * 1024) {
-        return (value: null, state: SavedKey.unreadable);
+        return const SecretRead(SavedKey.unreadable);
       }
       final sealed = base64.decode(file.readAsStringSync().trim());
       plain = codec.unprotect(sealed);
-      if (plain == null) return (value: null, state: SavedKey.unreadable);
-      final value = utf8.decode(plain);
-      return (value: value, state: SavedKey.saved);
+      if (plain == null) return const SecretRead(SavedKey.unreadable);
+      return SecretRead(SavedKey.saved, utf8.decode(plain));
     } on FormatException {
-      return (value: null, state: SavedKey.unreadable);
+      return const SecretRead(SavedKey.unreadable);
     } on FileSystemException catch (e) {
       stderr.writeln('secret: not readable (${e.osError?.errorCode})');
-      return (value: null, state: SavedKey.unreadable);
+      return const SecretRead(SavedKey.unreadable);
     } finally {
       plain?.fillRange(0, plain.length, 0);
     }
   }
 
-  /// Encrypts and writes [value]. False when it could not be kept.
+  /// Encrypts and writes [value]. False when it could not be kept or is
+  /// longer than [maxSecretBytes].
   bool write(String value) {
     final at = path;
     if (at == null) return false;
-    final plain = Uint8List.fromList(utf8.encode(value));
+    // utf8.encode already returns a fresh Uint8List: the only plain copy,
+    // zeroed below.
+    final plain = utf8.encode(value);
+    if (plain.length > maxSecretBytes) {
+      plain.fillRange(0, plain.length, 0);
+      return false;
+    }
     try {
       final sealed = codec.protect(plain);
       if (sealed == null) return false;

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show describeIdentity;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
@@ -77,58 +78,93 @@ class OpenCodeKeyDialog extends ConsumerStatefulWidget {
   ConsumerState<OpenCodeKeyDialog> createState() => _OpenCodeKeyDialogState();
 }
 
+/// Its text is the key: never part of [toString] (diagnostics, error
+/// reports, `debugDumpApp`).
+class _SecretController extends TextEditingController {
+  @override
+  String toString() => '${describeIdentity(this)}(hidden)';
+}
+
 class _OpenCodeKeyDialogState extends ConsumerState<OpenCodeKeyDialog> {
-  final _field = TextEditingController();
+  final _field = _SecretController();
+
+  /// Completed when the dialog closes (any way) or goes away: the check
+  /// under way is aborted and its answer ignored.
   final _cancel = Completer<void>();
   bool _checking = false;
+  bool _storing = false;
+
+  /// Bumped by every check and every edit: an answer for an older one is
+  /// ignored.
+  int _attempt = 0;
+
+  /// The trimmed key the shown [_result] is for; what "그래도 저장" keeps.
+  String? _checkedKey;
   OpenCodeGoCheck? _result;
   String? _error;
 
+  bool get _closed => _cancel.isCompleted;
+
+  void _close() {
+    if (!_cancel.isCompleted) _cancel.complete();
+  }
+
   @override
   void dispose() {
-    if (!_cancel.isCompleted) _cancel.complete();
+    _close();
+    _checkedKey = null;
     _field.clear();
     _field.dispose();
     super.dispose();
   }
 
   Future<void> _check() async {
+    if (_checking || _storing || _closed) return;
     final key = _field.text;
     if (!isPlausibleOpenCodeGoKey(key)) {
       setState(() => _error = '키 형식을 확인해 주세요. 공백 없이 붙여 넣어 주세요.');
       return;
     }
+    final attempt = ++_attempt;
+    final trimmed = key.trim();
     setState(() {
       _checking = true;
       _error = null;
       _result = null;
+      _checkedKey = null;
     });
-    final result = await checkOpenCodeGoKey(
-      ref.read(httpClientProvider),
-      key.trim(),
-      userAgent: ref.read(userAgentProvider),
-      cancel: _cancel.future,
-    );
-    if (!mounted) return;
+    final result = await ref
+        .read(openCodeGoCollectorProvider)
+        .check(trimmed, cancel: _cancel.future);
+    if (!mounted || _closed || attempt != _attempt) return;
     if (result == OpenCodeGoCheck.connected) {
-      await _store();
+      await _store(trimmed);
       return;
     }
     setState(() {
       _checking = false;
       _result = result;
+      _checkedKey = trimmed;
     });
   }
 
-  Future<void> _store() async {
-    final saved = ref.read(openCodeKeyProvider.notifier).save(_field.text);
+  /// Keeps [key] (the one that was checked) and turns the service on, then
+  /// closes. Only once, and never after the dialog was closed.
+  Future<void> _store(String key) async {
+    if (_storing || _closed || !mounted) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return;
+    _storing = true;
+    final saved = ref.read(openCodeKeyProvider.notifier).save(key);
     if (!saved) {
+      _storing = false;
       setState(() {
         _checking = false;
         _error = '키를 저장하지 못했어요.';
       });
       return;
     }
+    // Closing now: nothing later can save again.
+    _close();
     await ref
         .read(settingsProvider.notifier)
         .update(
@@ -143,75 +179,91 @@ class _OpenCodeKeyDialogState extends ConsumerState<OpenCodeKeyDialog> {
     final muted = TextStyle(fontSize: 13, color: palette.mutedText);
     final result = _result;
     final canKeepAnyway =
-        result == OpenCodeGoCheck.notSubscribed ||
-        result == OpenCodeGoCheck.failed;
-    return AlertDialog(
-      title: const Text('OpenCode Go 키 입력'),
-      content: SizedBox(
-        width: 420,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(openCodeKeyHelp, style: muted),
-            const SizedBox(height: 6),
-            Text(openCodeKeyUse, style: muted),
-            const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey('opencode-key-field'),
-              controller: _field,
-              obscureText: true,
-              autocorrect: false,
-              enableSuggestions: false,
-              enableIMEPersonalizedLearning: false,
-              autofillHints: null,
-              enabled: !_checking,
-              autofocus: true,
-              decoration: InputDecoration(
-                labelText: '개인 키',
-                errorText: _error,
-                border: const OutlineInputBorder(),
-              ),
-              onChanged: (_) {
-                if (_result != null || _error != null) {
-                  setState(() {
-                    _result = null;
-                    _error = null;
-                  });
-                }
-              },
-              onSubmitted: (_) => _checking ? null : unawaited(_check()),
-            ),
-            if (_checking) ...[
+        _checkedKey != null &&
+        (result == OpenCodeGoCheck.notSubscribed ||
+            result == OpenCodeGoCheck.failed);
+    // Esc, a tap outside and 취소 all end the check at once.
+    return PopScope<bool>(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _close();
+      },
+      child: AlertDialog(
+        title: const Text('OpenCode Go 키 입력'),
+        // Large text or a small window: the content scrolls.
+        scrollable: true,
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(openCodeKeyHelp, style: muted),
+              const SizedBox(height: 6),
+              Text(openCodeKeyUse, style: muted),
               const SizedBox(height: 12),
-              const LinearProgressIndicator(),
-            ],
-            if (result != null) ...[
-              const SizedBox(height: 12),
-              Text(
-                openCodeCheckText(result),
-                key: const ValueKey('opencode-key-result'),
-                style: TextStyle(fontSize: 13, color: palette.text),
+              TextField(
+                key: const ValueKey('opencode-key-field'),
+                controller: _field,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                enableIMEPersonalizedLearning: false,
+                autofillHints: null,
+                enabled: !_checking,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: '개인 키',
+                  errorText: _error,
+                  border: const OutlineInputBorder(),
+                ),
+                onChanged: (_) {
+                  if (_result != null || _error != null) {
+                    _attempt++;
+                    setState(() {
+                      _result = null;
+                      _checkedKey = null;
+                      _error = null;
+                    });
+                  }
+                },
+                onSubmitted: (_) => _checking ? null : unawaited(_check()),
               ),
+              if (_checking) ...[
+                const SizedBox(height: 12),
+                const LinearProgressIndicator(),
+              ],
+              if (result != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  openCodeCheckText(result),
+                  key: const ValueKey('opencode-key-result'),
+                  style: TextStyle(fontSize: 13, color: palette.text),
+                ),
+              ],
             ],
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
-          child: const Text('취소'),
-        ),
-        if (canKeepAnyway)
-          TextButton(
-            onPressed: _checking ? null : () => unawaited(_store()),
-            child: const Text('그래도 저장'),
           ),
-        FilledButton(
-          onPressed: _checking ? null : () => unawaited(_check()),
-          child: const Text('확인하고 저장'),
         ),
-      ],
+        actions: [
+          TextButton(
+            onPressed: () {
+              _close();
+              Navigator.of(context).pop(false);
+            },
+            child: const Text('취소'),
+          ),
+          if (canKeepAnyway)
+            TextButton(
+              onPressed: _checking || _storing
+                  ? null
+                  : () => unawaited(_store(_checkedKey!)),
+              child: const Text('그래도 저장'),
+            ),
+          FilledButton(
+            onPressed: _checking || _storing ? null : () => unawaited(_check()),
+            child: const Text('확인하고 저장'),
+          ),
+        ],
+      ),
     );
   }
 }

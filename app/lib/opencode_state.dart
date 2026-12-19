@@ -60,8 +60,11 @@ class OpenCodeKeyNotifier extends Notifier<OpenCodeKeyState> {
     revision: 0,
   );
 
-  /// Encrypts and keeps [key]. False when it could not be kept.
+  /// Encrypts and keeps [key] (trimmed). False when it is not a plausible
+  /// key ([isPlausibleOpenCodeGoKey]; nothing changes then) or could not be
+  /// kept.
   bool save(String key) {
+    if (!isPlausibleOpenCodeGoKey(key)) return false;
     final ok = ref.read(openCodeKeyFileProvider).write(key.trim());
     state = (
       saved: ok ? SavedKey.saved : state.saved,
@@ -124,20 +127,18 @@ class AppOpenCodeKeys implements OpenCodeGoKeySource {
   final void Function()? onUnreadable;
 
   @override
-  Future<({String? key, bool unreadable})> lookupKey({
-    bool Function()? proceed,
-  }) async {
-    if (proceed != null && !proceed()) return (key: null, unreadable: false);
+  Future<OpenCodeGoKey> lookupKey({bool Function()? proceed}) async {
+    if (proceed != null && !proceed()) return const OpenCodeGoKey.none();
     final saved = file.read();
     if (saved.value != null && isPlausibleOpenCodeGoKey(saved.value!)) {
-      return (key: saved.value!.trim(), unreadable: false);
+      return OpenCodeGoKey(saved.value!.trim());
     }
     final unreadable = saved.state != SavedKey.none;
     if (unreadable) onUnreadable?.call();
     final fromEnv = env[openCodeGoKeyVariable];
     if (fromEnv != null && isPlausibleOpenCodeGoKey(fromEnv)) {
-      return (key: fromEnv.trim(), unreadable: false);
+      return OpenCodeGoKey(fromEnv.trim());
     }
-    return (key: null, unreadable: unreadable);
+    return OpenCodeGoKey.none(unreadable: unreadable);
   }
 }

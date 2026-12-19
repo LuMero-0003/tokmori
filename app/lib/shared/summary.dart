@@ -3,7 +3,8 @@ import 'package:tokmori_core/tokmori_core.dart';
 import 'provider_meta.dart';
 import 'usage_ring.dart';
 
-/// One tray tooltip line: "Claude 5시간 42% · 주간 55%".
+/// One tray tooltip line: "Claude 5시간 42% · 주간 55%", shortest window
+/// first.
 String providerLine(ProviderSnapshot s) {
   if (s.balances.isNotEmpty) {
     final parts = [
@@ -14,9 +15,12 @@ String providerLine(ProviderSnapshot s) {
     return '${providerName(s.provider)} $parts$low$stale';
   }
   final sel = selectRings(s.windows);
+  // Every window without a scope (OpenCode: 5시간, 주간, 월간); scoped ones
+  // (Claude's per-model 주간) stay in the window.
   final parts = [
-    for (final w in [sel.outer, sel.inner])
-      if (w != null) '${w.label} ${percentText(w.usedPercent)}',
+    for (final w in [sel.outer, sel.inner, ...sel.extras])
+      if (w != null && !w.id.contains(':'))
+        '${w.label} ${percentText(w.usedPercent)}',
   ];
   final name = providerName(s.provider);
   if (parts.isEmpty) return '$name: ${statusText(s)}';

@@ -296,24 +296,32 @@ class _ProviderCardState extends State<ProviderCard>
       );
     } else if (!hasValues) {
       slotKey = 'status';
+      // Laid out at the slot's width and scaled down when a small ring or
+      // large text makes it taller than the slot.
       ringSlot = SizedBox.square(
         dimension: widget.ringSize,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(copy!.icon, size: 28, color: palette.mutedText),
-            const SizedBox(height: 8),
-            Text(
-              copy.title,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 14,
-                height: 20 / 14,
-                fontWeight: FontWeight.w700,
-                color: palette.text,
-              ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: SizedBox(
+            width: widget.ringSize,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(copy!.icon, size: 28, color: palette.mutedText),
+                const SizedBox(height: 8),
+                Text(
+                  copy.title,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 20 / 14,
+                    fontWeight: FontWeight.w700,
+                    color: palette.text,
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       );
     } else {

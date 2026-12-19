@@ -164,12 +164,12 @@ void main() {
       );
     });
 
-    test('monthly windows are known; 5시간 outer, 월간 inner', () {
+    test('monthly windows are known; 5시간 outer, 주간 inner, 월간 row', () {
       expect(safeWindow('30d').label, '월간');
       final sel = selectRings(ocSnap().windows);
       expect(sel.outer!.id, '5h');
-      expect(sel.inner!.id, '30d');
-      expect(sel.extras.single.id, '7d');
+      expect(sel.inner!.id, '7d');
+      expect(sel.extras.single.id, '30d');
     });
   });
 
@@ -198,11 +198,12 @@ void main() {
       expect(f.read().state, SavedKey.none);
       expect(f.write(marker), isTrue);
       expect(File(f.path!).readAsStringSync(), isNot(contains('MARKER')));
-      expect(f.read(), (value: marker, state: SavedKey.saved));
+      (String?, SavedKey) read() => (f.read().value, f.read().state);
+      expect(read(), (marker, SavedKey.saved));
       File(f.path!).writeAsStringSync('not base64 !!');
-      expect(f.read(), (value: null, state: SavedKey.unreadable));
+      expect(read(), (null, SavedKey.unreadable));
       File(f.path!).writeAsStringSync(base64.encode([1, 2, 3]));
-      expect(f.read(), (value: null, state: SavedKey.unreadable));
+      expect(read(), (null, SavedKey.unreadable));
       expect(f.delete(), isTrue);
       expect(File(f.path!).existsSync(), isFalse);
       expect(f.read().state, SavedKey.none);
@@ -228,17 +229,18 @@ void main() {
       f.write(marker);
       expect((await keys.lookupKey()).key, marker);
       codec.broken = true;
-      expect(await keys.lookupKey(), (key: 'env-key', unreadable: false));
+      final fallback = await keys.lookupKey();
+      expect((fallback.key, fallback.unreadable), ('env-key', false));
       expect(flagged, 1);
       final noEnv = AppOpenCodeKeys(file: f, env: const {});
-      expect(await noEnv.lookupKey(), (key: null, unreadable: true));
-      expect(await keys.lookupKey(proceed: () => false), (
-        key: null,
-        unreadable: false,
-      ));
+      final none = await noEnv.lookupKey();
+      expect((none.key, none.unreadable), (null, true));
+      final stopped = await keys.lookupKey(proceed: () => false);
+      expect((stopped.key, stopped.unreadable), (null, false));
     });
 
-    test('off, save and delete each start a new consent generation', () async {
+    test('off, save and delete each invalidate the consent ticket (the poller '
+        'side: opencode_review_test)', () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       final c = ProviderContainer(
@@ -334,7 +336,8 @@ void main() {
     Size(1600, 900),
     Size(2560, 1440),
   ]) {
-    testWidgets('dashboard: four rings and the strip at $size', (t) async {
+    testWidgets('dashboard with readable values: four rings and the strip '
+        'at $size (error states: opencode_review_test)', (t) async {
       await pumpIn(
         t,
         const DashboardPage(providers: ProviderId.values),
@@ -515,7 +518,8 @@ void main() {
       });
     }
 
-    testWidgets('a working key is saved and turns the service on', (t) async {
+    testWidgets('dialog: a working key is saved and turns the service on '
+        '(the polls: opencode_review_test)', (t) async {
       final c = await pumpIn(
         t,
         const SettingsPage(),
