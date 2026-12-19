@@ -251,6 +251,11 @@ class _MoriState extends State<Mori>
   /// cannot wait for TickerMode to reach Mori through a rebuild.
   bool _suspended = false;
 
+  /// Counts what the user asked Mori to say (a click, a card); a petting
+  /// line never replaces something asked for after the last pat.
+  int _asks = 0;
+  int _asksAtPat = 0;
+
   /// How long the bubble stays once typed.
   Duration _hold = Duration.zero;
   bool _hovered = false;
@@ -480,6 +485,7 @@ class _MoriState extends State<Mori>
   void _petUp() => _petHeld = false;
 
   void _pat() {
+    _asksAtPat = _asks;
     _petOver?.cancel();
     _pet?.cancel();
     final sound = widget.petSound;
@@ -509,7 +515,9 @@ class _MoriState extends State<Mori>
     _petOver = null;
     _petSound = 0;
     final line = widget.petLine;
-    if (line == null || !mounted || _suspended) return;
+    if (line == null || !mounted || _suspended || _asks != _asksAtPat) {
+      return;
+    }
     _reactionDelay?.cancel();
     _userOpened = true;
     _userAt = DateTime.now();
@@ -562,6 +570,7 @@ class _MoriState extends State<Mori>
   /// refreshed and the 4 s restart. From the third quick tap a playful
   /// line goes under it.
   void _showBubble({bool tapped = false}) {
+    _asks++;
     _reactionDelay?.cancel();
     _userOpened = true;
     final now = DateTime.now();
@@ -579,6 +588,7 @@ class _MoriState extends State<Mori>
   void _onSay(MoriSay say) {
     if (_suspended || !TickerMode.valuesOf(context).enabled) return;
     if (say.userAsked) {
+      _asks++;
       _reactionDelay?.cancel();
       _userOpened = true;
       _userAt = DateTime.now();

@@ -293,6 +293,26 @@ void main() {
     await t.pump(const Duration(seconds: 2));
   });
 
+  testWidgets('a summary asked for during petting is not replaced by the '
+      'petting line; the melody still starts over', (t) async {
+    final sound = FakeSound();
+    await t.pumpWidget(host(mori(sound)));
+    await click(t);
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(
+      find
+          .descendant(of: find.byType(Mori), matching: find.byType(Image))
+          .first,
+    );
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 600));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text('Codex 87%'), findsOneWidget);
+    expect(find.text('헤헤, 고마워요'), findsNothing);
+    await click(t);
+    expect(sound.calls.last, 'play 0');
+  });
+
   testWidgets('reduced motion: the hand and the sound, Mori not squashed', (
     t,
   ) async {
