@@ -177,6 +177,24 @@ void main() {
     }
   }
 
+  testWidgets('the header icon is decoded at its drawn size, not 1024 px', (
+    t,
+  ) async {
+    await pumpDashboard(t, const Size(900, 560), limitProviderIds);
+    final img = t.widget<Image>(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Image &&
+            w.image is ResizeImage &&
+            (w.image as ResizeImage).imageProvider is AssetImage &&
+            ((w.image as ResizeImage).imageProvider as AssetImage).assetName ==
+                appIconAsset,
+      ),
+    );
+    final r = img.image as ResizeImage;
+    expect((r.width, r.height), (32, 32));
+  });
+
   testWidgets('a very large window: cards capped in height and centred', (
     t,
   ) async {

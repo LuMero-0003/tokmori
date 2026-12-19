@@ -243,6 +243,8 @@ class _Header extends ConsumerWidget {
     final palette = TokPalette.of(context);
     final busy = ref.watch(refreshingProvider);
     final pad = compact ? 16.0 : 20.0;
+    final iconPx =
+        ((compact ? 28 : 32) * MediaQuery.devicePixelRatioOf(context)).round();
     return SizedBox(
       height: compact ? 52 : 64,
       child: Padding(
@@ -258,6 +260,9 @@ class _Header extends ConsumerWidget {
               appIconAsset,
               width: compact ? 28 : 32,
               height: compact ? 28 : 32,
+              // Decoded at the drawn size, not the 1024 px file.
+              cacheWidth: iconPx,
+              cacheHeight: iconPx,
               filterQuality: FilterQuality.medium,
               errorBuilder: (_, _, _) => SizedBox(width: compact ? 28 : 32),
             ),
