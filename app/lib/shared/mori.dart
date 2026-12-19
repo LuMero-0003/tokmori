@@ -11,6 +11,7 @@ import 'mori_motion.dart';
 import 'mori_lines.dart';
 import 'mori_reaction.dart';
 import 'mori_sprites.dart';
+import 'mori_typing.dart';
 import 'motion.dart';
 import 'provider_meta.dart';
 import 'theme.dart';
@@ -175,6 +176,18 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
 
   /// A second line under the summary (quick repeated taps).
   String? _extra;
+
+  /// Typing the bubble ([MoriTyping]): steps done of [_typeSteps], by a
+  /// timer per step (no frames in between); the first [_typedFrom]
+  /// letters were said already and show at once.
+  final _typedSteps = ValueNotifier<int>(1);
+  int _typeSteps = 1;
+  int _typedFrom = 0;
+  Timer? _typing;
+
+  /// How long the bubble stays once typed.
+  Duration _hold = Duration.zero;
+  bool _hovered = false;
   bool _userOpened = false;
 
   /// When the user last opened the bubble (tap or card click); idle lines
@@ -356,7 +369,7 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
         ..add(now);
       extra = widget.pokeLine?.call(_taps.length);
     }
-    _open(null, null, const Duration(seconds: 4), extra: extra);
+    _open(null, null, const Duration(seconds: 4), extra: extra, asked: true);
   }
 
   void _onSay(MoriSay say) {
@@ -365,7 +378,7 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
       _reactionDelay?.cancel();
       _userOpened = true;
       _userAt = DateTime.now();
-      _open(say.text, null, const Duration(seconds: 4));
+      _open(say.text, null, const Duration(seconds: 4), asked: true);
       return;
     }
     // Idle talk never covers a bubble that is up, nor what the user just
@@ -389,13 +402,48 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     });
   }
 
-  void _open(String? text, IconData? icon, Duration hold, {String? extra}) {
+  /// The bubble's main text as shown: widget mode splits a one-line
+  /// summary in two; text with its own lines (reset times) stays.
+  String _mainText() {
+    final t = _shownText ?? widget.summary;
+    return !widget.roam && !t.contains('\n') ? t.replaceFirst(' · ', '\n') : t;
+  }
+
+  int _letters() =>
+      letterEnds(_mainText()).length +
+      (_extra == null ? 0 : letterEnds(_extra!).length);
+
+  /// Opens the bubble on [text] (null: the summary) and types it; it
+  /// closes [hold] after the last letter. What the user [asked] for while
+  /// a line is still typing shows whole at once; the same text asked for
+  /// again is not typed again (only a new [extra] line is).
+  void _open(
+    String? text,
+    IconData? icon,
+    Duration hold, {
+    String? extra,
+    bool asked = false,
+  }) {
     _bubbleTimer?.cancel();
+    final up =
+        _bubble.isShowing && _bubbleAnim.status != AnimationStatus.reverse;
+    final typing = _typing != null;
+    final same = up && !typing && text == _shownText && icon == _shownIcon;
     setState(() {
       _shownText = text;
       _shownIcon = icon;
       _extra = extra;
     });
+    _hold = hold;
+    final letters = _letters();
+    _startTyping(
+      _reduced || (up && asked && typing)
+          ? letters
+          : same
+          ? letterEnds(_mainText()).length
+          : 0,
+      letters,
+    );
     if (!_bubble.isShowing) {
       _bubble.show();
       if (_reduced) {
@@ -406,11 +454,50 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     } else if (_bubbleAnim.status == AnimationStatus.reverse) {
       _bubbleAnim.forward();
     }
-    _bubbleTimer = Timer(hold, () => _closeBubble());
+  }
+
+  void _startTyping(int from, int letters) {
+    _typing?.cancel();
+    _typing = null;
+    _typedFrom = from;
+    _typeSteps = from >= letters ? 1 : MoriTyping.steps(letters - from);
+    _typedSteps.value = 1;
+    if (_typedSteps.value >= _typeSteps) {
+      _typed();
+      return;
+    }
+    _typing = Timer.periodic(MoriTyping.step, (t) {
+      if (!mounted) return t.cancel();
+      _typedSteps.value++;
+      if (_typedSteps.value >= _typeSteps) {
+        t.cancel();
+        _typing = null;
+        _typed();
+      }
+    });
+  }
+
+  /// The last letter is out: the bubble's time starts (not while the
+  /// pointer is on it; leaving it starts a shorter one).
+  void _typed() {
+    _bubbleTimer?.cancel();
+    if (!_hovered) _bubbleTimer = Timer(_hold, () => _closeBubble());
+  }
+
+  /// The rest of the line at once.
+  void _finishTyping() {
+    final t = _typing;
+    if (t == null) return;
+    t.cancel();
+    _typing = null;
+    _typedSteps.value = _typeSteps;
+    _typed();
   }
 
   void _closeBubble({bool now = false}) {
     _bubbleTimer?.cancel();
+    _typing?.cancel();
+    _typing = null;
     _reactionDelay?.cancel();
     _userOpened = false;
     if (!_bubble.isShowing) return;
@@ -442,6 +529,8 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
   void dispose() {
     _bubbleTimer?.cancel();
     _reactionDelay?.cancel();
+    _typing?.cancel();
+    _typedSteps.dispose();
     _bubbleAnim.dispose();
     _focus.dispose();
     _wake?.cancel();
@@ -477,7 +566,6 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     );
     // The sprites face right.
     if (m.facing < 0) sprite = Transform.flip(flipX: true, child: sprite);
-    final text = _shownText ?? widget.summary;
     sprite = OverlayPortal.overlayChildLayoutBuilder(
       controller: _bubble,
       overlayChildBuilder: (context, info) => Positioned.fill(
@@ -512,18 +600,43 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
                 );
               },
               child: MouseRegion(
-                onEnter: (_) => _bubbleTimer?.cancel(),
+                onEnter: (_) {
+                  _hovered = true;
+                  _bubbleTimer?.cancel();
+                },
                 onExit: (_) {
-                  if (!_bubble.isShowing) return;
+                  _hovered = false;
+                  if (!_bubble.isShowing || _typing != null) return;
                   _bubbleTimer?.cancel();
                   _bubbleTimer = Timer(_afterHover, () => _closeBubble());
                 },
-                child: RepaintBoundary(
-                  child: _Bubble(
-                    text: text,
-                    extra: _extra,
-                    icon: _shownIcon,
-                    compact: !widget.roam,
+                child: TapRegion(
+                  groupId: this,
+                  child: GestureDetector(
+                    // Still typing: the rest at once; else it closes.
+                    onTap: () =>
+                        _typing != null ? _finishTyping() : _closeBubble(),
+                    child: RepaintBoundary(
+                      child: ValueListenableBuilder<int>(
+                        valueListenable: _typedSteps,
+                        builder: (context, done, _) {
+                          final main = _mainText();
+                          return _Bubble(
+                            text: main,
+                            label: _shownText ?? widget.summary,
+                            extra: _extra,
+                            icon: _shownIcon,
+                            compact: !widget.roam,
+                            letters: MoriTyping.shown(
+                              _typedFrom,
+                              _letters(),
+                              done,
+                              _typeSteps,
+                            ),
+                          );
+                        },
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -532,6 +645,7 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
         ),
       ),
       child: TapRegion(
+        groupId: this,
         onTapOutside: (_) {
           if (_bubble.isShowing) _closeBubble();
         },
@@ -680,11 +794,20 @@ class _BubbleLayout extends SingleChildLayoutDelegate {
 class _Bubble extends StatelessWidget {
   const _Bubble({
     required this.text,
+    required this.label,
+    required this.letters,
     this.extra,
     this.icon,
     this.compact = false,
   });
+
+  /// The main text as shown; [label] is what screen readers get, whole
+  /// from the start.
   final String text;
+  final String label;
+
+  /// Letters typed so far, of [text] and then [extra].
+  final int letters;
 
   /// A smaller second line (a playful reply to repeated taps).
   final String? extra;
@@ -696,27 +819,28 @@ class _Bubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
-    // Widget mode splits a one-line summary in two; text that already has
-    // its own lines (reset times) stays as it is.
-    final shown = compact && !text.contains('\n')
-        ? text.replaceFirst(' · ', '\n')
-        : text;
     final style = TextStyle(
       fontSize: compact ? 12 : 13,
       height: compact ? 16 / 12 : 18 / 13,
       fontWeight: FontWeight.w600,
       color: palette.text,
     );
-    Widget body = Text(shown, style: style);
+    final mainLetters = letterEnds(text).length;
+    Widget body = TypedText(
+      text,
+      letters: math.min(letters, mainLetters),
+      style: style,
+    );
     final more = extra;
-    if (more != null) {
+    if (more != null && letters > mainLetters) {
       body = Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           body,
-          Text(
+          TypedText(
             more,
+            letters: letters - mainLetters,
             style: style.copyWith(
               fontSize: compact ? 11 : 12,
               color: palette.mutedText,
@@ -737,7 +861,7 @@ class _Bubble extends StatelessWidget {
     }
     return Semantics(
       liveRegion: true,
-      label: more == null ? text : '$text. $more',
+      label: more == null ? label : '$label. $more',
       excludeSemantics: true,
       child: DecoratedBox(
         decoration: BoxDecoration(

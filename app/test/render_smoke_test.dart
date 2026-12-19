@@ -208,7 +208,7 @@ void main() {
     await t.pump(const Duration(seconds: 1));
     await t.tap(find.text('C'));
     await t.pump(const Duration(milliseconds: 400));
-    await t.pump(const Duration(milliseconds: 300));
+    await t.pump(const Duration(milliseconds: 900));
     expect(find.textContaining('Claude 5시간 42% 사용'), findsOneWidget);
     await t.pump(const Duration(seconds: 5));
   });
@@ -248,11 +248,11 @@ void main() {
     await t.pump(const Duration(seconds: 1));
     await t.tap(find.text('Codex · Plus'));
     await t.pump();
-    await t.pump(const Duration(milliseconds: 300));
+    await t.pump(const Duration(milliseconds: 900));
     expect(find.text('Codex 5시간 87% 사용 · 35분 뒤 리셋'), findsOneWidget);
     await t.tap(find.text('Claude · Pro'));
     await t.pump();
-    await t.pump(const Duration(milliseconds: 300));
+    await t.pump(const Duration(milliseconds: 900));
     expect(find.text('Claude 주간 55% 사용 · 3일 8시간 뒤 리셋'), findsOneWidget);
     await t.pump(const Duration(seconds: 5));
   });

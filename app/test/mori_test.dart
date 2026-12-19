@@ -13,6 +13,7 @@ import 'package:tokmori/app_state.dart';
 import 'package:tokmori/desktop/widget_page.dart';
 import 'package:tokmori/shared/mori.dart';
 import 'package:tokmori/shared/mori_motion.dart';
+import 'package:tokmori/shared/mori_typing.dart';
 import 'package:tokmori/shared/mori_reaction.dart';
 import 'package:tokmori/shared/mori_sprites.dart';
 import 'package:tokmori/shared/theme.dart';
@@ -417,15 +418,133 @@ void main() {
     expect(assetOf(t), 'assets/mori/asleep_sleep_0.png');
   });
 
-  testWidgets('tapping Mori shows the summary for 4 seconds', (t) async {
+  testWidgets('tapping Mori types the summary, then shows it for 4 seconds', (
+    t,
+  ) async {
     await t.pumpWidget(
       host(mori(stage: MoriStage.asleep, summary: 'Codex 87%')),
     );
     await t.tap(find.byType(Image));
     await t.pump();
+    // A letter at once, then one every 25 ms: 9 letters by 200 ms.
+    expect(find.text('C'), findsOneWidget);
+    await t.pump(const Duration(milliseconds: 100));
+    expect(find.text('Codex'), findsOneWidget);
+    await t.pump(const Duration(milliseconds: 100));
     expect(find.text('Codex 87%'), findsOneWidget);
-    await t.pump(const Duration(seconds: 5));
+    // 4 s from the last letter.
+    await t.pump(const Duration(milliseconds: 3900));
+    expect(find.text('Codex 87%'), findsOneWidget);
+    await t.pump(const Duration(milliseconds: 200));
+    await t.pump(const Duration(milliseconds: 300));
     expect(find.text('Codex 87%'), findsNothing);
+  });
+
+  testWidgets('a long line types in 1.2 s at most, timer-driven: no frames '
+      'between letters', (t) async {
+    const long =
+        'Claude 5시간 42% 사용 · 2시간 14분 뒤 리셋\n'
+        'Codex 5시간 87% 사용 · 35분 뒤 리셋\n'
+        'Gemini 주간 12% 사용 · 6일 뒤 리셋';
+    await t.pumpWidget(host(mori(stage: MoriStage.asleep, summary: long)));
+    await t.tap(find.byType(Image));
+    await t.pump();
+    // Past the fade-in.
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text(long), findsNothing);
+    expect(t.binding.hasScheduledFrame, isFalse, reason: 'between letters');
+    await t.pump(const Duration(milliseconds: 900));
+    expect(find.text(long), findsOneWidget);
+  });
+
+  testWidgets('a click on Mori or the bubble while typing shows the rest at '
+      'once; the bubble then closes 4 s later', (t) async {
+    const text = '해바라기씨 하나만 더 있으면 좋겠어요';
+    await t.pumpWidget(host(mori(stage: MoriStage.asleep, summary: text)));
+    await t.tap(find.byType(Image));
+    await t.pump(const Duration(milliseconds: 100));
+    expect(find.text(text), findsNothing);
+    await t.tap(find.byType(TypedText).first);
+    await t.pump();
+    expect(find.text(text), findsOneWidget);
+    await t.pump(const Duration(milliseconds: 3900));
+    expect(find.text(text), findsOneWidget);
+    await t.pump(const Duration(milliseconds: 200));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text(text), findsNothing);
+
+    await t.tap(find.byType(Image));
+    await t.pump(const Duration(milliseconds: 100));
+    expect(find.text(text), findsNothing);
+    await t.tap(find.byType(Image));
+    await t.pump();
+    expect(find.text(text), findsOneWidget, reason: 'Mori clicked again');
+  });
+
+  testWidgets('reduced motion: the whole line at once', (t) async {
+    await t.pumpWidget(
+      host(
+        mori(stage: MoriStage.asleep, summary: 'Codex 87%'),
+        media: const MediaQueryData(disableAnimations: true),
+      ),
+    );
+    await t.tap(find.byType(Image));
+    await t.pump();
+    expect(find.text('Codex 87%'), findsOneWidget);
+  });
+
+  testWidgets('the summary changing while open (the clock) does not start '
+      'the typing again', (t) async {
+    Widget at(String s) => host(mori(stage: MoriStage.asleep, summary: s));
+    await t.pumpWidget(at('리셋 2시간 14분'));
+    await t.tap(find.byType(Image));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text('리셋 2시간 14분'), findsOneWidget);
+    await t.pumpWidget(at('리셋 2시간 13분'));
+    await t.pump();
+    expect(find.text('리셋 2시간 13분'), findsOneWidget);
+    // Mid-typing: it goes on from where it was.
+    await t.pumpWidget(at('리셋 2시간 14분 · 오늘'));
+    await t.tap(find.byType(Image));
+    await t.pump(const Duration(milliseconds: 4500));
+    await t.pump(const Duration(milliseconds: 400));
+    await t.tap(find.byType(Image));
+    await t.pump(const Duration(milliseconds: 100));
+    final before = t
+        .widget<Text>(
+          find.descendant(
+            of: find.byType(TypedText).first,
+            matching: find.byType(Text),
+          ),
+        )
+        .data!;
+    await t.pumpWidget(at('리셋 2시간 13분 · 오늘'));
+    await t.pump();
+    final after = t
+        .widget<Text>(
+          find.descendant(
+            of: find.byType(TypedText).first,
+            matching: find.byType(Text),
+          ),
+        )
+        .data!;
+    expect(after.length, greaterThanOrEqualTo(before.length));
+  });
+
+  testWidgets('screen readers get the whole line from the first letter', (
+    t,
+  ) async {
+    final handle = t.ensureSemantics();
+    await t.pumpWidget(
+      host(mori(stage: MoriStage.asleep, summary: 'Codex 87%')),
+    );
+    await t.tap(find.byType(Image));
+    await t.pump();
+    // Still typing (fading in), but the label is all of it.
+    await t.pump(const Duration(milliseconds: 60));
+    expect(find.text('Codex 87%'), findsNothing);
+    expect(find.bySemanticsLabel('Codex 87%'), findsOneWidget);
+    handle.dispose();
   });
 
   testWidgets('the bubble stays inside the widget window', (t) async {
@@ -450,7 +569,7 @@ void main() {
     );
     await t.pump();
     await t.tap(find.byType(Image));
-    await t.pump(const Duration(milliseconds: 400));
+    await t.pump(const Duration(milliseconds: 1000));
     final bubble = t.getRect(
       find
           .ancestor(
@@ -478,7 +597,7 @@ void main() {
     double opacity() => t
         .widget<Opacity>(
           find.ancestor(
-            of: find.text('Codex 87%'),
+            of: find.byType(TypedText).first,
             matching: find.byType(Opacity),
           ),
         )
@@ -551,7 +670,7 @@ void main() {
       await t.pumpWidget(
         saying(const MoriSay(1, 'Claude 5시간 42% 사용', userAsked: true)),
       );
-      await t.pump(const Duration(milliseconds: 300));
+      await t.pump(const Duration(milliseconds: 500));
       expect(find.text('Claude 5시간 42% 사용'), findsOneWidget);
       expect(find.text('Codex 87%'), findsNothing);
       await t.pump(const Duration(seconds: 4));
@@ -596,7 +715,7 @@ void main() {
           'Antigravity 6일 23시간 뒤';
       await t.pumpWidget(small(null));
       await t.pumpWidget(small(const MoriSay(1, long, userAsked: true)));
-      await t.pump(const Duration(milliseconds: 300));
+      await t.pump(const Duration(milliseconds: 1300));
       final scroll = find.descendant(
         of: find.byType(SingleChildScrollView),
         matching: find.byType(Scrollable),
