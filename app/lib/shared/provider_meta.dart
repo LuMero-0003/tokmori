@@ -7,6 +7,14 @@ String providerName(ProviderId id) => switch (id) {
   ProviderId.antigravity => 'Antigravity',
 };
 
+/// The service's full name, shown when the short name is hovered. New
+/// providers add theirs here.
+String providerFullName(ProviderId id) => switch (id) {
+  ProviderId.claude => 'Claude Code',
+  ProviderId.codex => 'ChatGPT Codex',
+  ProviderId.antigravity => 'Gemini Antigravity',
+};
+
 /// One-letter tag used in the desktop widget.
 String providerInitial(ProviderId id) => switch (id) {
   ProviderId.claude => 'C',

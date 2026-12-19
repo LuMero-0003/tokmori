@@ -84,8 +84,8 @@ void main() {
     await mouse.moveTo(t.getCenter(find.text('갱신 대기')));
     await t.pump(const Duration(milliseconds: 600));
     await t.pump(const Duration(milliseconds: 200));
-    expect(find.byType(Tooltip), findsNothing);
     expect(find.textContaining('오늘'), findsNothing);
+    expect(find.textContaining('리셋'), findsNothing);
   });
 
   testWidgets('showRemaining shows 58% in the centre and legend', (t) async {
@@ -329,5 +329,27 @@ void main() {
     expect(cardRingSize(cardWidth: 280, minHeight: 600), 180);
     expect(cardRingSize(cardWidth: 150, minHeight: 600), 118);
     expect(cardRingSize(cardWidth: 280, minHeight: 100), 140);
+  });
+
+  testWidgets('hovering the name shows the full service name', (t) async {
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    for (final (snap, full) in [
+      (claudeSnap(), 'Claude Code'),
+      (codexSnap(), 'ChatGPT Codex'),
+      (agySnap(), 'Gemini Antigravity'),
+    ]) {
+      await t.pumpWidget(host(ProviderCard(snapshot: snap, now: fixedNow)));
+      await settle(t);
+      await mouse.moveTo(
+        t.getCenter(find.textContaining(providerName(snap.provider))),
+      );
+      await t.pump(const Duration(milliseconds: 600));
+      await t.pump(const Duration(milliseconds: 200));
+      expect(find.text(full), findsOneWidget, reason: full);
+      await mouse.moveTo(Offset.zero);
+      await t.pump(const Duration(seconds: 1));
+    }
   });
 }

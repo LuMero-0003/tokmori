@@ -2,12 +2,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori/app_state.dart';
+import 'package:tokmori/desktop/chart_tip.dart';
 import 'package:tokmori/desktop/settings_page.dart';
 import 'package:tokmori/desktop/stats_page.dart';
 import 'package:tokmori/main.dart';
@@ -179,7 +182,10 @@ void main() {
     expect(find.text('단가 없음'), findsOneWidget);
     expect(find.text('단가 없는 모델은 환산 금액에서 빠졌어요.'), findsOneWidget);
     expect(find.textContaining('최고 90%'), findsOneWidget);
-    expect(find.textContaining('지금 속도면 리셋 전에 한도에 닿아요'), findsOneWidget);
+    expect(
+      find.textContaining('이 속도가 이어지면 리셋 전에 한도에 닿을 수 있어요'),
+      findsOneWidget,
+    );
     expect(find.byType(CustomPaint), findsWidgets);
     // The store is in the injected folder, not the user's.
     expect(File(p.join(dir, tokenStoreFile)).existsSync(), isTrue);
@@ -566,6 +572,137 @@ void main() {
         expect(c.read(statsProvider).loaded, isFalse);
       },
     );
+  });
+
+  testWidgets('hovering the charts shows values', (t) async {
+    writeLogs(home);
+    writeHistory(dir);
+    final c = await pump(t, size: const Size(1000, 1400));
+    await settle(t, c);
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    // The trend chart: over the last sample (right part of the plot).
+    final trend = find.byType(ChartTip).first;
+    final painter = t
+        .widget<CustomPaint>(
+          find.descendant(of: trend, matching: find.byType(CustomPaint)).first,
+        )
+        .painter;
+    final box = t.getRect(trend);
+    // Samples run until now, the axis's right end: search along the plot.
+    var shown = false;
+    for (var x = box.right - 60; x > box.left && !shown; x -= 4) {
+      await mouse.moveTo(Offset(x, box.center.dy));
+      await t.pump();
+      shown = find.textContaining('5시간 ').evaluate().isNotEmpty;
+    }
+    expect(shown, isTrue);
+    expect(find.textContaining(RegExp(r'5시간 \d+%')), findsOneWidget);
+    // Moving the mouse does not rebuild or repaint the chart.
+    expect(
+      t
+          .widget<CustomPaint>(
+            find
+                .descendant(of: trend, matching: find.byType(CustomPaint))
+                .first,
+          )
+          .painter,
+      same(painter),
+    );
+    await mouse.moveTo(Offset.zero);
+    await t.pump();
+    expect(find.textContaining('5시간 '), findsNothing);
+    // A heatmap cell.
+    final heat = t.getRect(find.byType(ChartTip).last);
+    await mouse.moveTo(heat.bottomRight - const Offset(4, 4));
+    await t.pump();
+    expect(find.textContaining('일요일 23시'), findsOneWidget);
+  });
+
+  group('chart helpers', () {
+    test('a young history shortens the axis to its start', () {
+      final now = DateTime(2026, 12, 19, 15, 30);
+      final range = periodRange(StatsPeriod.week, now);
+      final young = trendAxisFor(
+        StatsPeriod.week,
+        range,
+        DateTime(2026, 12, 19, 8, 16).toUtc(),
+      );
+      expect(young.since, isNotNull);
+      expect(young.axis.start, DateTime(2026, 12, 19, 8));
+      expect(young.axis.end, now);
+      expect(young.axis.ticks.every((x) => x.$2.endsWith('시')), isTrue);
+      expect(young.axis.ticks.length, lessThanOrEqualTo(8));
+      expect(sinceLabel(young.since!), '12월 19일부터 기록');
+      // At least 6 hours.
+      final fresh = trendAxisFor(
+        StatsPeriod.week,
+        range,
+        DateTime(2026, 12, 19, 15).toUtc(),
+      );
+      expect(fresh.axis.start, DateTime(2026, 12, 19, 9));
+      // Three days: one tick a day.
+      final days = trendAxisFor(
+        StatsPeriod.week,
+        range,
+        DateTime(2026, 12, 16, 10).toUtc(),
+      );
+      expect(
+        days.axis.ticks.map((x) => x.$2),
+        ['화', '수', '목', '금', '토'].sublist(1),
+      );
+      // History older than the period: the whole period.
+      final old = trendAxisFor(
+        StatsPeriod.week,
+        range,
+        DateTime(2026, 12, 1).toUtc(),
+      );
+      expect(old.since, isNull);
+      expect(old.axis.start, range.start);
+    });
+
+    test('heatmap cells and bars say what they hold', () {
+      final grid = List.generate(7, (_) => List.filled(24, 0));
+      grid[1][15] = 12300000;
+      final cost = List.generate(7, (_) => List.filled(24, CostSum.zero));
+      cost[1][15] = const CostSum(4.1, 0);
+      const size = Size(480, 200);
+      final c = heatmapCells(size, TextScaler.noScaling);
+      final at = Offset(c.left + 15.5 * c.cellW, c.top + 1.5 * c.cellH);
+      final hit = heatmapHit(grid, cost, size, TextScaler.noScaling, at)!;
+      expect(hit.text, '화요일 15시\n12.3M 토큰 · \$4.10');
+      expect(
+        heatmapHit(
+          grid,
+          cost,
+          size,
+          TextScaler.noScaling,
+          Offset(c.left + 1, c.top + 1),
+        )!.text,
+        '월요일 0시 · 사용 없음',
+      );
+      expect(
+        heatmapHit(grid, cost, size, TextScaler.noScaling, Offset.zero),
+        isNull,
+      );
+      final row = UsageRow(
+        label: 'tokmori',
+        tokens: const TokenCounts(
+          input: 1200,
+          output: 300000,
+          cacheRead: 41200000,
+          cacheWrite: 1000000,
+          cacheWrite1h: 100000,
+        ),
+        cost: const CostSum(88.1, 5),
+      );
+      expect(
+        barTipText('tokmori', row),
+        'tokmori\n입력 1.2K · 출력 300K\n캐시 읽기 41.2M · 캐시 쓰기 1.1M\n'
+        '환산 \$88.10 · 일부 제외',
+      );
+    });
   });
 
   group('formatting', () {

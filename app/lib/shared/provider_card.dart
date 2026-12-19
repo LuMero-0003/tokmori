@@ -325,7 +325,15 @@ class _ProviderCardState extends State<ProviderCard> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Expanded(child: title),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Tooltip(
+                      message: providerFullName(widget.provider),
+                      child: title,
+                    ),
+                  ),
+                ),
                 ?retry,
               ],
             ),

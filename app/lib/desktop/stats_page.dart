@@ -13,6 +13,7 @@ import '../shared/refresh_glyph.dart';
 import '../shared/theme.dart';
 import '../shared/tok_menu.dart';
 import '../stats_state.dart';
+import 'chart_tip.dart';
 import 'dashboard_page.dart' show isCompact;
 
 /// Room the page's own header buttons take at the right (period switch
@@ -81,7 +82,7 @@ String limitSummaryLine(LimitTrend t) {
 }
 
 String forecastLine(Forecast f) =>
-    '${f.label}: 지금 속도면 리셋 전에 한도에 닿아요 (약 ${formatEta(f.eta)} 뒤)';
+    '${f.label}: 이 속도가 이어지면 리셋 전에 한도에 닿을 수 있어요 (약 ${formatEta(f.eta)} 뒤)';
 
 /// A cost: "단가 없음" when nothing in it has a price, "· 일부 제외" when
 /// some of it has none.
@@ -516,7 +517,8 @@ class _TrendSection extends StatelessWidget {
     final trend = summary?.trend ?? const LimitTrend(series: []);
     final forecast = summary?.forecast;
     final cost = data.loaded ? summary?.trendCost : null;
-    final axis = axisFor(period, range.start);
+    final (:axis, :since) = trendAxisFor(period, range, summary?.historyStart);
+    final scaler = MediaQuery.textScalerOf(context);
 
     return _Card(
       title: '한도 여유 추이',
@@ -550,19 +552,40 @@ class _TrendSection extends StatelessWidget {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _Legend(series: trend.series),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: _Legend(series: trend.series)),
+                    if (since != null)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 12),
+                        child: Text(
+                          sinceLabel(since),
+                          style: _mutedStyle(palette),
+                        ),
+                      ),
+                  ],
+                ),
                 const SizedBox(height: 6),
                 Semantics(
                   label: '한도 사용률 그래프. ${limitSummaryLine(trend)}',
-                  child: _Reveal(
-                    builder: (t) => CustomPaint(
-                      size: const Size.fromHeight(180),
-                      painter: TrendPainter(
-                        series: trend.series,
-                        axis: axis,
-                        palette: palette,
-                        reveal: t,
-                        textScaler: MediaQuery.textScalerOf(context),
+                  child: ChartTip(
+                    hitTest: (size, at) => trendHit(
+                      trend.series,
+                      axis,
+                      trendPlot(size, scaler),
+                      at,
+                    ),
+                    child: _Reveal(
+                      builder: (t) => CustomPaint(
+                        size: const Size.fromHeight(180),
+                        painter: TrendPainter(
+                          series: trend.series,
+                          axis: axis,
+                          palette: palette,
+                          reveal: t,
+                          textScaler: scaler,
+                        ),
                       ),
                     ),
                   ),
@@ -690,6 +713,145 @@ TrendAxis axisFor(StatsPeriod period, DateTime start) {
   };
 }
 
+/// "12월 19일부터 기록".
+String sinceLabel(DateTime t) {
+  final l = t.toLocal();
+  return '${l.month}월 ${l.day}일부터 기록';
+}
+
+/// The chart's span: the period's, or while the history is younger than
+/// the period, from its first sample (at least the last 6 hours) to now,
+/// so a few hours of records do not shrink to a sliver at the right edge.
+/// [since] is the first sample when the span was shortened.
+({TrendAxis axis, DateTime? since}) trendAxisFor(
+  StatsPeriod period,
+  ({DateTime start, DateTime end}) range,
+  DateTime? first,
+) {
+  final full = axisFor(period, range.start);
+  if (first == null || !first.isAfter(range.start)) {
+    return (axis: full, since: null);
+  }
+  final end = range.end.toLocal();
+  DateTime hour(DateTime t) => DateTime(t.year, t.month, t.day, t.hour);
+  var start = hour(first.toLocal());
+  final latest = hour(end.subtract(const Duration(hours: 6)));
+  if (start.isAfter(latest)) start = latest;
+  if (!start.isAfter(full.start)) return (axis: full, since: null);
+  final hours = end.difference(start).inMinutes / 60;
+  final List<(DateTime, String)> ticks;
+  if (hours <= 48) {
+    final step = [
+      1,
+      2,
+      3,
+      6,
+      12,
+    ].firstWhere((h) => hours / h <= 8, orElse: () => 12);
+    ticks = [];
+    var t = DateTime(start.year, start.month, start.day, start.hour);
+    while (t.hour % step != 0) {
+      t = DateTime(t.year, t.month, t.day, t.hour + 1);
+    }
+    for (
+      ;
+      !t.isAfter(end);
+      t = DateTime(t.year, t.month, t.day, t.hour + step)
+    ) {
+      ticks.add((t, '${t.hour}시'));
+    }
+  } else {
+    ticks = [
+      for (
+        var d = DateTime(start.year, start.month, start.day);
+        d.isBefore(end);
+        d = DateTime(d.year, d.month, d.day + 1)
+      )
+        if (!DateTime(d.year, d.month, d.day, 12).isBefore(start))
+          (DateTime(d.year, d.month, d.day, 12), weekdayKo(d)),
+    ];
+  }
+  return (axis: (start: start, end: end, ticks: ticks), since: first);
+}
+
+TextPainter _chartText(String s, TextScaler scaler, [Color? color]) =>
+    TextPainter(
+      text: TextSpan(
+        text: s,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: color,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      textScaler: scaler,
+    )..layout();
+
+/// Where [TrendPainter] draws the lines inside [size].
+Rect trendPlot(Size size, TextScaler scaler) {
+  final left = _chartText('100%', scaler).width + 6;
+  final right = _chartText('경고선', scaler).width + 6;
+  final axisH = _chartText('월', scaler).height + 4;
+  return Rect.fromLTRB(left, 6, size.width - right, size.height - axisH);
+}
+
+/// The samples nearest the pointer in time: when, and each window's value
+/// then. Null away from any sample.
+ChartHit? trendHit(
+  List<TrendSeries> series,
+  TrendAxis axis,
+  Rect plot,
+  Offset at, {
+  double reach = 24,
+}) {
+  if (plot.width <= 0 || !plot.inflate(reach).contains(at)) return null;
+  final span = axis.end.difference(axis.start).inSeconds.toDouble();
+  double x(DateTime t) =>
+      plot.left + plot.width * (t.difference(axis.start).inSeconds / span);
+  double y(double pct) => plot.bottom - plot.height * (pct / 100);
+  TrendPoint? best;
+  var bestDx = reach;
+  for (final s in series) {
+    for (final seg in s.segments) {
+      for (final p in seg) {
+        final dx = (x(p.time) - at.dx).abs();
+        if (dx < bestDx) {
+          bestDx = dx;
+          best = p;
+        }
+      }
+    }
+  }
+  if (best == null) return null;
+  final lines = [shortTime(best.time)];
+  var top = best.percent;
+  for (final s in series) {
+    TrendPoint? near;
+    var nearDt = const Duration(minutes: 20);
+    for (final seg in s.segments) {
+      for (final p in seg) {
+        final dt = p.time.difference(best.time).abs();
+        if (dt <= nearDt) {
+          nearDt = dt;
+          near = p;
+        }
+      }
+    }
+    if (near == null) continue;
+    lines.add('${s.label} ${near.percent.round()}%');
+    top = math.max(top, near.percent);
+  }
+  return (
+    anchor: Rect.fromCenter(
+      center: Offset(x(best.time), y(top)),
+      width: 8,
+      height: 8,
+    ),
+    text: lines.join('\n'),
+  );
+}
+
 class TrendPainter extends CustomPainter {
   TrendPainter({
     required this.series,
@@ -720,15 +882,7 @@ class TrendPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final left = _text('100%').width + 6;
-    final right = _text('경고선').width + 6;
-    final axisH = _text('월').height + 4;
-    final plot = Rect.fromLTRB(
-      left,
-      6,
-      size.width - right,
-      size.height - axisH,
-    );
+    final plot = trendPlot(size, textScaler);
     if (plot.width <= 0 || plot.height <= 0) return;
     final span = axis.end.difference(axis.start).inSeconds.toDouble();
     double x(DateTime t) =>
@@ -936,50 +1090,65 @@ class _BarRow extends StatelessWidget {
       style: _bodyStyle(palette),
     );
     final noPrice = row.cost.hasUnpriced && row.cost.usd == 0;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          SizedBox(width: 132, child: label),
-          const SizedBox(width: 8),
-          Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: SizedBox(
-                height: 12,
-                child: Stack(
-                  children: [
-                    Positioned.fill(child: ColoredBox(color: palette.track)),
-                    FractionallySizedBox(
-                      widthFactor: fraction.clamp(0.0, 1.0),
-                      heightFactor: 1,
-                      child: const ColoredBox(color: TokColors.accent),
-                    ),
-                  ],
+    return Tooltip(
+      message: barTipText(name, row),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          children: [
+            SizedBox(width: 132, child: label),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: SizedBox(
+                  height: 12,
+                  child: Stack(
+                    children: [
+                      Positioned.fill(child: ColoredBox(color: palette.track)),
+                      FractionallySizedBox(
+                        widthFactor: fraction.clamp(0.0, 1.0),
+                        heightFactor: 1,
+                        child: const ColoredBox(color: TokColors.accent),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-          const SizedBox(width: 10),
-          Text(
-            '${formatTokens(row.tokens.total)} 토큰',
-            style: _bodyStyle(palette),
-          ),
-          const SizedBox(width: 10),
-          ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 76),
-            child: Text(
-              costText(row.cost),
-              textAlign: TextAlign.right,
-              maxLines: 1,
-              softWrap: false,
-              style: noPrice ? _mutedStyle(palette) : _bodyStyle(palette),
+            const SizedBox(width: 10),
+            Text(
+              '${formatTokens(row.tokens.total)} 토큰',
+              style: _bodyStyle(palette),
             ),
-          ),
-        ],
+            const SizedBox(width: 10),
+            ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 76),
+              child: Text(
+                costText(row.cost),
+                textAlign: TextAlign.right,
+                maxLines: 1,
+                softWrap: false,
+                style: noPrice ? _mutedStyle(palette) : _bodyStyle(palette),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
+}
+
+/// A bar's tooltip: name, tokens by kind and the cost.
+String barTipText(String name, UsageRow row) {
+  final t = row.tokens;
+  return [
+    name,
+    '입력 ${formatTokens(t.input)} · 출력 ${formatTokens(t.output)}',
+    '캐시 읽기 ${formatTokens(t.cacheRead)} · '
+        '캐시 쓰기 ${formatTokens(t.cacheWrite + t.cacheWrite1h)}',
+    '환산 ${costText(row.cost)}',
+  ].join('\n');
 }
 
 // ---------------------------------------------------------------------------
@@ -1012,20 +1181,68 @@ class _PatternSection extends StatelessWidget {
           ? _Empty(emptyText(data, '최근 4주에 쓴 기록이 없어요'))
           : Semantics(
               label: '요일과 시간대별 토큰 사용량. 색이 진할수록 많이 썼어요.',
-              child: _Reveal(
-                builder: (t) => CustomPaint(
-                  size: Size.fromHeight(7 * 18 + 22 * scaler.scale(1)),
-                  painter: HeatmapPainter(
-                    grid: grid,
-                    palette: palette,
-                    reveal: t,
-                    textScaler: scaler,
+              child: ChartTip(
+                hitTest: (size, at) =>
+                    heatmapHit(grid, summary!.patternCost, size, scaler, at),
+                child: _Reveal(
+                  builder: (t) => CustomPaint(
+                    size: Size.fromHeight(7 * 18 + 22 * scaler.scale(1)),
+                    painter: HeatmapPainter(
+                      grid: grid,
+                      palette: palette,
+                      reveal: t,
+                      textScaler: scaler,
+                    ),
                   ),
                 ),
               ),
             ),
     );
   }
+}
+
+/// Where [HeatmapPainter] puts the cells inside [size].
+({double left, double top, double cellW, double cellH}) heatmapCells(
+  Size size,
+  TextScaler scaler,
+) {
+  final left = _chartText('월', scaler).width + 8;
+  final top = _chartText('0', scaler).height + 6;
+  return (
+    left: left,
+    top: top,
+    cellW: (size.width - left) / 24,
+    cellH: (size.height - top) / 7,
+  );
+}
+
+/// The cell under the pointer: weekday, hour, tokens and cost.
+ChartHit? heatmapHit(
+  List<List<int>> grid,
+  List<List<CostSum>> cost,
+  Size size,
+  TextScaler scaler,
+  Offset at,
+) {
+  final c = heatmapCells(size, scaler);
+  if (c.cellW <= 2 || c.cellH <= 2) return null;
+  final h = ((at.dx - c.left) / c.cellW).floor();
+  final d = ((at.dy - c.top) / c.cellH).floor();
+  if (h < 0 || h > 23 || d < 0 || d > 6) return null;
+  final tokens = grid[d][h];
+  final text = tokens == 0
+      ? '${_weekdays[d]}요일 $h시 · 사용 없음'
+      : '${_weekdays[d]}요일 $h시\n'
+            '${formatTokens(tokens)} 토큰 · ${costText(cost[d][h])}';
+  return (
+    anchor: Rect.fromLTWH(
+      c.left + h * c.cellW,
+      c.top + d * c.cellH,
+      c.cellW,
+      c.cellH,
+    ),
+    text: text,
+  );
 }
 
 class HeatmapPainter extends CustomPainter {
@@ -1056,10 +1273,11 @@ class HeatmapPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final labelW = _text('월').width + 8;
-    final top = _text('0').height + 6;
-    final cellW = (size.width - labelW) / 24;
-    final cellH = (size.height - top) / 7;
+    final cells = heatmapCells(size, textScaler);
+    final labelW = cells.left;
+    final top = cells.top;
+    final cellW = cells.cellW;
+    final cellH = cells.cellH;
     if (cellW <= 2 || cellH <= 2) return;
     var max = 1;
     for (final r in grid) {
