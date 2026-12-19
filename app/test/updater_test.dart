@@ -1021,6 +1021,37 @@ void main() {
       timeout: const Timeout(Duration(minutes: 2)),
     );
 
+    test('the restarted app keeps the OpenCode key; the script tools do not get it '
+        '(review 2 I-4)', () async {
+      const marker = 'oc_sk_FAKE_MARKER_updater';
+      // The script names the variable itself (it is a raw string).
+      expect(updateScript, contains('set "$openCodeGoKeyVariable="'));
+      final fake = install();
+      // The script's delay tool, found through %SystemRoot% like PING.
+      final sys = Directory(p.join(fake.root.path, 'sysroot', 'System32'))
+        ..createSync(recursive: true);
+      File(p.join(sys.path, 'PING.EXE')).writeAsBytesSync(appExe);
+      await runningApp(fake, 2);
+      final u = updaterFor(
+        fake,
+        payload(),
+        launch: (script, env, cwd) => launchUpdateScript(script, {
+          ...env,
+          openCodeGoKeyVariable: marker,
+          'SystemRoot': sys.parent.path,
+        }, cwd),
+      );
+      expect(await u.apply(await u.prepare(releaseFor(payload()))), isTrue);
+      expect(await finished(fake, const Duration(seconds: 60)), 'new');
+      final pings = File(p.join(sys.parent.path, 'ping.txt')).readAsLinesSync();
+      expect(pings, isNotEmpty, reason: 'the script waited');
+      expect(pings.toSet(), {'clean'});
+      expect(
+        File(p.join(fake.install.parent.path, 'keys.txt')).readAsLinesSync(),
+        ['seen'],
+      );
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
     test('paths with CMD special characters still swap', () async {
       final fake = install(
         rootName: 'tm a&b^c %TM_WAIT% (1)!x ',

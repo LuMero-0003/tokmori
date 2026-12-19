@@ -210,6 +210,12 @@ void deleteWorkDir(String dir, {required String tempRoot}) {
 /// of a late exit cannot swallow the restart. External tools are called by
 /// their full System32 path, so a `ping` from Git, Cygwin or MSYS earlier
 /// on PATH is never used.
+///
+/// The OpenCode key variable ([openCodeGoKeyVariable]), when the app has
+/// it, stays in the script's environment only so the restarted app has it
+/// too: cmd itself starts that app, so it cannot pass on a variable it
+/// does not hold. The only external tool the script runs (PING, its
+/// delay) gets it cleared.
 const updateScript = r"""@echo off
 setlocal EnableExtensions DisableDelayedExpansion
 rem Tokenmori self-update. Inputs: TM_WAIT TM_INSTALL TM_NEW TM_OLD TM_EXE
@@ -223,7 +229,7 @@ call :busy
 if not defined BUSY goto exited
 set /a N+=1
 if %N% GEQ %TM_WAIT% goto late
-"%SYS%\PING.EXE" -n 2 127.0.0.1 >NUL
+call :sleep
 goto wait
 :late
 call :abandon
@@ -233,7 +239,7 @@ call :busy
 if not defined BUSY goto relaunch
 set /a N+=1
 if %N% GEQ %TM_WAIT% goto done
-"%SYS%\PING.EXE" -n 2 127.0.0.1 >NUL
+call :sleep
 goto late_wait
 :exited
 if not exist "%TM_NEW%\%TM_EXE%" goto untouched
@@ -245,7 +251,7 @@ move "%TM_INSTALL%" "%TM_OLD%" >NUL 2>&1
 if not errorlevel 1 goto install
 set /a N+=1
 if %N% GEQ %TM_TRIES% goto untouched
-"%SYS%\PING.EXE" -n 2 127.0.0.1 >NUL
+call :sleep
 goto backup
 :install
 move "%TM_NEW%" "%TM_INSTALL%" >NUL 2>&1
@@ -260,7 +266,7 @@ call :busy
 if not defined BUSY goto died
 set /a N+=1
 if %N% GEQ %TM_WAIT% goto done
-"%SYS%\PING.EXE" -n 2 127.0.0.1 >NUL
+call :sleep
 goto confirm
 :died
 if exist "%TM_OK%" goto confirmed
@@ -270,7 +276,7 @@ move "%TM_INSTALL%" "%TM_NEW%" >NUL 2>&1
 if not errorlevel 1 goto restore
 set /a N+=1
 if %N% GEQ %TM_TRIES% goto lost
-"%SYS%\PING.EXE" -n 2 127.0.0.1 >NUL
+call :sleep
 goto takeout
 :restore
 set /a N=0
@@ -279,7 +285,7 @@ move "%TM_OLD%" "%TM_INSTALL%" >NUL 2>&1
 if not errorlevel 1 goto untouched
 set /a N+=1
 if %N% GEQ 30 goto lost
-"%SYS%\PING.EXE" -n 2 127.0.0.1 >NUL
+call :sleep
 goto restore_try
 :untouched
 call :abandon
@@ -308,6 +314,14 @@ goto :eof
 :abandon
 if exist "%TM_NEW%" rmdir /s /q "%TM_NEW%"
 >"%TM_FAILED%" echo %TM_VERSION%
+goto :eof
+:sleep
+rem About a second. The app's own secret is only for the restarted app,
+rem so PING runs without it.
+setlocal
+set "TOKENMORI_OPENCODE_GO_KEY="
+"%SYS%\PING.EXE" -n 2 127.0.0.1 >NUL
+endlocal
 goto :eof
 """;
 
