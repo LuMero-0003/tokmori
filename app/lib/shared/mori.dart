@@ -139,7 +139,11 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
   /// A walk between two drawing changes: the ticker sleeps until just
   /// before the next sprite or physical pixel change.
   Timer? _glide;
-  bool _resumed = false;
+
+  /// After a glide pause: how long the first tick may cover, the pause
+  /// expected from the last frame (null otherwise). A late timer or a
+  /// stalled frame never adds more than the usual step to that.
+  double? _resumeMs;
 
   /// Physical pixels per art pixel in the last build.
   double _pxPerArt = 1;
@@ -263,8 +267,7 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
       _wake = null;
     }
     if (!run || !m.walking) {
-      _glide?.cancel();
-      _glide = null;
+      _cancelGlide();
     }
     if (run && m.walking) {
       // Asleep until its next change: the glide timer wakes it.
@@ -296,8 +299,8 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     final dt = last == null ? 0.0 : (stamp - last).inMicroseconds / 1000;
     final m = _motion;
     if (m == null || dt <= 0) return;
-    final step = _resumed ? dt : math.min(dt, _maxStepMs);
-    _resumed = false;
+    final step = math.min(dt, (_resumeMs ?? 0) + _maxStepMs);
+    _resumeMs = null;
     if (m.advance(step)) setState(() {});
     // The walk ended: switch to the timer.
     if (!m.walking) {
@@ -305,6 +308,14 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
       return;
     }
     _pauseGlide(m);
+  }
+
+  /// Drops a glide pause: the next start begins a fresh clock.
+  void _cancelGlide() {
+    _glide?.cancel();
+    _glide = null;
+    _resumeMs = null;
+    _lastStamp = null;
   }
 
   /// Walking: nothing new to draw until the next sprite change or until
@@ -324,7 +335,7 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
         _glide = null;
         if (!mounted || !identical(_motion, m)) return;
         // The first tick covers the pause (the last frame time is kept).
-        _resumed = true;
+        _resumeMs = due;
         if (!_ticker.isActive) _ticker.start();
       },
     );
@@ -434,7 +445,7 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     _bubbleAnim.dispose();
     _focus.dispose();
     _wake?.cancel();
-    _glide?.cancel();
+    _cancelGlide();
     _ticker.dispose();
     super.dispose();
   }

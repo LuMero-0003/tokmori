@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tokmori/app_state.dart';
 import 'package:tokmori/desktop/widget_page.dart';
 import 'package:tokmori/shared/mori.dart';
+import 'package:tokmori/shared/mori_motion.dart';
 import 'package:tokmori/shared/mori_reaction.dart';
 import 'package:tokmori/shared/mori_sprites.dart';
 import 'package:tokmori/shared/theme.dart';
@@ -302,6 +303,104 @@ void main() {
     // At most a frame's worth of time passed: still idle frame 0 (300 ms).
     expect(assetOf(t), a);
     expect(leftOf(t), x);
+  });
+
+  /// Pumps 4 ms frames until Mori walks with its glide timer armed (no
+  /// frame scheduled until the next pixel). Fails the test if it never does.
+  Future<void> untilGlidePause(WidgetTester t) async {
+    for (var i = 0; i < 30000 ~/ 4; i++) {
+      await t.pump(const Duration(milliseconds: 4));
+      if (assetOf(t)!.contains('_walk_') && !t.binding.hasScheduledFrame) {
+        return;
+      }
+    }
+    fail('never paused while walking');
+  }
+
+  testWidgets('with the glide pauses, every frame shows Mori where a '
+      'frame-by-frame run of the same walk puts it (or a frame before)', (
+    t,
+  ) async {
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(host(mori(seed: 3)));
+    // The same machine, advanced in plain 4 ms steps: height 64 at dpr 1
+    // is 2 px per art pixel; the 600 wide box leaves 300 - 32 art px.
+    final ref = MoriMotion(
+      manifest: manifest,
+      stage: MoriStage.calm,
+      roam: true,
+      random: Random(3),
+    )..setMaxX(600 ~/ 2 - 32);
+    var off = 0;
+    var walking = 0;
+    var prevWant = (ref.smoothX * 2).roundToDouble();
+    for (var i = 0; i < 30000 ~/ 4; i++) {
+      await t.pump(const Duration(milliseconds: 4));
+      ref.advance(4);
+      final want = (ref.smoothX * 2).roundToDouble();
+      if (ref.walking) walking++;
+      // A walk's ticker starts on the frame after the sprite timer, so the
+      // widget may run one frame behind the reference; never more, and
+      // never a position the reference does not reach.
+      final l = leftOf(t);
+      if ((l - want).abs() > 0.5 && (l - prevWant).abs() > 0.5) off++;
+      prevWant = want;
+    }
+    expect(walking, greaterThan(500));
+    expect(off, 0, reason: '$off frames off');
+  });
+
+  testWidgets('a glide timer that fires 10 s late moves Mori a frame, not '
+      '10 s', (t) async {
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(host(mori(seed: 3)));
+    await untilGlidePause(t);
+    final x = leftOf(t);
+    // The timer fires on time, but the next frame comes 10 s later (UI
+    // thread stalled, sleep): one long frame.
+    await t.pump(const Duration(seconds: 10));
+    // At most the pause plus one usual step (100 ms): a few px, not 10 s
+    // of walking (about 400 px at this scale).
+    expect((leftOf(t) - x).abs(), lessThanOrEqualTo(8.0));
+  });
+
+  testWidgets('hidden while gliding: paused; shown again, it walks on from '
+      'where it was', (t) async {
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetDevicePixelRatio);
+    final on = ValueNotifier(true);
+    addTearDown(on.dispose);
+    await t.pumpWidget(
+      ValueListenableBuilder<bool>(
+        valueListenable: on,
+        builder: (_, v, child) => TickerMode(enabled: v, child: child!),
+        child: host(mori(seed: 3)),
+      ),
+    );
+    await untilGlidePause(t);
+    on.value = false;
+    await t.pump();
+    final a = assetOf(t);
+    final x = leftOf(t);
+    await t.pump(const Duration(seconds: 10));
+    expect(assetOf(t), a);
+    expect(leftOf(t), x);
+    expect(t.binding.hasScheduledFrame, isFalse);
+    on.value = true;
+    await t.pump();
+    var prev = leftOf(t);
+    var moved = 0.0;
+    for (var i = 0; i < 2000 ~/ 16; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+      final l = leftOf(t);
+      // No jump: a 16 ms frame covers well under one step (4 px here).
+      expect((l - prev).abs(), lessThanOrEqualTo(4.0));
+      moved += (l - prev).abs();
+      prev = l;
+    }
+    expect(moved, greaterThan(0), reason: 'walks on after showing');
   });
 
   testWidgets('reduced motion shows the still frame only', (t) async {
