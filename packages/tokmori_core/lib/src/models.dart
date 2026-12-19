@@ -123,9 +123,37 @@ String roundDecimal(String amount, int places) {
   return negative && n != BigInt.zero ? '-$text' : text;
 }
 
-/// The decimal places a balance is ever shown with ([roundDecimal]), plus
-/// the amount as given.
-const balanceDisplayPlaces = [0, 2];
+/// "¥110.00", "\$5.00", "-¥1.50".
+String balanceAmount(BalanceCurrency currency, String amount) {
+  final symbol = switch (currency) {
+    BalanceCurrency.cny => '¥',
+    BalanceCurrency.usd => r'$',
+  };
+  return amount.startsWith('-')
+      ? '-$symbol${amount.substring(1)}'
+      : '$symbol$amount';
+}
+
+/// A balance for the widget's small tile: whole units from 100 up
+/// ("¥110"), else two decimals ("¥9.50"); rounded by [roundDecimal].
+String compactBalance(Balance b) {
+  final cents = roundDecimal(b.total, 2);
+  final whole = cents.replaceFirst('-', '').split('.').first;
+  final text = whole.length >= 3 ? roundDecimal(b.total, 0) : cents;
+  return balanceAmount(b.currency, text);
+}
+
+/// "충전 100.00 · 무료 10.00".
+String balanceParts(Balance b) => '충전 ${b.toppedUp} · 무료 ${b.granted}';
+
+/// Every text the app shows for [b] (card, widget tile, tray, Mori lines):
+/// the DeepSeek collector checks these against the key, so the app must
+/// show balances only through these functions.
+List<String> balanceDisplayTexts(Balance b) => [
+  balanceAmount(b.currency, b.total),
+  compactBalance(b),
+  balanceParts(b),
+];
 
 /// One prepaid balance of a provider that bills from a balance (DeepSeek),
 /// in the provider's own decimal strings ("110.00"). Never a percent.

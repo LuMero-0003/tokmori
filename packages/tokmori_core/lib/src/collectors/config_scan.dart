@@ -14,16 +14,22 @@ const _maxValueBytes = 4096; // a wanted value
 
 /// The bytes of [path], or null when it is missing, unreadable or larger
 /// than [cap]. Reads at most `cap + 1` bytes, off the UI thread's sync I/O.
+/// [proceed] is asked before opening and after each step (open, length,
+/// read); once it says no, nothing more is read and null is returned. The
+/// file is closed in any case.
 Future<Uint8List?> readCappedBytes(
   String path, {
   int cap = maxConfigBytes,
+  bool Function()? proceed,
 }) async {
+  final go = proceed ?? () => true;
+  if (!go()) return null;
   RandomAccessFile? f;
   try {
     f = await File(path).open();
-    if (await f.length() > cap) return null;
+    if (!go() || await f.length() > cap || !go()) return null;
     final bytes = await f.read(cap + 1);
-    return bytes.length > cap ? null : bytes;
+    return !go() || bytes.length > cap ? null : bytes;
   } on FileSystemException {
     return null;
   } finally {
@@ -73,7 +79,8 @@ abstract class _Scan {
     var k = 0;
     if (b.length >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) k = 3;
     i = k;
-    var lines = 0;
+    // A last line without a line end counts too.
+    var lines = b.isNotEmpty && b.last != 0x0A ? 1 : 0;
     while (k < b.length) {
       final c = b[k];
       if (c < 0x80) {
@@ -287,8 +294,10 @@ class _Json extends _Scan {
     }
   }
 
+  /// A value at [depth] containers deep (the root value: 0). At most
+  /// [_maxDepth] containers nest, empty ones included.
   void _value(List<String>? path, int depth) {
-    if (depth > _maxDepth || i >= b.length) throw const _Refuse();
+    if (i >= b.length) throw const _Refuse();
     item();
     final w = path == null ? -1 : wantedIndex(path);
     final c = b[i];
@@ -301,6 +310,9 @@ class _Json extends _Scan {
       return;
     }
     if (w >= 0) throw const _Refuse(); // a wanted value that is no string
+    if ((c == 0x7B || c == 0x5B) && depth >= _maxDepth) {
+      throw const _Refuse();
+    }
     if (c == 0x7B) {
       return _object(path != null && _leads(path) ? path : null, depth);
     }
@@ -327,13 +339,16 @@ class _Json extends _Scan {
     while (true) {
       _ws();
       if (i >= b.length || b[i] != 0x22) throw const _Refuse();
+      item(); // keys count like values
       List<String>? child;
       if (seen != null) {
         final key = quotedKey(slash: true, tabs: false);
         if (!seen.add(key)) throw const _Refuse();
         child = [...path!, key];
       } else {
+        final start = i;
         _skipString();
+        if (i - start - 2 > _maxKeyBytes) throw const _Refuse();
       }
       _ws();
       if (i >= b.length || b[i] != 0x3A) throw const _Refuse();
@@ -874,7 +889,9 @@ class _Toml extends _Scan {
       if (!_isDigit(b[s + k])) return -1;
     }
     if (b[s + 4] != 0x2D || b[s + 7] != 0x2D) return -1;
-    if (_two(s + 5, e, 12) < 1 || _two(s + 8, e, 31) < 1) return -1;
+    final month = _two(s + 5, e, 12);
+    final day = _two(s + 8, e, 31);
+    if (month < 1 || day < 1 || day > _daysIn(_year(s), month)) return -1;
     var k = s + 10;
     if (k == e) return k;
     if (b[k] != 0x54 && b[k] != 0x74 && b[k] != 0x20) return -1;
@@ -891,14 +908,29 @@ class _Toml extends _Scan {
     return k + 6;
   }
 
-  /// The end of `HH:MM:SS(.fraction)` at [s]; -1 when there is none.
+  int _year(int s) =>
+      (b[s] - 0x30) * 1000 +
+      (b[s + 1] - 0x30) * 100 +
+      (b[s + 2] - 0x30) * 10 +
+      (b[s + 3] - 0x30);
+
+  static int _daysIn(int year, int month) {
+    if (month == 2) {
+      final leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+      return leap ? 29 : 28;
+    }
+    return const [4, 6, 9, 11].contains(month) ? 30 : 31;
+  }
+
+  /// The end of `HH:MM:SS(.fraction)` at [s]; -1 when there is none. A
+  /// leap second (`60`) is refused: whether one existed is not checked.
   int _timeEnd(int s, int e) {
     if (s + 8 > e) return -1;
     if (_two(s, e, 23) < 0 ||
         b[s + 2] != 0x3A ||
         _two(s + 3, e, 59) < 0 ||
         b[s + 5] != 0x3A ||
-        _two(s + 6, e, 60) < 0) {
+        _two(s + 6, e, 59) < 0) {
       return -1;
     }
     var k = s + 8;

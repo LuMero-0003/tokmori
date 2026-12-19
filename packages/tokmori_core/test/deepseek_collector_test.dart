@@ -173,7 +173,7 @@ void main() {
           'is_available': true,
           'balance_infos': [
             {
-              'currency': 'CNY',
+              'currency': 'USD',
               'total_balance': '1e400',
               'granted_balance': '0',
               'topped_up_balance': '0',
@@ -200,14 +200,14 @@ void main() {
         'ANTHROPIC_AUTH_TOKEN': marker,
       });
       expect(await keys().readKey(), marker);
-      expect(await keys().hasHint(), isTrue);
+      expect(await keys().hasHint(), DeepSeekHint.found);
 
       claudeSettings({
         'ANTHROPIC_BASE_URL': 'https://api.deepseek.com.evil.example/',
         'ANTHROPIC_AUTH_TOKEN': marker,
       });
       expect(await keys().readKey(), isNull);
-      expect(await keys().hasHint(), isFalse);
+      expect(await keys().hasHint(), DeepSeekHint.none);
 
       // No base URL: an Anthropic key is never taken for DeepSeek.
       claudeSettings({'ANTHROPIC_API_KEY': marker});
@@ -239,7 +239,7 @@ experimental_bearer_token = "$marker"
 experimental_bearer_token = "nor-this"
 ''');
       expect(await keys().readKey(), marker);
-      expect(await keys().hasHint(), isTrue);
+      expect(await keys().hasHint(), DeepSeekHint.found);
     });
 
     test('Codex config: literal strings; no escapes in a key', () async {
@@ -268,7 +268,7 @@ experimental_bearer_token = "$marker"
 ''');
       expect(await keys().readKey(), isNull);
       // Not a DeepSeek setup that could be used: no offer either.
-      expect(await keys().hasHint(), isFalse);
+      expect(await keys().hasHint(), DeepSeekHint.none);
     });
 
     test('a fake table inside a multi-line string gives no key', () async {
@@ -287,7 +287,10 @@ base_url = "https://api.deepseek.com"
 
     test('environment', () async {
       expect(await keys({'DEEPSEEK_API_KEY': marker}).readKey(), marker);
-      expect(await keys({'DEEPSEEK_API_KEY': marker}).hasHint(), isTrue);
+      expect(
+        await keys({'DEEPSEEK_API_KEY': marker}).hasHint(),
+        DeepSeekHint.found,
+      );
       expect(await keys({'ANTHROPIC_AUTH_TOKEN': marker}).readKey(), isNull);
       expect(
         await keys({
@@ -296,7 +299,7 @@ base_url = "https://api.deepseek.com"
         }).readKey(),
         marker,
       );
-      expect(await keys().hasHint(), isFalse);
+      expect(await keys().hasHint(), DeepSeekHint.none);
       expect(await keys().readKey(), isNull);
     });
 
@@ -327,7 +330,7 @@ experimental_bearer_token = "from-codex"
         'PAD': 'x' * maxConfigBytes,
       });
       expect(await keys().readKey(), isNull);
-      expect(await keys().hasHint(), isFalse);
+      expect(await keys().hasHint(), DeepSeekHint.none);
     });
 
     test('broken files never throw', () async {
@@ -336,7 +339,8 @@ experimental_bearer_token = "from-codex"
           .writeAsStringSync('{not json');
       codexToml('[model_providers.deepseek\nexperimental_bearer_token = "x');
       expect(await keys().readKey(), isNull);
-      expect(await keys().hasHint(), isFalse);
+      // Present but not understood: declined, not "nothing there".
+      expect(await keys().hasHint(), DeepSeekHint.declined);
     });
 
     test('nothing is ever written', () async {
@@ -753,6 +757,133 @@ experimental_bearer_token = "from-codex"
     });
   });
 
+  group('third review, exact inputs', () {
+    DeepSeekCollector withKey(
+      String key,
+      Future<http.Response> Function(http.Request) answer, {
+      Map<String, String>? env,
+    }) => DeepSeekCollector(
+      client: MockClient(answer),
+      keys: keys(env ?? {'DEEPSEEK_API_KEY': key}),
+      consent: ConsentGate()..set(true),
+      clock: () => now,
+    );
+
+    String body(List<Map<String, Object?>> infos) =>
+        jsonEncode({'is_available': true, 'balance_infos': infos});
+
+    test('I3: odd URL forms are declined without exceptions', () async {
+      for (final url in [
+        'https://api.deepseek.com:0x1bb',
+        'https://api.deepseek.com:+443',
+        'https://@api.deepseek.com',
+        r'https:\\api.deepseek.com',
+        'https://api.deepseek.com:18446744073709552059',
+        'https://%61pi.deepseek.com',
+        'https://api.deepseek.com:',
+        'https://api.deepseek.com?x=1',
+        'https://api.deepseek.com#x',
+      ]) {
+        claudeSettings({
+          'ANTHROPIC_BASE_URL': url,
+          'ANTHROPIC_AUTH_TOKEN': marker,
+        });
+        expect(await keys().readKey(), isNull, reason: url);
+        expect(await keys().hasHint(), isNot(DeepSeekHint.found), reason: url);
+        expect(
+          await keys({
+            'ANTHROPIC_BASE_URL': url,
+            'ANTHROPIC_AUTH_TOKEN': marker,
+          }).readKey(),
+          isNull,
+          reason: 'env $url',
+        );
+      }
+    });
+
+    test(
+      'M1: a fragment with the currency sign, as shown, is caught',
+      () async {
+        final s = await withKey(
+          r'sk-$1234567X',
+          (_) async => http.Response(
+            body([
+              {
+                'currency': 'USD',
+                'total_balance': '1234567',
+                'granted_balance': '0',
+                'topped_up_balance': '0',
+              },
+            ]),
+            200,
+          ),
+        ).collect();
+        expect(s.status, SnapshotStatus.error);
+        expect(s.balances, isEmpty);
+      },
+    );
+
+    test(
+      'M1: a rounding the app never shows does not hide a balance',
+      () async {
+        final s = await withKey(
+          'sk-12345678-X',
+          (_) async => http.Response(
+            body([
+              {
+                'currency': 'USD',
+                'total_balance': '1',
+                'granted_balance': '0',
+                'topped_up_balance': '12345677.99',
+              },
+            ]),
+            200,
+          ),
+        ).collect();
+        expect(s.status, SnapshotStatus.ok);
+      },
+    );
+
+    test('M3: one currency twice is refused even if one entry is bad', () {
+      expect(
+        parseDeepSeekBalance(
+          body([
+            {
+              'currency': 'USD',
+              'total_balance': '1',
+              'granted_balance': '0',
+              'topped_up_balance': '1',
+            },
+            {'currency': 'USD'},
+          ]),
+        ),
+        isNull,
+      );
+    });
+
+    test('M4: a declined config file says so, not "no key"', () async {
+      codexToml('''
+developer_instructions = """
+Always respond in Korean.
+"""
+
+[model_providers.deepseek]
+base_url = "https://api.deepseek.com"
+experimental_bearer_token = "KEY"
+''');
+      final s = await withKey(
+        'x',
+        (_) async => http.Response(docExample, 200),
+        env: const {},
+      ).collect();
+      expect(s.status, SnapshotStatus.needsLogin);
+      expect(s.message, deepSeekDeclinedMessage);
+      expect(await keys().hasHint(), DeepSeekHint.declined);
+      // With the variable set the key comes from there.
+      expect(await keys({'DEEPSEEK_API_KEY': marker}).readKey(), marker);
+    });
+  });
+
   test('Balance JSON round trip on a snapshot', () {
     final s = ProviderSnapshot(
       provider: ProviderId.deepseek,
@@ -796,10 +927,12 @@ class CountingKeys extends DeepSeekKeySource {
   int reads = 0;
 
   @override
-  Future<String?> readKey({bool Function()? proceed}) async {
+  Future<({String? key, bool declined})> lookupKey({
+    bool Function()? proceed,
+  }) async {
     reads++;
     onRead?.call();
-    return super.readKey(proceed: proceed);
+    return super.lookupKey(proceed: proceed);
   }
 }
 
@@ -821,9 +954,9 @@ class _ReportingKeys extends DeepSeekKeySource {
   final void Function() onStart;
 
   @override
-  Future<String?> readKey({bool Function()? proceed}) {
+  Future<({String? key, bool declined})> lookupKey({bool Function()? proceed}) {
     onStart();
-    return super.readKey(proceed: proceed);
+    return super.lookupKey(proceed: proceed);
   }
 }
 
@@ -835,8 +968,10 @@ class _GatedKeys extends DeepSeekKeySource {
   final Future<void> gate;
 
   @override
-  Future<String?> readKey({bool Function()? proceed}) async {
+  Future<({String? key, bool declined})> lookupKey({
+    bool Function()? proceed,
+  }) async {
     await gate;
-    return key;
+    return (key: key, declined: false);
   }
 }

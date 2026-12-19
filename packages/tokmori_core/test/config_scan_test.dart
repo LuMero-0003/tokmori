@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -382,6 +383,92 @@ options = { timeout = 10 }
     });
   });
 
+  group('third review, exact inputs', () {
+    test('I1: dates that do not exist and leap seconds', () {
+      for (final d in [
+        '2025-02-29',
+        '2024-04-31',
+        '2025-02-28T12:12:60Z',
+        '1900-02-29',
+        '12:12:60',
+      ]) {
+        for (final line in ['d=$d', 'd = [$d]', 'd = { x = $d }']) {
+          expect(
+            toml(
+              '[model_providers.deepseek]\n'
+              'base_url="https://api.deepseek.com"\n'
+              'experimental_bearer_token="KEY"\n'
+              '$line\n',
+            ),
+            isNull,
+            reason: line,
+          );
+        }
+      }
+      for (final d in ['2024-02-29', '2000-02-29', '2025-12-31T23:59:59Z']) {
+        expect(
+          toml(
+            '[model_providers.deepseek]\n'
+            'base_url="https://api.deepseek.com"\n'
+            'experimental_bearer_token="KEY"\n'
+            'd=$d\n',
+          ),
+          ['https://api.deepseek.com', 'KEY'],
+          reason: d,
+        );
+      }
+    });
+
+    test('M2: JSON caps count keys, skipped keys and empty containers', () {
+      const env = ['env', 'ANTHROPIC_BASE_URL'];
+      const auth = ['env', 'ANTHROPIC_AUTH_TOKEN'];
+      for (final input in [
+        '{"env":{"ANTHROPIC_BASE_URL":"https://api.deepseek.com",'
+            '${List.generate(90000, (k) => '"k$k":1').join(',')},'
+            '"ANTHROPIC_AUTH_TOKEN":"KEY"}}',
+        '{"env":{"ANTHROPIC_BASE_URL":"https://api.deepseek.com",'
+            '"ANTHROPIC_AUTH_TOKEN":"KEY",'
+            '"extra":{"${'a' * 1025}":0}}}',
+        '{"env":{"ANTHROPIC_BASE_URL":"https://api.deepseek.com",'
+            '"ANTHROPIC_AUTH_TOKEN":"KEY",'
+            '"x":${'[' * 15}${']' * 15}}}',
+      ]) {
+        expect(json(input, const [env, auth]), isNull);
+      }
+      // 16 containers in all are still fine.
+      expect(
+        json(
+          '{"env":{"ANTHROPIC_BASE_URL":"https://api.deepseek.com",'
+          '"x":${'[' * 14}${']' * 14}}}',
+          const [env],
+        ),
+        ['https://api.deepseek.com'],
+      );
+    });
+
+    test('M2: the last line counts without a line end', () {
+      expect(toml('${'#\n' * 19999}#'), [null, null]);
+      expect(toml('${'#\n' * 20000}#'), isNull);
+    });
+
+    test('I2: nothing more is read once proceed says no', () async {
+      final calls = <String>[];
+      final length = Completer<int>();
+      var allowed = true;
+      final result = IOOverrides.runZoned(
+        () => readCappedBytes('settings.json', proceed: () => allowed),
+        createFile: (path) => _FakeFile(calls, length.future),
+      );
+      while (!calls.contains('length')) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      allowed = false;
+      length.complete(2);
+      expect(await result, isNull);
+      expect(calls, ['open', 'length', 'close']);
+    });
+  });
+
   test('files over the size cap are not read', () async {
     final dir = Directory.systemTemp.createTempSync('tokmori_cap_');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -391,4 +478,44 @@ options = { timeout = 10 }
     expect(await readCappedBytes(p.join(dir.path, 'missing')), isNull);
     expect(maxConfigBytes, 1 << 20);
   });
+}
+
+/// A file whose [RandomAccessFile] records the calls made on it.
+class _FakeFile implements File {
+  _FakeFile(this.calls, this.lengthLater);
+  final List<String> calls;
+  final Future<int> lengthLater;
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
+    calls.add('open');
+    return _FakeRaf(calls, lengthLater);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+class _FakeRaf implements RandomAccessFile {
+  _FakeRaf(this.calls, this._length);
+  final List<String> calls;
+  final Future<int> _length;
+
+  @override
+  Future<int> length() {
+    calls.add('length');
+    return _length;
+  }
+
+  @override
+  Future<Uint8List> read(int count) async {
+    calls.add('read');
+    return Uint8List.fromList([0x7B, 0x7D]);
+  }
+
+  @override
+  Future<void> close() async => calls.add('close');
+
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }

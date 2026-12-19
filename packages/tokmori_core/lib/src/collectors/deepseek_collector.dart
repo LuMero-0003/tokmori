@@ -20,20 +20,44 @@ const _httpTimeout = Duration(seconds: 15);
 const deepSeekKeyPlaces = 'Claude Code·Codex 설정, DEEPSEEK_API_KEY';
 
 const _msgNoKey = '키를 찾지 못했어요 · $deepSeekKeyPlaces';
+
+/// The message when a config file exists but was declined by the strict
+/// scanner (see the design doc's accepted subset); says nothing of its
+/// contents.
+const deepSeekDeclinedMessage = '설정 파일이 복잡해 키를 읽지 않았어요';
+
+/// What to do then.
+const deepSeekDeclinedHelp = 'DEEPSEEK_API_KEY 환경변수를 쓰면 돼요';
 const _msgNoConsent = '연결에 동의가 필요해요';
 const _msgRejected = '키가 거절됐어요';
 const _msgRetry = '잠시 후 다시 시도해요';
 const _msgUnreadable = '사용량을 못 읽었어요';
 
-/// https, host api.deepseek.com (any case), no user info, port 443.
+/// `https://` (any case), a host of letters and dots, optionally `:443`,
+/// optionally a plain path. Checked on the raw text, so no URI parser
+/// normalises anything first (`0x1bb`, `+443`, `%61pi`, `@`, `\`, a query
+/// or fragment all decline) and nothing can throw.
+final _deepSeekUrl = RegExp(
+  r'^[Hh][Tt][Tt][Pp][Ss]://([A-Za-z.]+)(?::443)?(?:/[A-Za-z0-9._~/-]*)?$',
+);
+
+/// Whether [v] is an https URL of `api.deepseek.com` (see [_deepSeekUrl]).
 bool _isDeepSeekUrl(String? v) {
   if (v == null) return false;
-  final u = Uri.tryParse(v.trim());
-  return u != null &&
-      u.scheme == 'https' &&
-      u.host.toLowerCase() == _deepSeekHost &&
-      u.userInfo.isEmpty &&
-      u.port == 443;
+  final m = _deepSeekUrl.firstMatch(v.trim());
+  return m != null && m[1]!.toLowerCase() == _deepSeekHost;
+}
+
+/// What [DeepSeekKeySource.hasHint] found.
+enum DeepSeekHint {
+  /// A DeepSeek setup exists.
+  found,
+
+  /// None found, but a config file was declined by the strict scanner.
+  declined,
+
+  /// Nothing.
+  none,
 }
 
 const _claudeBase = ['env', 'ANTHROPIC_BASE_URL'];
@@ -79,54 +103,71 @@ class DeepSeekKeySource {
   /// variable) and the object keys on the way to them. Every other string
   /// in the files, tokens included, is skipped without being decoded; the
   /// file bytes are dropped when this returns. For `DEEPSEEK_API_KEY` only
-  /// the variable's presence is checked.
-  Future<bool> hasHint() async {
+  /// the variable's presence is checked. [DeepSeekHint.declined] when
+  /// nothing was found but a file was declined.
+  Future<DeepSeekHint> hasHint() async {
+    var declined = false;
     final claude = await readCappedBytes(_claudeSettings);
-    if (claude != null &&
-        _isDeepSeekUrl(scanJsonStrings(claude, const [_claudeBase])?.first)) {
-      return true;
+    if (claude != null) {
+      final v = scanJsonStrings(claude, const [_claudeBase]);
+      if (v == null) declined = true;
+      if (_isDeepSeekUrl(v?.first)) return DeepSeekHint.found;
     }
     final codex = await readCappedBytes(_codexConfig);
-    if (codex != null &&
-        _isDeepSeekUrl(scanTomlStrings(codex, const [_codexBase])?.first)) {
-      return true;
+    if (codex != null) {
+      final v = scanTomlStrings(codex, const [_codexBase]);
+      if (v == null) declined = true;
+      if (_isDeepSeekUrl(v?.first)) return DeepSeekHint.found;
     }
-    return _hasVariable('DEEPSEEK_API_KEY') ||
-        _isDeepSeekUrl(_readVariable('ANTHROPIC_BASE_URL'));
+    if (_hasVariable('DEEPSEEK_API_KEY') ||
+        _isDeepSeekUrl(_readVariable('ANTHROPIC_BASE_URL'))) {
+      return DeepSeekHint.found;
+    }
+    return declined ? DeepSeekHint.declined : DeepSeekHint.none;
   }
 
   /// The key, or null when none is configured for DeepSeek (or [proceed]
   /// turned false). The caller keeps it only for the request it makes.
-  /// [proceed] is asked before each place is looked at and after each
-  /// file read: once it says no, nothing more is read.
-  Future<String?> readKey({bool Function()? proceed}) async {
+  Future<String?> readKey({bool Function()? proceed}) async =>
+      (await lookupKey(proceed: proceed)).key;
+
+  /// [readKey], and whether a config file was declined on the way (see
+  /// [deepSeekDeclinedMessage]). [proceed] is asked before each place is
+  /// looked at and between the steps of each file read: once it says no,
+  /// nothing more is read.
+  Future<({String? key, bool declined})> lookupKey({
+    bool Function()? proceed,
+  }) async {
     final go = proceed ?? () => true;
-    if (!go()) return null;
-    final claude = await _fromClaude(go);
-    if (claude != null || !go()) return claude;
-    final codex = await _fromCodex(go);
-    if (codex != null || !go()) return codex;
-    return _fromEnv();
-  }
-
-  Future<String?> _fromClaude(bool Function() go) async {
-    final bytes = await readCappedBytes(_claudeSettings);
-    if (bytes == null || !go()) return null;
-    final v = scanJsonStrings(bytes, const [
-      _claudeBase,
-      _claudeToken,
-      _claudeApiKey,
-    ]);
-    if (v == null || !_isDeepSeekUrl(v[0])) return null;
-    return _nonEmpty(v[1]) ?? _nonEmpty(v[2]);
-  }
-
-  Future<String?> _fromCodex(bool Function() go) async {
-    final bytes = await readCappedBytes(_codexConfig);
-    if (bytes == null || !go()) return null;
-    final v = scanTomlStrings(bytes, const [_codexBase, _codexToken]);
-    if (v == null || !_isDeepSeekUrl(v[0])) return null;
-    return _nonEmpty(v[1]);
+    var declined = false;
+    if (!go()) return (key: null, declined: false);
+    final claude = await readCappedBytes(_claudeSettings, proceed: go);
+    if (claude != null && go()) {
+      final v = scanJsonStrings(claude, const [
+        _claudeBase,
+        _claudeToken,
+        _claudeApiKey,
+      ]);
+      if (v == null) {
+        declined = true;
+      } else if (_isDeepSeekUrl(v[0])) {
+        final key = _nonEmpty(v[1]) ?? _nonEmpty(v[2]);
+        if (key != null) return (key: key, declined: false);
+      }
+    }
+    if (!go()) return (key: null, declined: false);
+    final codex = await readCappedBytes(_codexConfig, proceed: go);
+    if (codex != null && go()) {
+      final v = scanTomlStrings(codex, const [_codexBase, _codexToken]);
+      if (v == null) {
+        declined = true;
+      } else if (_isDeepSeekUrl(v[0])) {
+        final key = _nonEmpty(v[1]);
+        if (key != null) return (key: key, declined: false);
+      }
+    }
+    if (!go()) return (key: null, declined: false);
+    return (key: _fromEnv(), declined: declined);
   }
 
   String? _fromEnv() {
@@ -166,6 +207,13 @@ String? _amount(Object? v) => isBalanceAmount(v) ? v as String : null;
       infos.length > BalanceCurrency.values.length) {
     return null;
   }
+  // One currency twice is refused, even when one of the entries is bad.
+  final seen = <BalanceCurrency>{};
+  for (final e in infos) {
+    if (e is! Map) continue;
+    final c = BalanceCurrency.fromCode(e['currency']);
+    if (c != null && !seen.add(c)) return null;
+  }
   final balances = [
     for (final e in infos)
       if (e is Map<String, dynamic>)
@@ -183,9 +231,6 @@ String? _amount(Object? v) => isBalanceAmount(v) ? v as String : null;
             ))
           Balance(currency: c, total: t, granted: g, toppedUp: u),
   ];
-  if (balances.map((b) => b.currency).toSet().length != balances.length) {
-    return null;
-  }
   return (available: available, balances: balances);
 }
 
@@ -221,9 +266,12 @@ class DeepSeekCollector implements UsageCollector {
     final ticket = consent.take();
     if (ticket == null) return fail(SnapshotStatus.needsLogin, _msgNoConsent);
     String? key;
+    var declined = false;
     try {
       try {
-        key = await keys.readKey(proceed: () => ticket.valid);
+        final found = await keys.lookupKey(proceed: () => ticket.valid);
+        key = found.key;
+        declined = found.declined;
       } on Object {
         // Never throw, never pass on an error text (it could hold anything).
         return fail(SnapshotStatus.stale, _msgRetry);
@@ -232,7 +280,12 @@ class DeepSeekCollector implements UsageCollector {
       if (!ticket.valid) {
         return fail(SnapshotStatus.needsLogin, _msgNoConsent);
       }
-      if (key == null) return fail(SnapshotStatus.needsLogin, _msgNoKey);
+      if (key == null) {
+        return fail(
+          SnapshotStatus.needsLogin,
+          declined ? deepSeekDeclinedMessage : _msgNoKey,
+        );
+      }
       final out = await _ask(key, ticket, previous, now, fail);
       // Second layer: no amount the app could show (this answer's or a
       // kept older one, rounded as shown) may carry part of the key.
@@ -309,20 +362,22 @@ class DeepSeekCollector implements UsageCollector {
   }
 }
 
-/// Whether an amount of [s], as given or rounded as the app shows it
-/// ([balanceDisplayPlaces]), contains 8 characters of [key] in a row (all
-/// of it when shorter). Only these response-derived values are checked:
-/// fixed texts (provider names, field names, messages) are the app's own
-/// and would only hide good balances (a key holding "deepseek").
+/// Whether an amount of [s], as given or as the app shows it
+/// ([balanceDisplayTexts]: currency sign, rounding and parts included),
+/// contains 8 characters of [key] in a row (all of it when shorter). Only
+/// these response-derived values are checked: fixed texts (provider names,
+/// field names, messages) are the app's own and would only hide good
+/// balances (a key holding "deepseek").
 bool _carriesKey(ProviderSnapshot s, String key) {
   final part = key.length < 8 ? key.length : 8;
   if (part == 0) return false;
   final shown = <String>{
-    for (final b in s.balances)
-      for (final a in [b.total, b.granted, b.toppedUp]) ...[
-        a,
-        for (final places in balanceDisplayPlaces) roundDecimal(a, places),
-      ],
+    for (final b in s.balances) ...[
+      b.total,
+      b.granted,
+      b.toppedUp,
+      ...balanceDisplayTexts(b),
+    ],
   };
   for (var i = 0; i + part <= key.length; i++) {
     final piece = key.substring(i, i + part);
