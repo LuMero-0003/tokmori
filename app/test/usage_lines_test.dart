@@ -39,7 +39,7 @@ void main() {
     test('loading and failures say so', () {
       expect(
         providerSummary(ProviderId.antigravity, null, fixedNow),
-        'Antigravity 사용량을 읽는 중이에요',
+        'Gemini 사용량을 읽는 중이에요',
       );
       final login = ProviderSnapshot(
         provider: ProviderId.codex,
@@ -70,7 +70,7 @@ void main() {
     test('no window or a failure: as on the dashboard', () {
       expect(
         ringSummary(ProviderId.antigravity, null, fixedNow),
-        'Antigravity 사용량을 읽는 중이에요',
+        'Gemini 사용량을 읽는 중이에요',
       );
       final login = claudeSnap(status: SnapshotStatus.needsLogin);
       expect(
@@ -137,7 +137,7 @@ void main() {
         },
         fixedNow,
       );
-      expect(text, 'Antigravity 설치가 필요해요\nCodex 불러오는 중');
+      expect(text, 'Gemini Antigravity 설치가 필요해요\nCodex 불러오는 중');
       expect(resetSummary(const [], const {}, fixedNow), '켜진 서비스가 없어요');
     });
   });

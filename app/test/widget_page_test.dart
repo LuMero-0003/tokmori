@@ -60,7 +60,7 @@ void main() {
     await pumpWidgetPage(t, allSnaps());
     expect(find.text('C'), findsOneWidget);
     expect(find.text('X'), findsOneWidget);
-    expect(find.text('A'), findsOneWidget);
+    expect(find.text('G'), findsOneWidget);
     expect(find.text('42%'), findsOneWidget);
     expect(find.text('87%'), findsOneWidget);
     expect(find.text('20%'), findsOneWidget);
@@ -114,7 +114,7 @@ void main() {
 
     testWidgets('a ring then the clock quickly: two clicks', (t) async {
       await pump(t);
-      await quick(t, find.text('A'), find.text('35분'));
+      await quick(t, find.text('G'), find.text('35분'));
       expect(rings, [ProviderId.antigravity]);
       expect(resets, 1);
       expect(doubles, 0);
@@ -183,7 +183,7 @@ void main() {
     expect(doubles, 1);
     expect(rings, [ProviderId.codex]);
     // A drag is not a click either.
-    await t.drag(find.text('A'), const Offset(40, 0));
+    await t.drag(find.text('G'), const Offset(40, 0));
     await t.pump(const Duration(milliseconds: 400));
     expect(rings, [ProviderId.codex]);
 
@@ -271,7 +271,7 @@ void main() {
     );
     expect(t.takeException(), isNull);
     final clock = t.getRect(find.byKey(const ValueKey('widget-reset')));
-    final name = t.getRect(find.text('Antigravity'));
+    final name = t.getRect(find.text('Gemini'));
     expect(name.left, greaterThanOrEqualTo(clock.left - 0.5));
     expect(name.right, lessThanOrEqualTo(clock.right + 0.5));
   });

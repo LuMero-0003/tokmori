@@ -290,7 +290,7 @@ void main() {
         s(SnapshotStatus.needsLogin, ProviderId.antigravity),
         fixedNow,
       ).toString(),
-      '로그인이 필요해요 · agy에 로그인해 주세요',
+      '로그인이 필요해요 · Antigravity CLI(agy)에 로그인해 주세요',
     );
     expect(
       statusCopy(

@@ -1481,7 +1481,7 @@ class _Footnotes extends StatelessWidget {
           Text(scopeNote, style: _mutedStyle(palette)),
           const SizedBox(height: 4),
           Text(
-            'Antigravity는 PC에 토큰 기록이 남지 않아 한도 추이에만 나와요.',
+            '${providerName(ProviderId.antigravity)}는 PC에 토큰 기록이 남지 않아 한도 추이에만 나와요.',
             style: _mutedStyle(palette),
           ),
           if (deepseek) ...[

@@ -13,7 +13,7 @@ void main() {
     expect(text.split('\n'), [
       '토큰모리',
       'Claude 5시간 42% · 주간 55%',
-      'Antigravity 주간 20%',
+      'Gemini 주간 20%',
     ]);
   });
 

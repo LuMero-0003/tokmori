@@ -1,10 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+/// The short name shown everywhere (cards, settings, widget, tray,
+/// notifications, Mori, statistics). Antigravity is shown as "Gemini"; its
+/// id, stored keys and tool names stay `antigravity` / agy.
 String providerName(ProviderId id) => switch (id) {
   ProviderId.claude => 'Claude',
   ProviderId.codex => 'Codex',
-  ProviderId.antigravity => 'Antigravity',
+  ProviderId.antigravity => 'Gemini',
   ProviderId.deepseek => 'DeepSeek',
 };
 
@@ -21,7 +24,7 @@ String providerFullName(ProviderId id) => switch (id) {
 String providerInitial(ProviderId id) => switch (id) {
   ProviderId.claude => 'C',
   ProviderId.codex => 'X',
-  ProviderId.antigravity => 'A',
+  ProviderId.antigravity => 'G',
   ProviderId.deepseek => 'DS',
 };
 
@@ -37,7 +40,8 @@ IconData providerIcon(ProviderId id) => switch (id) {
 String providerTool(ProviderId id) => switch (id) {
   ProviderId.claude => 'Claude Code',
   ProviderId.codex => 'Codex CLI',
-  ProviderId.antigravity => 'agy CLI',
+  // Shown as "Gemini", but the tool to install is Antigravity's.
+  ProviderId.antigravity => 'Antigravity CLI(agy)',
   ProviderId.deepseek => 'DeepSeek API 키',
 };
 
@@ -115,7 +119,7 @@ StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
     SnapshotStatus.needsLogin => StatusCopy('로그인이 필요해요', switch (s.provider) {
       ProviderId.claude => 'Claude Code를 실행해 주세요',
       ProviderId.codex => 'Codex에 로그인해 주세요',
-      ProviderId.antigravity => 'agy에 로그인해 주세요',
+      ProviderId.antigravity => 'Antigravity CLI(agy)에 로그인해 주세요',
       ProviderId.deepseek => '',
     }, Icons.login_rounded),
     SnapshotStatus.rejected => const StatusCopy(
@@ -126,7 +130,10 @@ StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
     SnapshotStatus.stale when s.provider == ProviderId.deepseek =>
       const StatusCopy('갱신하지 못했어요', '잠시 후 다시 시도해요', Icons.history_rounded),
     SnapshotStatus.notInstalled => StatusCopy(
-      '설치가 필요해요',
+      // "Gemini · 설치가 필요해요" would send the user to the wrong app.
+      s.provider == ProviderId.antigravity
+          ? 'Antigravity 설치가 필요해요'
+          : '설치가 필요해요',
       '${providerTool(s.provider)}를 설치해 주세요',
       Icons.download_rounded,
     ),

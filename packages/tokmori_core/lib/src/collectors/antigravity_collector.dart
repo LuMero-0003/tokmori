@@ -23,7 +23,7 @@ const _printTimeout = Duration(seconds: 45);
 
 const _msgNotInstalled = 'Antigravity CLI(agy)를 설치해 주세요';
 const _msgLogin = 'agy를 실행해 로그인해 주세요';
-const _msgFailed = 'Antigravity 사용량을 가져오지 못했어요';
+const _msgFailed = 'Gemini 사용량을 가져오지 못했어요';
 
 final _loginHint = RegExp(r'log\s*-?in|sign\s*-?in|auth', caseSensitive: false);
 
