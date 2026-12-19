@@ -74,6 +74,7 @@ flutter:
   assets:
     - assets/app/
     - assets/mori/
+    - assets/pet/
     - assets/providers/
     - assets/tray/
 

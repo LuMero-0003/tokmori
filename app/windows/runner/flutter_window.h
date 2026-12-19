@@ -43,6 +43,9 @@ class FlutterWindow : public Win32Window {
   // The widget at [r] moved back so enough of its card stays on a
   // monitor (KeepWidgetReachable).
   RECT KeepReachable(RECT r);
+  // Starts pat [index] of the petting sound; false when the file is
+  // missing or cannot be played.
+  bool PlayPetSound(int index);
 
   // The Flutter view passes resize edges and the caption drag area through
   // to this window (HTTRANSPARENT), so Windows does the moving/sizing.

@@ -116,6 +116,15 @@ abstract final class MoriLines {
   /// When usage goes down a stage.
   static const easing = ['여유가 생겼어요. 다시 써도 돼요', '휴, 볼이 가벼워졌어요'];
 
+  /// After the user pets Mori (right click on the dashboard).
+  static const petted = [
+    '헤헤, 쓰다듬어 줘서 고마워요',
+    '기분 좋아요! 또 해 줘요',
+    '머리가 쓱쓱, 행복해요',
+    '볼까지 말랑해졌어요',
+    '오늘 제일 기쁜 순간이에요',
+  ];
+
   /// Added under the summary when Mori is clicked again and again.
   static const poked = [
     '간지러워요!',
@@ -195,6 +204,8 @@ class MoriChatter {
   /// The extra line for the [taps]-th quick tap, or null before
   /// [pokeFrom].
   String? pokeLine(int taps) => taps < pokeFrom ? null : pick(MoriLines.poked);
+
+  String pettedLine() => pick(MoriLines.petted);
 
   String resetLine(String name) =>
       pick(MoriLines.reset).replaceAll('{name}', name);

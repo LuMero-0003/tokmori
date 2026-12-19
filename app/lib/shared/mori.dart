@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -96,6 +97,8 @@ class Mori extends StatefulWidget {
     this.reaction,
     this.say,
     this.pokeLine,
+    this.petLine,
+    this.petSound,
     this.manifest,
     this.random,
   });
@@ -120,6 +123,13 @@ class Mori extends StatefulWidget {
   /// (see [MoriChatter.pokeLine]); null for none.
   final String? Function(int taps)? pokeLine;
 
+  /// Set: a right click pets Mori ([MoriPet]) and Mori then says this.
+  /// Null (the widget, whose right click opens its menu): no petting.
+  final String Function()? petLine;
+
+  /// The petting sound; null for none.
+  final MoriPetSound? petSound;
+
   /// Sprite manifest; defaults to the one [MoriSprites.load] read at
   /// startup (loaded on demand if it has not been).
   final MoriManifest? manifest;
@@ -131,7 +141,44 @@ class Mori extends StatefulWidget {
   State<Mori> createState() => _MoriState();
 }
 
-class _MoriState extends State<Mori> with TickerProviderStateMixin {
+/// Plays the petting easter egg's pats (pat_0 … pat_5, 200 ms each).
+abstract interface class MoriPetSound {
+  /// Starts pat [index] (cutting one still playing); false when it cannot
+  /// be played.
+  Future<bool> play(int index);
+  void stop();
+}
+
+/// Petting Mori (the "PetPet" meme): each pat is one hand loop of
+/// [frames] frames over Mori's head, Mori squashed in time, and one pat
+/// sound starting with it. A right click pats once; held, the pats go on
+/// back to back; quick clicks pat at their own pace. After [settle]
+/// without a pat the pats start from the first sound again and Mori says
+/// a happy line.
+abstract final class MoriPet {
+  static const frames = 5;
+  static const frameTime = Duration(milliseconds: 40);
+
+  /// One pat: a hand loop, and the length of each pat sound.
+  static const pat = Duration(milliseconds: 40 * frames);
+
+  /// The pat sounds, played in turn (a little melody while held).
+  static const sounds = 6;
+
+  /// No pat for this long: petting is over.
+  static const settle = Duration(milliseconds: 600);
+
+  /// Height per frame, feet on the ground; the width grows by half of the
+  /// lost height.
+  static const squashY = [1.0, 0.92, 0.85, 0.90, 0.97];
+  static double squashX(int frame) => 1 + (1 - squashY[frame]) / 2;
+
+  /// The hand, 32x32 art pixels, drawn for Mori facing right.
+  static String hand(int frame) => 'assets/pet/hand_$frame.png';
+}
+
+class _MoriState extends State<Mori>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   late final Ticker _ticker;
 
   /// The last tick's frame time (null: the next tick starts the clock).
@@ -185,6 +232,19 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
   int _typedFrom = 0;
   Timer? _typing;
 
+  /// Petting: the hand's frame (null: not petting), by a timer per frame.
+  int? _petFrame;
+  Timer? _pet;
+
+  /// The right button is down on Mori: the pats go on.
+  bool _petHeld = false;
+
+  /// The next pat sound; back to 0 once petting is over.
+  int _petSound = 0;
+
+  /// Ends petting [MoriPet.settle] after the last pat.
+  Timer? _petOver;
+
   /// How long the bubble stays once typed.
   Duration _hold = Duration.zero;
   bool _hovered = false;
@@ -208,6 +268,7 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     _ticker = createTicker(_onTick);
+    WidgetsBinding.instance.addObserver(this);
     final m = widget.manifest ?? MoriSprites.manifest;
     if (m != null) _motion = _makeMotion(m);
   }
@@ -224,7 +285,10 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     super.didChangeDependencies();
     _reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     // Hidden window: no bubble, no pending timers; nothing replays later.
-    if (!TickerMode.valuesOf(context).enabled) _closeBubble(now: true);
+    if (!TickerMode.valuesOf(context).enabled) {
+      _closeBubble(now: true);
+      _cancelPet();
+    }
     if (_motion == null) {
       MoriSprites.load(DefaultAssetBundle.of(context)).then((m) {
         if (!mounted || m == null || _motion != null) return;
@@ -261,8 +325,22 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     _syncTicker();
   }
 
+  bool _handsCached = false;
+
   void _precache(MoriStage stage) {
     final m = _motion?.manifest;
+    if (m != null && widget.petLine != null && !_handsCached) {
+      _handsCached = true;
+      for (var i = 0; i < MoriPet.frames; i++) {
+        final hand = ResizeImage(
+          AssetImage(MoriPet.hand(i)),
+          width: m.frameSize,
+          height: m.frameSize,
+        );
+        // A missing hand is reported, not fatal: it draws as empty.
+        unawaited(precacheImage(hand, context));
+      }
+    }
     if (m == null || !_precached.add(stage)) return;
     for (final f in m.files(stage).toSet()) {
       unawaited(precacheImage(MoriSprites.image(f, m.frameSize), context));
@@ -274,7 +352,12 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
   /// (TickerMode off) or reduced motion: neither.
   void _syncTicker() {
     final m = _motion;
-    final run = m != null && !_reduced && TickerMode.valuesOf(context).enabled;
+    // Petted: Mori holds still.
+    final run =
+        m != null &&
+        !_reduced &&
+        _petFrame == null &&
+        TickerMode.valuesOf(context).enabled;
     if (!run || m.walking) {
       _wake?.cancel();
       _wake = null;
@@ -352,6 +435,81 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
         if (!_ticker.isActive) _ticker.start();
       },
     );
+  }
+
+  /// Right button down on Mori: a pat at once (a pat still running starts
+  /// over), and more while it stays down.
+  void _petDown(PointerDownEvent e) {
+    if (widget.petLine == null || e.buttons & kSecondaryMouseButton == 0) {
+      return;
+    }
+    if (!TickerMode.valuesOf(context).enabled) return;
+    _petHeld = true;
+    _pat();
+  }
+
+  /// Released (or lost: cancelled, left, window hidden or inactive): the
+  /// running pat finishes, no more follow.
+  void _petUp() => _petHeld = false;
+
+  void _pat() {
+    _petOver?.cancel();
+    _pet?.cancel();
+    final sound = widget.petSound;
+    if (sound != null) unawaited(sound.play(_petSound));
+    _petSound = (_petSound + 1) % MoriPet.sounds;
+    setState(() => _petFrame = 0);
+    _syncTicker();
+    _pet = Timer.periodic(MoriPet.frameTime, (t) {
+      if (!mounted) return t.cancel();
+      final next = _petFrame! + 1;
+      if (next < MoriPet.frames) {
+        setState(() => _petFrame = next);
+        return;
+      }
+      t.cancel();
+      _pet = null;
+      if (_petHeld) return _pat();
+      setState(() => _petFrame = null);
+      _syncTicker();
+      _petOver = Timer(MoriPet.settle - MoriPet.pat, _petEnded);
+    });
+  }
+
+  /// No pat for a while: the next one starts the melody over, and Mori
+  /// says it liked that.
+  void _petEnded() {
+    _petOver = null;
+    _petSound = 0;
+    final line = widget.petLine;
+    if (line == null || !mounted) return;
+    _reactionDelay?.cancel();
+    _userOpened = true;
+    _userAt = DateTime.now();
+    _open(line(), null, const Duration(seconds: 3), asked: true);
+  }
+
+  /// Stops petting (and its sound) at once, without the line.
+  void _cancelPet() {
+    _petHeld = false;
+    _petOver?.cancel();
+    _petOver = null;
+    _petSound = 0;
+    final petting = _pet != null;
+    _pet?.cancel();
+    _pet = null;
+    if (petting) widget.petSound?.stop();
+    if (_petFrame != null) {
+      _petFrame = null;
+      if (mounted) setState(() {});
+      if (mounted) _syncTicker();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // The window lost focus or was hidden: a held button is let go.
+    if (state != AppLifecycleState.resumed) _petUp();
   }
 
   /// The summary, on click, Enter or Space. Already open: the text is
@@ -531,6 +689,10 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     _reactionDelay?.cancel();
     _typing?.cancel();
     _typedSteps.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    _petOver?.cancel();
+    if (_pet != null) widget.petSound?.stop();
+    _pet?.cancel();
     _bubbleAnim.dispose();
     _focus.dispose();
     _wake?.cancel();
@@ -552,7 +714,10 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
     final unit = math.max(1, (h * dpr / n).round()) / dpr;
     final size = n * unit;
     _pxPerArt = unit * dpr;
-    final file = _reduced ? m.restFrame(widget.stage).file : m.frame.file;
+    final pet = _petFrame;
+    final file = _reduced || pet != null
+        ? m.restFrame(widget.stage).file
+        : m.frame.file;
 
     Widget sprite = Image(
       image: MoriSprites.image(file, n),
@@ -564,7 +729,43 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
       gaplessPlayback: true,
       errorBuilder: (_, _, _) => SizedBox.square(dimension: size),
     );
-    // The sprites face right.
+    if (pet != null) {
+      // Squashed in time with the hand, feet on the ground; the hand is
+      // drawn over the head at the sprite's pixel scale.
+      sprite = Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Transform(
+            alignment: Alignment.bottomCenter,
+            // Reduced motion: the hand pats, Mori does not squash.
+            transform: _reduced
+                ? Matrix4.identity()
+                : Matrix4.diagonal3Values(
+                    MoriPet.squashX(pet),
+                    MoriPet.squashY[pet],
+                    1,
+                  ),
+            child: sprite,
+          ),
+          Image(
+            key: ValueKey('mori-pet-hand-$pet'),
+            image: ResizeImage(
+              AssetImage(MoriPet.hand(pet)),
+              width: n,
+              height: n,
+            ),
+            width: size,
+            height: size,
+            fit: BoxFit.fill,
+            filterQuality: FilterQuality.none,
+            isAntiAlias: false,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) => SizedBox.square(dimension: size),
+          ),
+        ],
+      );
+    }
+    // The sprites (and the hand) face right.
     if (m.facing < 0) sprite = Transform.flip(flipX: true, child: sprite);
     sprite = OverlayPortal.overlayChildLayoutBuilder(
       controller: _bubble,
@@ -659,7 +860,17 @@ class _MoriState extends State<Mori> with TickerProviderStateMixin {
               _focus.requestFocus();
               _showBubble(tapped: true);
             },
-            child: sprite,
+            child: widget.petLine == null
+                ? sprite
+                : MouseRegion(
+                    onExit: (_) => _petUp(),
+                    child: Listener(
+                      onPointerDown: _petDown,
+                      onPointerUp: (_) => _petUp(),
+                      onPointerCancel: (_) => _petUp(),
+                      child: sprite,
+                    ),
+                  ),
           ),
         ),
       ),

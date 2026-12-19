@@ -18,6 +18,7 @@ import 'desktop/deepseek_ui.dart';
 import 'desktop/menu_presenter.dart';
 import 'desktop/user_idle.dart';
 import 'desktop/native_shell.dart';
+import 'desktop/pet_sound.dart';
 import 'desktop/notifier.dart';
 import 'desktop/settings_page.dart';
 import 'desktop/stats_page.dart';
@@ -146,6 +147,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
   WindowMode? _pendingMode;
   bool _switching = false;
   late final _chatter = widget.chatter ?? MoriChatter();
+  late final _petSound = ShellPetSound(_shell);
   late final _reactions = MoriReactions(chatter: _chatter);
   MoriReaction? _reaction;
 
@@ -760,6 +762,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       reaction: _reaction,
       say: _say,
       pokeLine: _chatter.pokeLine,
+      petLine: _chatter.pettedLine,
+      petSound: _petSound,
     );
   }
 
@@ -1070,6 +1074,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
                           reaction: _reaction,
                           say: _say,
                           pokeLine: _chatter.pokeLine,
+                          petLine: _chatter.pettedLine,
+                          petSound: _petSound,
                         ),
                       )
                     : null,

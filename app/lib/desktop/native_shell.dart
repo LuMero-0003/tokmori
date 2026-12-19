@@ -238,6 +238,16 @@ class NativeShell {
     }
   }
 
+  /// Starts pat [index] of the petting sound, or stops it (null). False
+  /// when it cannot be played (no runner, file missing or unplayable).
+  Future<bool> petSound(int? index) async {
+    try {
+      return await _channel.invokeMethod<bool>('petSound', index) ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   /// Shows the runner's window directly (used when nativeapi cannot find
   /// it, so the app is never left invisible).
   Future<void> show() async {

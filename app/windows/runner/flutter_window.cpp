@@ -2,6 +2,7 @@
 
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <mmsystem.h>
 #include <shellapi.h>
 #include <flutter/method_result_functions.h>
 #include <flutter/standard_method_codec.h>
@@ -258,6 +259,17 @@ bool FlutterWindow::OnCreate() {
           Show();
           ::SetForegroundWindow(GetHandle());
           result->Success();
+        } else if (method == "petSound") {
+          // A pat of the petting easter egg (assets/pet/pat_<n>.wav),
+          // played asynchronously, cutting one still playing; no index
+          // stops it. Answers whether it plays.
+          const auto* index = std::get_if<int32_t>(call.arguments());
+          if (index) {
+            result->Success(flutter::EncodableValue(PlayPetSound(*index)));
+          } else {
+            ::PlaySoundW(nullptr, nullptr, 0);
+            result->Success(flutter::EncodableValue(true));
+          }
         } else if (method == "reduceMotion") {
           reduce_motion_ = ClientAreaAnimationOff();
           result->Success(flutter::EncodableValue(reduce_motion_));
@@ -529,6 +541,22 @@ void FlutterWindow::ApplyFrame(const flutter::EncodableMap& args) {
   ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                  SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
                      SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+bool FlutterWindow::PlayPetSound(int index) {
+  if (index < 0 || index > 9) return false;
+  wchar_t exe[MAX_PATH];
+  const DWORD n = ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  if (n == 0 || n >= MAX_PATH) return false;
+  std::wstring path(exe, n);
+  path.resize(path.find_last_of(L'\\') + 1);
+  path += L"data\\flutter_assets\\assets\\pet\\pat_" +
+          std::to_wstring(index) + L".wav";
+  if (::GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    return false;
+  }
+  return ::PlaySoundW(path.c_str(), nullptr,
+                      SND_FILENAME | SND_ASYNC | SND_NODEFAULT) != FALSE;
 }
 
 RECT FlutterWindow::KeepReachable(RECT r) {
