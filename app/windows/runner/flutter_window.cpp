@@ -106,6 +106,12 @@ constexpr UINT kNcUahDrawFrame = 0x00AF;
 // Shows the window anyway when Dart never took it over (it failed to start),
 // so the app does not run invisibly.
 constexpr UINT_PTR kShowFallbackTimer = 0x70A1;
+// A few seconds after the window became the widget or was hidden to the
+// tray: the working set is trimmed once (see kTrimDelayMs).
+constexpr UINT_PTR kTrimTimer = 0x70A2;
+// Long enough for a mode switch (hide, re-frame, show) to settle: the
+// dashboard after a switch is visible by then and is never trimmed.
+constexpr UINT kTrimDelayMs = 3000;
 // Posted by the engine's next-frame callback.
 constexpr UINT kFrameDrawnMessage = WM_APP + 0x51;
 // Posted after the monitors or their work areas change: the widget is
@@ -501,6 +507,9 @@ void FlutterWindow::ApplyFrame(const flutter::EncodableMap& args) {
                           sizeof(dark));
   if (next == frame_mode_ && !GetBool(args, "force")) return;
   frame_mode_ = next;
+  if (next == FrameMode::kWidget) {
+    ::SetTimer(hwnd, kTrimTimer, kTrimDelayMs, nullptr);
+  }
 
   LONG_PTR style = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
   LONG_PTR ex = ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -749,6 +758,20 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     // Hidden (to the tray, or for a mode switch): a menu it opened goes
     // too, so none is left over a window that is not there.
     ClosePopupMenu();
+    ::SetTimer(hwnd, kTrimTimer, kTrimDelayMs, nullptr);
+  }
+  if (message == WM_TIMER && wparam == kTrimTimer) {
+    ::KillTimer(hwnd, kTrimTimer);
+    // Still the widget, or still hidden: what start-up and the dashboard
+    // touched leaves the working set (Task Manager's "Memory"). Pages
+    // still in use come back as soft faults from the standby list; the
+    // commit charge is unchanged.
+    if (frame_mode_ == FrameMode::kWidget || !::IsWindowVisible(hwnd)) {
+      ::SetProcessWorkingSetSize(::GetCurrentProcess(),
+                                 static_cast<SIZE_T>(-1),
+                                 static_cast<SIZE_T>(-1));
+    }
+    return 0;
   }
   if (message == WM_SHOWWINDOW && wparam == TRUE) {
     // Any show (Dart's, nativeapi's show/showInactive, the fallback timer)
