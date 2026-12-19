@@ -75,21 +75,42 @@ void main() {
     expect(old.statsEnabled, isTrue);
   });
 
-  test('closing: the dashboard follows the setting, the widget never quits', () {
-    const on = Settings();
-    final off = on.copyWith(closeToWidget: false);
-    expect(closeAction(WindowMode.dashboard, on), CloseAction.toWidget);
-    expect(closeAction(WindowMode.dashboard, off), CloseAction.quit);
-    expect(closeAction(WindowMode.widget, on), CloseAction.toWidget);
-    expect(closeAction(WindowMode.widget, off), CloseAction.toWidget);
-    // No window mode yet (the window is not attached): never quit.
-    expect(closeAction(null, off), CloseAction.toWidget);
-  });
+  test(
+    'closing: the dashboard follows the setting, the widget never quits',
+    () {
+      const on = Settings();
+      final off = on.copyWith(closeToWidget: false);
+      expect(closeAction(WindowMode.dashboard, on), CloseAction.toWidget);
+      expect(closeAction(WindowMode.dashboard, off), CloseAction.quit);
+      expect(closeAction(WindowMode.widget, on), CloseAction.toWidget);
+      expect(closeAction(WindowMode.widget, off), CloseAction.toWidget);
+      // No window mode yet (the window is not attached): never quit.
+      expect(closeAction(null, off), CloseAction.toWidget);
+    },
+  );
 
   group('startupMode', () {
     final widgetOnStart = const Settings().copyWith(
       launchWidgetAtStartup: true,
     );
+    test('the run after an update opens the mode it had before', () {
+      // An autostart widget (not remembered as lastMode) comes back as one.
+      expect(
+        startupMode(widgetOnStart, const [], resume: WindowMode.widget),
+        WindowMode.widget,
+      );
+      expect(
+        startupMode(
+          widgetOnStart.copyWith(lastMode: WindowMode.widget),
+          const [],
+          resume: WindowMode.dashboard,
+        ),
+        WindowMode.dashboard,
+      );
+      expect(resumeModeFrom('widget'), WindowMode.widget);
+      expect(resumeModeFrom('nonsense'), isNull);
+      expect(resumeModeFrom(null), isNull);
+    });
     test('a launch by Windows opens the widget when asked', () {
       expect(startupMode(widgetOnStart, [autostartArg]), WindowMode.widget);
     });

@@ -88,7 +88,8 @@ String resetSummary(
   DateTime now,
 ) {
   final out = <String>[];
-  for (final id in providers) {
+  // A balance has no reset.
+  for (final id in limitProviders(providers)) {
     final s = snaps[id];
     final name = providerName(id);
     if (s == null) {

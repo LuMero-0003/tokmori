@@ -19,6 +19,53 @@ const failedUpdateKey = 'update.failed.v1';
 
 enum UpdatePhase { idle, checking, downloading, ready, installing }
 
+/// How often GitHub is asked for a new release (and once at start).
+const updateCheckInterval = Duration(hours: 6);
+
+/// No keyboard or mouse input for this long counts as away (widget mode).
+const autoSwapIdle = Duration(minutes: 10);
+
+/// How often a ready update looks again whether it may be swapped in.
+const autoSwapRecheck = Duration(minutes: 1);
+
+/// What the user has on screen.
+enum AppView { hidden, widget, dashboard }
+
+/// Whether the `auto` policy may swap in a ready update now: always while
+/// hidden (tray); in widget mode only when the user has been away for
+/// [autoSwapIdle] and no fullscreen app or presentation runs ([busy]);
+/// never while the dashboard is open (its banner offers the update).
+bool autoSwapAllowed(
+  AppView view, {
+  required Duration idle,
+  required bool busy,
+}) => switch (view) {
+  AppView.hidden => true,
+  AppView.widget => idle >= autoSwapIdle && !busy,
+  AppView.dashboard => false,
+};
+
+/// The widget menu's and the tray menu's install item.
+String updateMenuLabel(String version) => '업데이트 설치 ($version)';
+
+/// What Mori says when the widget's update dot is clicked.
+String updateMoriLine(String version) =>
+    '새 버전 $version을 설치할 수 있어요 · 우클릭 메뉴에서 설치';
+
+/// The version the widget offers to install (dot and menu item): a ready
+/// download, or a release found while nothing runs. None when updating is
+/// blocked here or that version failed to install before (the dashboard
+/// banner still tells about it).
+String? updateOffered(UpdateStatus s, {String? failedVersion}) {
+  if (s.blocked != null) return null;
+  final v = switch (s.phase) {
+    UpdatePhase.ready => s.readyVersion,
+    UpdatePhase.idle => s.available?.version,
+    _ => null,
+  };
+  return v == null || v == failedVersion ? null : v;
+}
+
 @immutable
 class UpdateStatus {
   final String? currentVersion;
@@ -65,17 +112,19 @@ class UpdateStatus {
   );
 }
 
-/// Owns the [Updater]: checks at start and every 24 h and applies the
-/// update policy.
+/// Owns the [Updater]: checks at start and every [updateCheckInterval] and
+/// applies the update policy.
 ///
 /// Downloading and swapping are separate steps. With the `auto` policy a
-/// verified download is swapped in only while the window is hidden (tray),
-/// re-checked right before the swap script starts, or at the next start.
+/// verified download is swapped in only when [autoSwapNow] allows it (see
+/// [autoSwapAllowed]), asked again every [autoSwapRecheck] and right before
+/// the swap script starts, or at the next start.
 /// Otherwise the banner offers "설치 준비 완료". Only one check, download
 /// or install runs at a time.
 class UpdateNotifier extends Notifier<UpdateStatus> {
   Updater? _updater;
   Timer? _daily;
+  Timer? _recheck;
   VoidCallback? _exit;
   PreparedUpdate? _prepared;
 
@@ -87,12 +136,30 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
   /// Set by the app: true while the window is hidden (tray only).
   bool Function() isHidden = () => false;
 
+  /// Set by the app: whether the `auto` policy may swap now (see
+  /// [autoSwapAllowed]). Without it: only while hidden.
+  late bool Function() autoSwapNow = () => isHidden();
+
+  /// Set by the app: runs right before a swap script may start (remembers
+  /// the window mode for the run after the update).
+  Future<void> Function()? beforeSwap;
+
+  /// A ready update is waiting for [autoSwapNow].
+  bool get recheckScheduled => _recheck != null;
+
+  /// See [updateOffered].
+  String? get offeredVersion =>
+      updateOffered(state, failedVersion: _failedVersion());
+
   /// Set by the app: shows a system notification (used while hidden).
   Future<void> Function(String title, String body)? notify;
 
   @override
   UpdateStatus build() {
-    ref.onDispose(() => _daily?.cancel());
+    ref.onDispose(() {
+      _daily?.cancel();
+      _stopRecheck();
+    });
     return const UpdateStatus();
   }
 
@@ -116,7 +183,7 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
     );
     _finishPreviousSwap(updater, afterUpdate: afterUpdate);
     _daily?.cancel();
-    _daily = Timer.periodic(const Duration(hours: 24), (_) => checkNow());
+    _daily = Timer.periodic(updateCheckInterval, (_) => checkNow());
     if (await _resumePending(updater)) return;
     unawaited(checkNow());
   }
@@ -129,6 +196,7 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
     _stopped = true;
     _daily?.cancel();
     _daily = null;
+    _stopRecheck();
     await _applying;
   }
 
@@ -205,8 +273,16 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
     final s = state;
     switch (s.phase) {
       case UpdatePhase.ready:
-        if (_autoPolicy && isHidden()) unawaited(_apply(auto: true));
+        if (!_autoPolicy || _stopped) {
+          _stopRecheck();
+        } else if (autoSwapNow()) {
+          _stopRecheck();
+          unawaited(_apply(auto: true));
+        } else {
+          _startRecheck();
+        }
       case UpdatePhase.idle:
+        _stopRecheck();
         final r = s.available;
         if (r == null || s.blocked != null || !_autoPolicy) return;
         if (r.version == _failedVersion()) return;
@@ -228,6 +304,14 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
     final r = s.available;
     if (s.phase != UpdatePhase.idle || r == null || s.blocked != null) return;
     if (await _prepare(r, auto: false)) await _apply(auto: false);
+  }
+
+  void _startRecheck() =>
+      _recheck ??= Timer.periodic(autoSwapRecheck, (_) => maybeProceed());
+
+  void _stopRecheck() {
+    _recheck?.cancel();
+    _recheck = null;
   }
 
   Future<bool> _prepare(ReleaseInfo r, {required bool auto}) async {
@@ -272,12 +356,15 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
     }
     state = state.copyWith(phase: UpdatePhase.installing, clearError: true);
     try {
+      await beforeSwap?.call();
       final started = await u.apply(
         prepared,
-        stillWanted: () => !_stopped && (!auto || _autoPolicy && isHidden()),
+        stillWanted: () => !_stopped && (!auto || _autoPolicy && autoSwapNow()),
       );
       if (!started) {
         state = state.copyWith(phase: UpdatePhase.ready);
+        // Declined at the last moment (input, shown again): look later.
+        if (auto && !_stopped) _startRecheck();
         // Kept for later, or for the next start after a quit.
         await ref
             .read(sharedPrefsProvider)

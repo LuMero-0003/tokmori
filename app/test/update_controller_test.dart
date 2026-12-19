@@ -121,6 +121,173 @@ void main() {
 
   UpdateStatus status() => c.read(updateProvider);
 
+  group('policy', () {
+    test('check interval is 6 hours, idle needs 10 minutes', () {
+      expect(updateCheckInterval, const Duration(hours: 6));
+      expect(autoSwapIdle, const Duration(minutes: 10));
+    });
+
+    test('auto swap: hidden always, widget only idle and not busy', () {
+      const idle = Duration(minutes: 10);
+      const active = Duration(minutes: 9, seconds: 59);
+      for (final busy in [false, true]) {
+        expect(
+          autoSwapAllowed(AppView.hidden, idle: active, busy: busy),
+          isTrue,
+        );
+        expect(
+          autoSwapAllowed(AppView.dashboard, idle: idle, busy: busy),
+          isFalse,
+        );
+      }
+      expect(autoSwapAllowed(AppView.widget, idle: idle, busy: false), isTrue);
+      expect(
+        autoSwapAllowed(AppView.widget, idle: active, busy: false),
+        isFalse,
+      );
+      expect(autoSwapAllowed(AppView.widget, idle: idle, busy: true), isFalse);
+    });
+
+    test(
+      'the widget offers ready or available updates, not blocked or failed',
+      () {
+        const r = ReleaseInfo(version: '0.3.1', notes: '', assets: []);
+        expect(
+          updateOffered(
+            const UpdateStatus(phase: UpdatePhase.ready, readyVersion: '0.3.1'),
+          ),
+          '0.3.1',
+        );
+        expect(updateOffered(const UpdateStatus(available: r)), '0.3.1');
+        expect(
+          updateOffered(const UpdateStatus(available: r, blocked: '개발 빌드')),
+          isNull,
+        );
+        expect(
+          updateOffered(
+            const UpdateStatus(
+              phase: UpdatePhase.ready,
+              readyVersion: '0.3.1',
+              blocked: '개발 빌드',
+            ),
+          ),
+          isNull,
+        );
+        expect(
+          updateOffered(
+            const UpdateStatus(available: r),
+            failedVersion: '0.3.1',
+          ),
+          isNull,
+        );
+        for (final busy in [
+          UpdatePhase.checking,
+          UpdatePhase.downloading,
+          UpdatePhase.installing,
+        ]) {
+          expect(
+            updateOffered(UpdateStatus(available: r, phase: busy)),
+            isNull,
+          );
+        }
+        expect(updateOffered(const UpdateStatus()), isNull);
+      },
+    );
+  });
+
+  testWidgets('checks again every 6 hours, not sooner', (t) async {
+    await t.runAsync(
+      () => setUpWith(
+        settings: const Settings(updatePolicy: UpdatePolicy.notifyOnly),
+      ),
+    );
+    final n = c.read(updateProvider.notifier);
+    await n.start(u, onReadyToExit: () => exits++);
+    await t.pump();
+    expect(u.calls.where((c) => c == 'check'), hasLength(1));
+    await t.pump(const Duration(hours: 5, minutes: 59));
+    expect(u.calls.where((c) => c == 'check'), hasLength(1));
+    await t.pump(const Duration(minutes: 1));
+    expect(u.calls.where((c) => c == 'check'), hasLength(2));
+    await n.stop();
+  });
+
+  testWidgets('widget: the idle re-check runs every minute', (t) async {
+    await t.runAsync(setUpWith);
+    var allowed = false;
+    final n = c.read(updateProvider.notifier)..autoSwapNow = () => allowed;
+    await n.start(u, onReadyToExit: () => exits++);
+    await t.pump();
+    expect(status().phase, UpdatePhase.ready);
+    allowed = true;
+    await t.pump(const Duration(seconds: 59));
+    expect(exits, 0);
+    await t.pump(const Duration(seconds: 1));
+    await t.pump();
+    expect(u.calls.last, 'apply 0.2.0');
+    expect(exits, 1);
+    await n.stop();
+  });
+
+  test(
+    'widget: installs once the user is idle, checked every minute',
+    () async {
+      await setUpWith();
+      var allowed = false;
+      final n = c.read(updateProvider.notifier)..autoSwapNow = () => allowed;
+      await start();
+      expect(status().phase, UpdatePhase.ready);
+      expect(n.recheckScheduled, isTrue);
+      expect(exits, 0);
+      allowed = true;
+      n.maybeProceed();
+      await pumpEventQueue();
+      expect(u.calls.last, 'apply 0.2.0');
+      expect(exits, 1);
+      expect(n.recheckScheduled, isFalse);
+    },
+  );
+
+  test('widget: input right before the swap stops it', () async {
+    await setUpWith();
+    var allowed = true;
+    final n = c.read(updateProvider.notifier)
+      ..autoSwapNow = () {
+        // Idle at the decision, then the user moves the mouse.
+        final a = allowed;
+        allowed = false;
+        return a;
+      };
+    await start();
+    expect(u.calls.last, 'apply declined');
+    expect(status().phase, UpdatePhase.ready);
+    expect(exits, 0);
+    // Looked at again later, not dropped.
+    expect(n.recheckScheduled, isTrue);
+  });
+
+  test('manual policy: never swaps on its own, offers the update', () async {
+    await setUpWith(
+      settings: const Settings(updatePolicy: UpdatePolicy.notifyOnly),
+    );
+    final n = c.read(updateProvider.notifier)..autoSwapNow = () => true;
+    await start();
+    expect(u.calls, ['cleanUp', 'check']);
+    expect(n.recheckScheduled, isFalse);
+    expect(n.offeredVersion, '0.2.0');
+  });
+
+  test('the swap remembers the mode to come back in', () async {
+    await setUpWith();
+    var saved = 0;
+    c.read(updateProvider.notifier)
+      ..autoSwapNow = (() => true)
+      ..beforeSwap = () async => saved++;
+    await start();
+    expect(u.calls.last, 'apply 0.2.0');
+    expect(saved, 1);
+  });
+
   test('auto: downloads while visible, installs only once hidden', () async {
     await setUpWith();
     await start();

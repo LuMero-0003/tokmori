@@ -309,12 +309,22 @@ CloseAction closeAction(WindowMode? mode, Settings s) =>
 /// sign-in can be told apart from one by the user.
 const autostartArg = '--autostart';
 
-/// The mode to open in: the widget for a launch at Windows startup when
-/// the user asked for that, otherwise the last mode used.
-WindowMode startupMode(Settings s, List<String> args) =>
-    args.contains(autostartArg) && s.launchAtStartup && s.launchWidgetAtStartup
-    ? WindowMode.widget
-    : s.lastMode;
+/// The mode to open in: [resume] for the run after an update, the widget
+/// for a launch at Windows startup when the user asked for that, otherwise
+/// the last mode used.
+WindowMode startupMode(Settings s, List<String> args, {WindowMode? resume}) =>
+    resume ??
+    (args.contains(autostartArg) && s.launchAtStartup && s.launchWidgetAtStartup
+        ? WindowMode.widget
+        : s.lastMode);
+
+/// The window mode saved right before an update's swap; the run the swap
+/// script starts opens it once (see [startupMode]).
+const resumeModeKey = 'update.resumeMode.v1';
+
+/// [resumeModeKey]'s value as a mode, or null.
+WindowMode? resumeModeFrom(String? raw) =>
+    raw == null ? null : WindowMode.values.asNameMap()[raw];
 
 /// Whether the app at [exePath] may register itself to start with Windows:
 /// not a build output (`build\windows\`), not anywhere under one of the

@@ -97,6 +97,8 @@ class WidgetPage extends ConsumerStatefulWidget {
     this.onDragStart,
     this.onRingTap,
     this.onResetTap,
+    this.updateVersion,
+    this.onUpdateTap,
   });
 
   final List<ProviderId> providers;
@@ -115,6 +117,13 @@ class WidgetPage extends ConsumerStatefulWidget {
 
   /// Click on the reset clock (Mori tells every reset time).
   final VoidCallback? onResetTap;
+
+  /// An update can be installed (see `updateOffered`): a small dot in the
+  /// card's top-right corner.
+  final String? updateVersion;
+
+  /// Click on the update dot (Mori tells how to install it).
+  final VoidCallback? onUpdateTap;
 
   @override
   ConsumerState<WidgetPage> createState() => _WidgetPageState();
@@ -316,6 +325,32 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
               ],
             ),
             rings,
+            if (widget.updateVersion != null)
+              Positioned(
+                top: 0,
+                right: 0,
+                child: tappable(
+                  SizedBox.square(
+                    key: const ValueKey('widget-update'),
+                    dimension: 16,
+                    child: Center(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: TokColors.accent,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: palette.background,
+                            width: 1.5,
+                          ),
+                        ),
+                        child: const SizedBox.square(dimension: 9),
+                      ),
+                    ),
+                  ),
+                  widget.onUpdateTap,
+                  '새 버전 ${widget.updateVersion} 설치 가능',
+                ),
+              ),
           ],
         ),
       ),

@@ -14,6 +14,7 @@ import 'package:tokmori_core/tokmori_core.dart';
 import 'app_state.dart';
 import 'desktop/dashboard_page.dart';
 import 'desktop/deepseek_ui.dart';
+import 'desktop/user_idle.dart';
 import 'desktop/native_shell.dart';
 import 'desktop/notifier.dart';
 import 'desktop/settings_page.dart';
@@ -172,6 +173,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       onMute: () => ref.read(alertMuteProvider.notifier).toggle(),
       onQuit: () => unawaited(_quit()),
       onToggle: () => _window?.toggleVisible(),
+      onInstallUpdate: _installUpdate,
     );
     if (t.init()) _tray = t;
     // Also starts the minutes ticker for a pause kept from the last run.
@@ -190,6 +192,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     unawaited(_syncUninstallEntry(info.version));
     final updates = ref.read(updateProvider.notifier)
       ..isHidden = _isHidden
+      ..autoSwapNow = _autoSwapNow
+      ..beforeSwap = _rememberModeForUpdate
       ..notify = _notify;
     await updates.start(
       Updater(
@@ -235,12 +239,64 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     )..onClose = () => unawaited(_close());
     _window = c;
     final settings = ref.read(settingsProvider);
-    final start = startupMode(settings, widget.launchArgs);
+    final start = startupMode(
+      settings,
+      widget.launchArgs,
+      resume: _takeResumeMode(),
+    );
     // The widget a sign-in launch opens is not the user's choice: the next
     // manual launch still opens the last mode the user used.
     if (start != settings.lastMode) _notRemembered = start;
     await _switchMode(start);
     return true;
+  }
+
+  /// The mode saved before the update that started this run, once.
+  WindowMode? _takeResumeMode() {
+    if (!widget.launchArgs.contains(afterUpdateArg)) return null;
+    final prefs = ref.read(sharedPrefsProvider);
+    final mode = resumeModeFrom(readStringPref(prefs, resumeModeKey));
+    unawaited(prefs.remove(resumeModeKey));
+    return mode;
+  }
+
+  /// Saved right before a swap: the run after the update opens the same
+  /// mode (an autostart widget is not kept as lastMode).
+  Future<void> _rememberModeForUpdate() async {
+    final mode = _window?.mode;
+    if (mode == null) return;
+    await ref.read(sharedPrefsProvider).setString(resumeModeKey, mode.name);
+  }
+
+  /// Whether the `auto` update policy may swap now ([autoSwapAllowed]).
+  bool _autoSwapNow() {
+    final w = _window;
+    if (w == null) return false;
+    final view = !w.isVisible
+        ? AppView.hidden
+        : w.mode == WindowMode.widget
+        ? AppView.widget
+        : AppView.dashboard;
+    if (view != AppView.widget) {
+      return autoSwapAllowed(view, idle: Duration.zero, busy: false);
+    }
+    final u = readUserIdle();
+    return autoSwapAllowed(view, idle: u.idle, busy: u.busy);
+  }
+
+  /// The widget menu's and the tray's "업데이트 설치": the banner's path.
+  void _installUpdate() {
+    if (ref.read(updateProvider.notifier).offeredVersion == null) return;
+    unawaited(ref.read(updateProvider.notifier).installNow());
+  }
+
+  /// The widget's update dot: Mori says how to install it.
+  void _onUpdateTap() {
+    final v = ref.read(updateProvider.notifier).offeredVersion;
+    if (v == null || !ref.read(settingsProvider).showMori) return;
+    setState(
+      () => _say = MoriSay(++_sayIds, updateMoriLine(v), userAsked: true),
+    );
   }
 
   /// The window is really off screen (tray only), not just minimized.
@@ -701,6 +757,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     final settings = ref.read(settingsProvider);
     final snaps = ref.read(snapshotsProvider).value ?? const {};
     t.setTooltip(trayTooltip(snaps, settings.visibleProviders));
+    final offered = ref.read(updateProvider.notifier).offeredVersion;
+    t.setUpdate(offered == null ? null : updateMenuLabel(offered));
     final mute = ref.read(alertMuteProvider.notifier);
     final on = mute.active;
     t.setMute(alertMuteLabel(on ? mute.left : null), on: on);
@@ -727,13 +785,18 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     final dark = _isDark();
     final p = dark ? TokPalette.dark : TokPalette.light;
     const refresh = 1, desktop = 2, top = 3, lock = 4, dashboard = 5, quit = 6;
-    const remaining = 7, mute = 8, resetSize = 9;
+    const remaining = 7, mute = 8, resetSize = 9, install = 10;
+    final offered = ref.read(updateProvider.notifier).offeredVersion;
     final pause = ref.read(alertMuteProvider.notifier);
     final muted = pause.active;
     final int? id;
     try {
       id = await _shell.showMenu(
         [
+          if (offered != null) ...[
+            PopupItem(install, updateMenuLabel(offered), icon: 0xE896),
+            const PopupItem.separator(),
+          ],
           const PopupItem(refresh, '새로고침', icon: 0xE72C),
           const PopupItem.separator(),
           PopupItem(
@@ -813,6 +876,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         await _switchMode(WindowMode.dashboard);
       case quit:
         await _quit();
+      case install:
+        _installUpdate();
     }
   }
 
@@ -855,6 +920,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     });
 
     if (widget.desktop) {
+      ref.listen(updateProvider, (_, _) => _updateTray());
       ref.listen(snapshotsProvider, (_, next) {
         _updateTray();
         _evaluateAlerts();
@@ -929,6 +995,9 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       if (widget.desktop) unawaited(_showWidgetMenu());
     }
 
+    // Rebuilt when the update status changes (the widget's dot).
+    ref.watch(updateProvider);
+    final offeredUpdate = ref.read(updateProvider.notifier).offeredVersion;
     final Widget home = mode == WindowMode.widget
         // The menu key or Shift+F10 opens the widget's menu (keyboard only
         // users can unlock or pin it).
@@ -958,6 +1027,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
                 // Without Mori there is no one to tell: not clickable at all.
                 onRingTap: settings.showMori ? _onRingTap : null,
                 onResetTap: settings.showMori ? _onResetTap : null,
+                updateVersion: offeredUpdate,
+                onUpdateTap: settings.showMori ? _onUpdateTap : null,
                 onDoubleTap: () => _switchMode(WindowMode.dashboard),
                 onSecondaryTap: widget.desktop
                     ? (_) => unawaited(_showWidgetMenu())

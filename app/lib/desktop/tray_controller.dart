@@ -17,6 +17,7 @@ class TrayController {
     required this.onMute,
     required this.onQuit,
     required this.onToggle,
+    this.onInstallUpdate,
   });
 
   final void Function() onDashboard;
@@ -26,11 +27,15 @@ class TrayController {
   final void Function() onQuit;
   final void Function() onToggle;
 
+  /// "업데이트 설치 (X.Y.Z)", shown only while an update is offered.
+  final void Function()? onInstallUpdate;
+
   TrayIcon? _icon;
   Menu? _menu;
   final List<MenuItem> _items = [];
   String? _tooltip;
   MenuItem? _mute;
+  MenuItem? _update;
 
   /// Returns false when the platform refused to create the icon.
   bool init() {
@@ -98,6 +103,37 @@ class TrayController {
     item.state = on ? MenuItemState.checked : MenuItemState.unchecked;
   }
 
+  /// Shows [label] as the first item (with a separator under it), or
+  /// removes it when null.
+  void setUpdate(String? label) {
+    final menu = _menu;
+    final action = onInstallUpdate;
+    if (menu == null || action == null) return;
+    final item = _update;
+    if (label == null) {
+      if (item == null) return;
+      menu.removeItem(item);
+      menu.removeItemAt(0); // its separator
+      _items.remove(item);
+      item.dispose();
+      _update = null;
+      return;
+    }
+    if (item != null) {
+      if (item.label != label) item.label = label;
+      return;
+    }
+    final created = MenuItem.createWithLabelAndType(label, MenuItemType.normal);
+    if (created == null) return;
+    created.addListener((e) {
+      if (e is MenuItemClickedEvent) action();
+    });
+    _items.add(created);
+    menu.insertItem(0, created);
+    menu.insertSeparator(1);
+    _update = created;
+  }
+
   void dispose() {
     _icon?.setVisible(false);
     _icon?.dispose();
@@ -109,5 +145,6 @@ class TrayController {
     _icon = null;
     _menu = null;
     _mute = null;
+    _update = null;
   }
 }
