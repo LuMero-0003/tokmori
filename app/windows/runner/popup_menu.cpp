@@ -175,9 +175,11 @@ bool Render(MenuState& m) {
     g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
     g.Clear(Gdiplus::Color(0, 0, 0, 0));
 
-    const Gdiplus::RectF card(kShadow * s, kShadow * s,
-                              m.width - kShadow * s * 2,
-                              m.height - kShadow * s * 2);
+    // On whole physical pixels, so its straight edges stay sharp.
+    const float edge = std::round(kShadow * s);
+    const Gdiplus::RectF card(edge, edge, m.width - edge * 2,
+                              m.height - edge * 2);
+    const float hairline = PopupHairline(m.scale);
     // Soft shadow, offset (0, 4): stacked rounded rects fading outwards.
     const int layers = 10;
     const unsigned int base_alpha = m.theme.shadow >> 24;
@@ -199,8 +201,14 @@ bool Render(MenuState& m) {
     AddRoundRect(card_path, card, kRadius * s);
     Gdiplus::SolidBrush bg(ToColor(m.theme.background));
     g.FillPath(&bg, &card_path);
-    Gdiplus::Pen border(ToColor(m.theme.border), 1.0f * s);
-    g.DrawPath(&border, &card_path);
+    // The border inside the card's edge, covering whole pixels.
+    Gdiplus::Pen border(ToColor(m.theme.border), hairline);
+    Gdiplus::GraphicsPath border_path;
+    AddRoundRect(border_path,
+                 Gdiplus::RectF(card.X + hairline / 2, card.Y + hairline / 2,
+                                card.Width - hairline, card.Height - hairline),
+                 kRadius * s - hairline / 2);
+    g.DrawPath(&border, &border_path);
 
     auto label_family = LabelFamily();
     auto icon_family = IconFamily();
@@ -225,7 +233,7 @@ bool Render(MenuState& m) {
     Gdiplus::SolidBrush muted(ToColor(m.theme.muted));
     Gdiplus::SolidBrush accent(ToColor(m.theme.accent));
     Gdiplus::SolidBrush hover(ToColor(m.theme.hover));
-    Gdiplus::Pen divider(ToColor(m.theme.border), 1.0f * s);
+    Gdiplus::Pen divider(ToColor(m.theme.border), hairline);
 
     for (size_t i = 0; i < m.items.size(); ++i) {
       const auto& it = m.items[i];
@@ -235,7 +243,7 @@ bool Render(MenuState& m) {
                              static_cast<float>(rr.right - rr.left),
                              static_cast<float>(rr.bottom - rr.top));
       if (it.separator) {
-        const float y = std::floor(r.Y + r.Height / 2) + 0.5f;
+        const float y = PopupHairlineCentre(r.Y + r.Height / 2, hairline);
         g.DrawLine(&divider, r.X + 6 * s, y, r.X + r.Width - 6 * s, y);
         continue;
       }

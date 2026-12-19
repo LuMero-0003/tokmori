@@ -1,6 +1,7 @@
 #ifndef RUNNER_POPUP_FIT_H_
 #define RUNNER_POPUP_FIT_H_
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <vector>
@@ -15,6 +16,19 @@ constexpr float kPopupItemH = 27.0f;
 constexpr float kPopupSepH = 7.0f;
 constexpr float kPopupTitleH = 24.0f;
 constexpr float kPopupDetailH = 18.0f;
+
+// The width of a 1 px (logical) line at |scale|: whole physical pixels, so
+// it stays sharp; never thinner than one, never thicker than 1 logical px.
+inline float PopupHairline(double scale) {
+  return static_cast<float>((std::max)(1.0, std::floor(scale + 1e-9)));
+}
+
+// Where to centre a line |width| physical px wide that should sit in the
+// pixel row containing |y|, so it covers whole rows (with GDI+'s
+// PixelOffsetModeHalf, row r spans [r, r + 1)).
+inline float PopupHairlineCentre(float y, float width) {
+  return std::floor(y) + width / 2;
+}
 
 inline float PopupRowHeight(const PopupMenuItem& it) {
   return it.separator     ? kPopupSepH

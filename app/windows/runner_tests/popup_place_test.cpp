@@ -156,6 +156,20 @@ int PopupFitTests() {
   for (int i = 0; i < 5; ++i) add(2);
   for (int i = 0; i < 12; ++i) add(0);
   for (int i = 0; i < 5; ++i) add(0, true);
+  // Hairlines: whole physical pixels, never thinner than one, never
+  // thicker than one logical pixel.
+  check(PopupHairline(1.0) == 1.0f, "hairline at 100%");
+  check(PopupHairline(1.25) == 1.0f, "hairline at 125%");
+  check(PopupHairline(1.5) == 1.0f, "hairline at 150%");
+  check(PopupHairline(1.75) == 1.0f, "hairline at 175%");
+  check(PopupHairline(3.0) == 3.0f, "hairline at 300%");
+  check(PopupHairline(2.0) == 2.0f, "hairline at 200%");
+  check(PopupHairline(0.5) == 1.0f, "hairline below 100%");
+  // A line of width w centred on y covers whole rows: rows [3, 4) for 1,
+  // [3, 5) for 2 from a centre anywhere in row 3.
+  check(PopupHairlineCentre(3.7f, 1.0f) == 3.5f, "1 px line centre");
+  check(PopupHairlineCentre(3.2f, 2.0f) == 4.0f, "2 px line centre");
+
   // About 0.8 of the earlier 605 / 908.
   check(PopupCardHeight(items, 1.0) == 483, "card height at 100%");
   check(PopupCardHeight(items, 1.5) == 725, "card height at 150%");
