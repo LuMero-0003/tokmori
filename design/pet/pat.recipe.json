@@ -1,5 +1,4 @@
-{"name": "pet_pat", "says": "three soft pats on a small furry animal, each with a tiny squeak", "space": "dry",
+{"name": "pet_pat", "says": "six quick soft dull pats, low and short", "space": "dry",
  "layers": [
-  {"sound": "thump/soft", "pitch": 3, "at": 0.0, "gain": 0, "events": {"count": 3, "gap": 0.5}},
-  {"sound": "conga/muted", "pitch": -2, "lowpass": 700, "at": 0.0, "gain": -6, "events": {"count": 3, "gap": 0.5}},
-  {"sound": "toy/squeak", "pitch": 9, "cut": [0, 0.16], "fade_out": 0.06, "at": 0.03, "gain": -12, "events": {"count": 3, "gap": 0.5}}]}
+  {"sound": "cork/pop", "pitch": -17, "lowpass": 1200, "highpass": 110, "cut": [0, 0.15], "fade_out": 0.07, "gain": 0, "events": {"count": 6, "gap": 0.2}},
+  {"sound": "conga/muted", "pitch": -3, "lowpass": 1100, "highpass": 130, "cut": [0, 0.14], "fade_out": 0.07, "gain": -4, "events": {"count": 6, "gap": 0.2}}]}
