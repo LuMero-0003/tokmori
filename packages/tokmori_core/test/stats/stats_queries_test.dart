@@ -111,6 +111,32 @@ void main() {
       expect(f.eta, const Duration(minutes: 40));
     });
 
+    test('needs a sample within `fresh`, on its own', () {
+      // The same samples as the burst case, which shows a forecast; only
+      // the freshness limit hides it (all samples still inside `span`).
+      final samples = [s(95, 30), s(105, 45), s(120, 60)];
+      final later = two.add(const Duration(minutes: 5));
+      expect(
+        limitForecast(
+          samples,
+          ProviderId.claude,
+          later,
+          span: const Duration(minutes: 40),
+        ),
+        isNotNull,
+      );
+      expect(
+        limitForecast(
+          samples,
+          ProviderId.claude,
+          later,
+          span: const Duration(minutes: 40),
+          fresh: const Duration(minutes: 4),
+        ),
+        isNull,
+      );
+    });
+
     test('a slower recent pace is used as it is', () {
       // Last 25 min: 50 -> 60, 0.4%/min (under the 1.0%/min cap): 100 min.
       final f = limitForecast(

@@ -591,6 +591,7 @@ void main() {
         )
         .painter;
     final box = t.getRect(trend);
+    final paints = TrendPainter.debugPaints + HeatmapPainter.debugPaints;
     // Samples run until now, the axis's right end: search along the plot.
     var shown = false;
     for (var x = box.right - 60; x > box.left && !shown; x -= 4) {
@@ -611,6 +612,7 @@ void main() {
           .painter,
       same(painter),
     );
+    expect(TrendPainter.debugPaints + HeatmapPainter.debugPaints, paints);
     await mouse.moveTo(Offset.zero);
     await t.pump();
     expect(find.textContaining('5시간 '), findsNothing);
@@ -621,19 +623,140 @@ void main() {
     expect(find.textContaining('일요일 23시'), findsOneWidget);
   });
 
+  testWidgets('a small window: tips at the edges, gone on another period', (
+    t,
+  ) async {
+    writeLogs(home);
+    writeHistory(dir);
+    final c = await pump(t, size: const Size(640, 420));
+    await settle(t, c);
+    expect(t.takeException(), isNull);
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    final trend = find.byType(ChartTip).first;
+    final box = t.getRect(trend);
+    var shown = false;
+    for (var x = box.right - 4; x > box.left && !shown; x -= 4) {
+      await mouse.moveTo(Offset(x, box.center.dy));
+      await t.pump();
+      shown = find.textContaining(RegExp(r'5시간 \d+%')).evaluate().isNotEmpty;
+    }
+    expect(shown, isTrue);
+    // The tip stays inside the window.
+    final tip = t.getRect(find.textContaining(RegExp(r'5시간 \d+%')));
+    expect(tip.left, greaterThanOrEqualTo(0));
+    expect(tip.right, lessThanOrEqualTo(640));
+    expect(tip.top, greaterThanOrEqualTo(0));
+    // Scrolling the page takes the tip away.
+    final page = find.byType(Scrollable).first;
+    expect(
+      t.state<ScrollableState>(page).position.maxScrollExtent,
+      greaterThan(0),
+    );
+    await mouse.moveTo(t.getCenter(page));
+    await t.pump();
+    await mouse.moveTo(Offset(box.right - 40, box.center.dy));
+    await t.pump();
+    shown = find.textContaining(RegExp(r'5시간 \d+%')).evaluate().isNotEmpty;
+    if (shown) {
+      t.state<ScrollableState>(page).position.jumpTo(30);
+      await t.pump();
+      expect(find.textContaining(RegExp(r'5시간 \d+%')), findsNothing);
+      t.state<ScrollableState>(page).position.jumpTo(0);
+      await t.pump();
+    }
+    expect(shown, isTrue);
+    // Another period: the old values are not left on screen.
+    await t.tap(find.text('30일'));
+    await t.pump();
+    expect(find.textContaining(RegExp(r'5시간 \d+%')), findsNothing);
+    await settle(t, c);
+  });
+
   testWidgets('F5 reads the logs again', (t) async {
     writeLogs(home);
     final c = await pump(t);
     await settle(t, c);
     expect(find.byTooltip('다시 읽기 (F5)'), findsOneWidget);
     expect(find.byTooltip('뒤로 (Esc)'), findsNothing);
-    final before = c.read(statsProvider).version;
-    await t.sendKeyEvent(LogicalKeyboardKey.f5);
+    var scans = 0;
+    c.listen(
+      statsProvider.select((d) => d.scanning),
+      (was, now) => now && !was! ? scans++ : null,
+    );
+    await t.sendKeyDownEvent(LogicalKeyboardKey.f5);
     await settle(t, c);
-    expect(c.read(statsProvider).version, greaterThan(before));
+    for (var r = 0; r < 3; r++) {
+      await t.sendKeyRepeatEvent(LogicalKeyboardKey.f5);
+      await settle(t, c);
+    }
+    await t.sendKeyUpEvent(LogicalKeyboardKey.f5);
+    expect(scans, 1);
   });
 
   group('chart helpers', () {
+    test('trend hit-test: nearest sample by binary search, cached', () {
+      final t0 = DateTime.utc(2026, 12, 19, 0);
+      List<TrendPoint> pts(int n, double Function(int) pct, int stepMin) => [
+        for (var i = 0; i < n; i++)
+          TrendPoint(t0.add(Duration(minutes: i * stepMin)), pct(i)),
+      ];
+      final series = [
+        TrendSeries('5h', '5시간', [
+          pts(100, (i) => i.toDouble() % 100, 10),
+          [
+            for (final p in pts(50, (i) => 50, 10))
+              TrendPoint(p.time.add(const Duration(hours: 20)), p.percent),
+          ],
+        ]),
+        TrendSeries('7d', '주간', [pts(150, (i) => 30, 10)]),
+      ];
+      final axis = (
+        start: t0.toLocal(),
+        end: t0.add(const Duration(hours: 30)).toLocal(),
+        ticks: <(DateTime, String)>[],
+      );
+      final tester = TrendHitTester(series, axis, TextScaler.noScaling);
+      const size = Size(600, 180);
+      final plot = trendPlot(size, TextScaler.noScaling);
+      double xOf(DateTime t) =>
+          plot.left +
+          plot.width *
+              (t.difference(axis.start).inSeconds /
+                  axis.end.difference(axis.start).inSeconds);
+      final at = t0.add(const Duration(minutes: 100));
+      final hit = tester.hit(size, Offset(xOf(at) + 1, plot.center.dy))!;
+      expect(hit.text, '${shortTime(at)}\n5시간 10%\n주간 30%');
+      // The same sample again: the same result object, no new text.
+      expect(tester.hit(size, Offset(xOf(at) - 1, plot.center.dy)), same(hit));
+      // Past the weekly line's end only the 5 hour one is near.
+      final late = t0.add(const Duration(hours: 28));
+      expect(
+        tester.hit(size, Offset(xOf(late), plot.center.dy))!.text,
+        '${shortTime(late)}\n5시간 50%',
+      );
+      expect(tester.hit(size, const Offset(-100, 0)), isNull);
+    });
+
+    test('long young history: no future tick, at most 7 ticks', () {
+      final now = DateTime(2026, 12, 19, 8);
+      final range = periodRange(StatsPeriod.month, now);
+      for (final days in [3, 10, 29]) {
+        final a = trendAxisFor(
+          StatsPeriod.month,
+          range,
+          now.subtract(Duration(days: days)).toUtc(),
+        ).axis;
+        expect(a.ticks.length, lessThanOrEqualTo(7), reason: '$days');
+        expect(a.ticks.length, greaterThanOrEqualTo(2), reason: '$days');
+        for (final (t, _) in a.ticks) {
+          expect(t.isAfter(a.end), isFalse, reason: '$days');
+          expect(t.isBefore(a.start), isFalse, reason: '$days');
+        }
+      }
+    });
+
     test('a young history shortens the axis to its start', () {
       final now = DateTime(2026, 12, 19, 15, 30);
       final range = periodRange(StatsPeriod.week, now);

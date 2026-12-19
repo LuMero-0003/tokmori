@@ -240,10 +240,14 @@ class _StatsPageState extends ConsumerState<StatsPage> {
         : null;
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.f5): ?rescan,
+        const SingleActivator(LogicalKeyboardKey.f5, includeRepeats: false):
+            ?rescan,
         if (widget.onOpenSettings != null)
-          const SingleActivator(LogicalKeyboardKey.comma, control: true):
-              widget.onOpenSettings!,
+          const SingleActivator(
+            LogicalKeyboardKey.comma,
+            control: true,
+            includeRepeats: false,
+          ): widget.onOpenSettings!,
       },
       child: Focus(
         autofocus: true,
@@ -596,12 +600,8 @@ class _TrendSection extends StatelessWidget {
                 Semantics(
                   label: '한도 사용률 그래프. ${limitSummaryLine(trend)}',
                   child: ChartTip(
-                    hitTest: (size, at) => trendHit(
-                      trend.series,
-                      axis,
-                      trendPlot(size, scaler),
-                      at,
-                    ),
+                    data: (trend, axis.start, axis.end),
+                    hitTest: TrendHitTester(trend.series, axis, scaler).hit,
                     child: _Reveal(
                       builder: (t) => CustomPaint(
                         size: const Size.fromHeight(180),
@@ -787,15 +787,35 @@ String sinceLabel(DateTime t) {
       ticks.add((t, '${t.hour}시'));
     }
   } else {
-    ticks = [
-      for (
-        var d = DateTime(start.year, start.month, start.day);
-        d.isBefore(end);
-        d = DateTime(d.year, d.month, d.day + 1)
-      )
-        if (!DateTime(d.year, d.month, d.day, 12).isBefore(start))
-          (DateTime(d.year, d.month, d.day, 12), weekdayKo(d)),
-    ];
+    // Noon of every day, or every few days so there are at most 7; the
+    // weekday up to a week, the date beyond. Only inside the span (no tick
+    // for a noon still to come).
+    final days = (hours / 24).ceil();
+    final step = (days / 7).ceil();
+    final week = days <= 7;
+    ticks = [];
+    for (
+      var d = DateTime(start.year, start.month, start.day, 12);
+      !d.isAfter(end);
+      d = DateTime(d.year, d.month, d.day + 1, 12)
+    ) {
+      if (d.isBefore(start)) continue;
+      if (ticks.isNotEmpty &&
+          DateTime(d.year, d.month, d.day)
+                      .difference(
+                        DateTime(
+                          ticks.first.$1.year,
+                          ticks.first.$1.month,
+                          ticks.first.$1.day,
+                        ),
+                      )
+                      .inDays %
+                  step !=
+              0) {
+        continue;
+      }
+      ticks.add((d, week ? weekdayKo(d) : '${d.month}/${d.day}'));
+    }
   }
   return (axis: (start: start, end: end, ticks: ticks), since: first);
 }
@@ -823,62 +843,108 @@ Rect trendPlot(Size size, TextScaler scaler) {
 }
 
 /// The samples nearest the pointer in time: when, and each window's value
-/// then. Null away from any sample.
-ChartHit? trendHit(
-  List<TrendSeries> series,
-  TrendAxis axis,
-  Rect plot,
-  Offset at, {
-  double reach = 24,
-}) {
-  if (plot.width <= 0 || !plot.inflate(reach).contains(at)) return null;
-  final span = axis.end.difference(axis.start).inSeconds.toDouble();
-  double x(DateTime t) =>
-      plot.left + plot.width * (t.difference(axis.start).inSeconds / span);
-  double y(double pct) => plot.bottom - plot.height * (pct / 100);
-  TrendPoint? best;
-  var bestDx = reach;
-  for (final s in series) {
-    for (final seg in s.segments) {
-      for (final p in seg) {
-        final dx = (x(p.time) - at.dx).abs();
-        if (dx < bestDx) {
-          bestDx = dx;
-          best = p;
-        }
+/// then. Built once per chart data: every series' points are kept in time
+/// order, so a hover is a binary search per series; the plot rect is kept
+/// while the size stays, and the result while the nearest sample does.
+class TrendHitTester {
+  TrendHitTester(List<TrendSeries> series, this.axis, this.scaler)
+    : _series = [
+        for (final s in series)
+          (
+            label: s.label,
+            points: [for (final seg in s.segments) ...seg]
+              ..sort((a, b) => a.time.compareTo(b.time)),
+          ),
+      ];
+
+  final TrendAxis axis;
+  final TextScaler scaler;
+  final List<({String label, List<TrendPoint> points})> _series;
+
+  Size? _size;
+  Rect _plot = Rect.zero;
+  DateTime? _lastTime;
+  ChartHit? _last;
+
+  static const _near = Duration(minutes: 20);
+
+  /// Index of the point of [points] nearest [t]; -1 when empty.
+  static int _nearest(List<TrendPoint> points, DateTime t) {
+    if (points.isEmpty) return -1;
+    var lo = 0, hi = points.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (points[mid].time.isBefore(t)) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
       }
     }
+    if (lo == points.length) return lo - 1;
+    if (lo == 0) return 0;
+    final before = t.difference(points[lo - 1].time);
+    final after = points[lo].time.difference(t);
+    return before <= after ? lo - 1 : lo;
   }
-  if (best == null) return null;
-  final lines = [shortTime(best.time)];
-  var top = best.percent;
-  for (final s in series) {
-    TrendPoint? near;
-    var nearDt = const Duration(minutes: 20);
-    for (final seg in s.segments) {
-      for (final p in seg) {
-        final dt = p.time.difference(best.time).abs();
-        if (dt <= nearDt) {
-          nearDt = dt;
-          near = p;
-        }
+
+  ChartHit? hit(Size size, Offset at, {double reach = 24}) {
+    if (size != _size) {
+      _size = size;
+      _plot = trendPlot(size, scaler);
+      _lastTime = null;
+    }
+    final plot = _plot;
+    if (plot.width <= 0 || !plot.inflate(reach).contains(at)) return null;
+    final spanMs = axis.end.difference(axis.start).inMilliseconds;
+    if (spanMs <= 0) return null;
+    double x(DateTime t) =>
+        plot.left +
+        plot.width * (t.difference(axis.start).inMilliseconds / spanMs);
+    double y(double pct) => plot.bottom - plot.height * (pct / 100);
+    final pointer = axis.start.add(
+      Duration(
+        milliseconds: ((at.dx - plot.left) / plot.width * spanMs).round(),
+      ),
+    );
+    TrendPoint? best;
+    var bestDx = reach;
+    for (final s in _series) {
+      final i = _nearest(s.points, pointer);
+      if (i < 0) continue;
+      final dx = (x(s.points[i].time) - at.dx).abs();
+      if (dx < bestDx) {
+        bestDx = dx;
+        best = s.points[i];
       }
     }
-    if (near == null) continue;
-    lines.add('${s.label} ${near.percent.round()}%');
-    top = math.max(top, near.percent);
+    if (best == null) return null;
+    if (best.time == _lastTime) return _last;
+    final lines = [shortTime(best.time)];
+    var top = best.percent;
+    for (final s in _series) {
+      final i = _nearest(s.points, best.time);
+      if (i < 0) continue;
+      final p = s.points[i];
+      if (p.time.difference(best.time).abs() > _near) continue;
+      lines.add('${s.label} ${p.percent.round()}%');
+      top = math.max(top, p.percent);
+    }
+    _lastTime = best.time;
+    return _last = (
+      anchor: Rect.fromCenter(
+        center: Offset(x(best.time), y(top)),
+        width: 8,
+        height: 8,
+      ),
+      text: lines.join('\n'),
+    );
   }
-  return (
-    anchor: Rect.fromCenter(
-      center: Offset(x(best.time), y(top)),
-      width: 8,
-      height: 8,
-    ),
-    text: lines.join('\n'),
-  );
 }
 
 class TrendPainter extends CustomPainter {
+  /// Paints so far (debug builds; tests count repaints).
+  static int debugPaints = 0;
+
   TrendPainter({
     required this.series,
     required this.axis,
@@ -908,6 +974,10 @@ class TrendPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    assert(() {
+      debugPaints++;
+      return true;
+    }());
     final plot = trendPlot(size, textScaler);
     if (plot.width <= 0 || plot.height <= 0) return;
     final span = axis.end.difference(axis.start).inSeconds.toDouble();
@@ -1208,6 +1278,7 @@ class _PatternSection extends StatelessWidget {
           : Semantics(
               label: '요일과 시간대별 토큰 사용량. 색이 진할수록 많이 썼어요.',
               child: ChartTip(
+                data: grid,
                 hitTest: (size, at) =>
                     heatmapHit(grid, summary!.patternCost, size, scaler, at),
                 child: _Reveal(
@@ -1229,6 +1300,26 @@ class _PatternSection extends StatelessWidget {
 
 /// Where [HeatmapPainter] puts the cells inside [size].
 ({double left, double top, double cellW, double cellH}) heatmapCells(
+  Size size,
+  TextScaler scaler,
+) {
+  final memo = _cellsMemo;
+  if (memo != null && memo.size == size && memo.scaler == scaler) {
+    return memo.cells;
+  }
+  final cells = _heatmapCells(size, scaler);
+  _cellsMemo = (size: size, scaler: scaler, cells: cells);
+  return cells;
+}
+
+({
+  Size size,
+  TextScaler scaler,
+  ({double left, double top, double cellW, double cellH}) cells,
+})?
+_cellsMemo;
+
+({double left, double top, double cellW, double cellH}) _heatmapCells(
   Size size,
   TextScaler scaler,
 ) {
@@ -1272,6 +1363,9 @@ ChartHit? heatmapHit(
 }
 
 class HeatmapPainter extends CustomPainter {
+  /// Paints so far (debug builds; tests count repaints).
+  static int debugPaints = 0;
+
   HeatmapPainter({
     required this.grid,
     required this.palette,
@@ -1299,6 +1393,10 @@ class HeatmapPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    assert(() {
+      debugPaints++;
+      return true;
+    }());
     final cells = heatmapCells(size, textScaler);
     final labelW = cells.left;
     final top = cells.top;

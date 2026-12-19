@@ -9,12 +9,21 @@ typedef ChartHit = ({Rect anchor, String text});
 /// [hitTest] maps a pointer position to a [ChartHit] from the chart's
 /// geometry alone. Only a change of hit rebuilds anything, and then only
 /// the tip: [child] (the painters) is neither rebuilt nor repainted while
-/// the mouse moves.
+/// the mouse moves. The tip goes away when the pointer leaves, the page
+/// scrolls or [data] changes (a refresh, another period).
 class ChartTip extends StatefulWidget {
-  const ChartTip({super.key, required this.hitTest, required this.child});
+  const ChartTip({
+    super.key,
+    required this.hitTest,
+    required this.child,
+    this.data,
+  });
 
   final ChartHit? Function(Size size, Offset local) hitTest;
   final Widget child;
+
+  /// What the chart shows; a different value hides the tip.
+  final Object? data;
 
   @override
   State<ChartTip> createState() => _ChartTipState();
@@ -23,6 +32,36 @@ class ChartTip extends StatefulWidget {
 class _ChartTipState extends State<ChartTip> {
   final _portal = OverlayPortalController();
   ChartHit? _hit;
+  ScrollPosition? _scroll;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final scroll = Scrollable.maybeOf(context)?.position;
+    if (scroll != _scroll) {
+      _scroll?.removeListener(_hide);
+      _scroll = scroll?..addListener(_hide);
+    }
+  }
+
+  @override
+  void didUpdateWidget(ChartTip old) {
+    super.didUpdateWidget(old);
+    if (old.data != widget.data && _hit != null) {
+      _hit = null;
+      _portal.hide();
+    }
+  }
+
+  @override
+  void dispose() {
+    _scroll?.removeListener(_hide);
+    super.dispose();
+  }
+
+  void _hide() {
+    if (_hit != null) _update(null);
+  }
 
   void _update(Offset? at) {
     final box = context.findRenderObject() as RenderBox?;
@@ -45,7 +84,8 @@ class _ChartTipState extends State<ChartTip> {
     child: MouseRegion(
       onHover: (e) => _update(e.localPosition),
       onExit: (_) => _update(null),
-      child: widget.child,
+      // Its own layer: nothing else repainting around it repaints the chart.
+      child: RepaintBoundary(child: widget.child),
     ),
   );
 
