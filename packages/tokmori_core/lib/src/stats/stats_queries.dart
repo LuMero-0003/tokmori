@@ -133,9 +133,14 @@ LimitTrend limitTrend(
   );
 }
 
-/// "5h" first, then "7d", then scoped windows by name.
+/// "5h" first, then "7d", "30d", then scoped windows by name.
 int _windowOrder(String a, String b) {
-  int rank(String id) => id == '5h' ? 0 : (id.contains(':') ? 2 : 1);
+  int rank(String id) => switch (id) {
+    '5h' => 0,
+    '7d' => 1,
+    '30d' => 2,
+    _ => id.contains(':') ? 4 : 3,
+  };
   final r = rank(a).compareTo(rank(b));
   return r != 0 ? r : a.compareTo(b);
 }
@@ -153,11 +158,13 @@ class Forecast {
 /// from "seconds left", which wobble a little).
 const _sameReset = Duration(minutes: 5);
 
-/// How long a limit window lasts, from its id ("5h", "24h", "7d",
-/// `7d:<model>`); null when the id does not say.
+/// How long a limit window lasts, from its id ("5h", "24h", "7d", "30d",
+/// `7d:<model>`); null when the id does not say. "30d" (a billing month)
+/// is taken as 30 days.
 Duration? windowLength(String id) {
   final base = id.split(':').first;
   if (base == '7d') return const Duration(days: 7);
+  if (base == '30d') return const Duration(days: 30);
   final h = RegExp(r'^(\d{1,3})h$').firstMatch(base);
   return h == null ? null : Duration(hours: int.parse(h.group(1)!));
 }

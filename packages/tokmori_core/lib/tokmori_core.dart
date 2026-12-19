@@ -9,6 +9,7 @@ export 'src/collectors/collector.dart';
 export 'src/collectors/config_scan.dart';
 export 'src/collectors/consent_gate.dart';
 export 'src/collectors/deepseek_collector.dart';
+export 'src/collectors/opencode_go_collector.dart';
 export 'src/collectors/process_runner.dart'
     hide killProcessTree, maxCapturedBytes;
 export 'src/display_rules.dart';

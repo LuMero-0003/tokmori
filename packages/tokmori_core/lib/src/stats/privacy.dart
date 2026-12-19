@@ -108,7 +108,7 @@ ProjectInfo projectInfo(String cwd, {required String home}) {
 
 // Limit windows -------------------------------------------------------------
 
-final _base = RegExp(r'^(\d{1,3})h$|^7d$');
+final _base = RegExp(r'^(\d{1,3})h$|^7d$|^30d$');
 
 /// Words a per-model or per-group window may be named with.
 const _scopeWords = {
@@ -136,8 +136,11 @@ const _scopeWords = {
   'standard',
 };
 
-String _baseLabel(String base) =>
-    base == '7d' ? '주간' : '${int.parse(base.substring(0, base.length - 1))}시간';
+String _baseLabel(String base) => switch (base) {
+  '7d' => '주간',
+  '30d' => '월간',
+  _ => '${int.parse(base.substring(0, base.length - 1))}시간',
+};
 
 String _title(String w) =>
     RegExp(r'^\d').hasMatch(w) ? w : '${w[0].toUpperCase()}${w.substring(1)}';

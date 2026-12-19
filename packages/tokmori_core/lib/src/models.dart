@@ -1,4 +1,4 @@
-enum ProviderId { claude, codex, antigravity, deepseek }
+enum ProviderId { claude, codex, antigravity, deepseek, opencodeGo }
 
 /// [rejected]: the provider refused the credentials (an API key answered
 /// with 401).
