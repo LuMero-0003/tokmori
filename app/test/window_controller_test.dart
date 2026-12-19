@@ -8,6 +8,35 @@ void main() {
   const right = Rect.fromLTWH(1920, 0, 1280, 984);
 
   group('fitToWorkAreas', () {
+    test('widths that a ratio cannot hit exactly still fit, no throw', () {
+      // 1047 -> 960 (1920 px at 200 %): 1047 * (960 / 1047) is a hair over
+      // 960.
+      for (final (w, aw) in [
+        (1047.0, 960.0),
+        (1280.0, 1093.0),
+        (1279.0, 1093.6),
+        (999.0, 767.2),
+        (1213.0, 864.0),
+      ]) {
+        for (final left in [0.0, 37.5]) {
+          final area = Rect.fromLTWH(left, 0, aw, 2000);
+          final r = fitToWorkAreas(Rect.fromLTWH(left + 10, 10, w, w * 3 / 8), [
+            area,
+          ], keepAspect: true)!;
+          expect(r.width, lessThanOrEqualTo(aw), reason: '$w -> $aw');
+          expect(r.left, greaterThanOrEqualTo(area.left));
+          expect(r.right, lessThanOrEqualTo(area.right));
+        }
+        // The same on the height.
+        final tall = Rect.fromLTWH(0, 0, 4000, aw * 3 / 8);
+        final h = fitToWorkAreas(Rect.fromLTWH(0, 5, w, w * 3 / 8), [
+          tall,
+        ], keepAspect: true)!;
+        expect(h.bottom, lessThanOrEqualTo(tall.bottom), reason: '$w');
+        expect(h.top, greaterThanOrEqualTo(tall.top));
+      }
+    });
+
     test('a placement fully on screen is kept', () {
       const r = Rect.fromLTWH(100, 100, 900, 560);
       expect(fitToWorkAreas(r, [primary]), r);

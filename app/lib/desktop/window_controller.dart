@@ -74,7 +74,7 @@ Rect? fitToWorkAreas(
   }
   final area = best;
   if (area == null) return null;
-  final double w, h;
+  double w, h;
   if (keepAspect) {
     final k = [
       1.0,
@@ -84,11 +84,18 @@ Rect? fitToWorkAreas(
     w = r.width * k;
     h = r.height * k;
   } else {
-    w = r.width > area.width ? area.width : r.width;
-    h = r.height > area.height ? area.height : r.height;
+    w = r.width;
+    h = r.height;
   }
-  final left = r.left.clamp(area.left, area.right - w).toDouble();
-  final top = r.top.clamp(area.top, area.bottom - h).toDouble();
+  // The scaled side can land a hair over the area (1047 * (960 / 1047)).
+  w = math.min(w, area.width);
+  h = math.min(h, area.height);
+  final left = r.left
+      .clamp(area.left, math.max(area.left, area.right - w))
+      .toDouble();
+  final top = r.top
+      .clamp(area.top, math.max(area.top, area.bottom - h))
+      .toDouble();
   return Rect.fromLTWH(left, top, w, h);
 }
 
