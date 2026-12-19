@@ -189,9 +189,22 @@ class WindowController {
     required this.readSettings,
     required this.writeSettings,
     required this.onVisibilityChanged,
-  }) {
+    Iterable<Rect> Function()? workAreas,
+    Rect? Function()? primaryWorkArea,
+  }) : _workAreas = workAreas ?? _displayWorkAreas,
+       _primaryArea = primaryWorkArea ?? _displayPrimaryWorkArea {
     _listener = _window.addListener(_onEvent);
   }
+
+  static Iterable<Rect> _displayWorkAreas() => [
+    for (final d in na.DisplayManager.instance.getAll()) d.workArea.toRect(),
+  ];
+  static Rect? _displayPrimaryWorkArea() =>
+      na.DisplayManager.instance.getPrimary()?.workArea.toRect();
+
+  /// The monitors' work areas and the primary's (tests pass their own).
+  final Iterable<Rect> Function() _workAreas;
+  final Rect? Function() _primaryArea;
 
   final Window _window;
   final NativeShell shell;
@@ -400,21 +413,37 @@ class WindowController {
   /// "크기 초기화": the widget back to its default size, saved at once.
   Future<void> resetWidgetSize() async {
     if (_mode != WindowMode.widget || _disposed) return;
-    _window.bounds = resetWidgetRect(_window.bounds.toRect(), [
-      for (final d in na.DisplayManager.instance.getAll()) d.workArea.toRect(),
-    ]).toNative();
+    _window.bounds = resetWidgetRect(
+      _window.bounds.toRect(),
+      _workAreas(),
+    ).toNative();
     _scheduleBoundsSave();
     await flushBounds();
   }
 
   /// Writes a pending placement now (before a mode switch and on quit).
-  Future<void> flushBounds() async {
+  /// One at a time: a mode switch waits for a write still asking the
+  /// runner, so the next mode's rect is never saved for the previous one.
+  Future<void> flushBounds() {
+    final next = (_flushing ?? Future<void>.value()).then((_) => _flush());
+    _flushing = next;
+    return next.whenComplete(() {
+      if (identical(_flushing, next)) _flushing = null;
+    });
+  }
+
+  Future<void>? _flushing;
+
+  Future<void> _flush() async {
     final m = _pendingSaveMode;
     _saveBounds?.cancel();
     _saveBounds = null;
     _pendingSaveMode = null;
-    if (m == null || m != _mode) return;
+    if (m == null || m != _mode || _disposed) return;
+    final gen = _generation;
     final arranged = m == WindowMode.dashboard && await shell.windowArranged();
+    // Switched or closed meanwhile: the window is no longer that mode's.
+    if (gen != _generation || _mode != m || _disposed) return;
     if (!keepsBounds(
       m,
       maximized: _window.isMaximized,
@@ -444,14 +473,15 @@ class WindowController {
             b[2] < dashboardMinSize.width ? dashboardSize.width : b[2],
             b[3] < dashboardMinSize.height ? dashboardSize.height : b[3],
           );
-    return fitToWorkAreas(Rect.fromLTWH(b[0], b[1], size.width, size.height), [
-      for (final d in na.DisplayManager.instance.getAll()) d.workArea.toRect(),
-    ], keepAspect: m == WindowMode.widget);
+    return fitToWorkAreas(
+      Rect.fromLTWH(b[0], b[1], size.width, size.height),
+      _workAreas(),
+      keepAspect: m == WindowMode.widget,
+    );
   }
 
   Rect _primaryWorkArea() {
-    final d = na.DisplayManager.instance.getPrimary();
-    return d?.workArea.toRect() ?? const Rect.fromLTWH(0, 0, 1280, 720);
+    return _primaryArea() ?? const Rect.fromLTWH(0, 0, 1280, 720);
   }
 
   Rect _defaultWidgetRect() {
