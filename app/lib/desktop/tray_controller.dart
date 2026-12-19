@@ -7,12 +7,14 @@ import 'package:tray_manager/tray_manager.dart';
 const trayIconAsset = 'assets/tray/app.ico';
 
 /// The tray icon: the program icon, a usage tooltip and the menu
-/// 대시보드 / 위젯 / 새로고침 / 종료. Left click toggles the window.
+/// 대시보드 / 위젯 / 새로고침 / 알림 1시간 끄기 / 종료. Left click toggles
+/// the window.
 class TrayController {
   TrayController({
     required this.onDashboard,
     required this.onWidget,
     required this.onRefresh,
+    required this.onMute,
     required this.onQuit,
     required this.onToggle,
   });
@@ -20,6 +22,7 @@ class TrayController {
   final void Function() onDashboard;
   final void Function() onWidget;
   final void Function() onRefresh;
+  final void Function() onMute;
   final void Function() onQuit;
   final void Function() onToggle;
 
@@ -27,6 +30,7 @@ class TrayController {
   Menu? _menu;
   final List<MenuItem> _items = [];
   String? _tooltip;
+  MenuItem? _mute;
 
   /// Returns false when the platform refused to create the icon.
   bool init() {
@@ -36,19 +40,26 @@ class TrayController {
       stderr.writeln('tray: icon could not be created');
       return false;
     }
-    void add(String label, void Function() action) {
-      final item = MenuItem.createWithLabelAndType(label, MenuItemType.normal);
-      if (item == null) return;
+    MenuItem? add(
+      String label,
+      void Function() action, {
+      MenuItemType type = MenuItemType.normal,
+    }) {
+      final item = MenuItem.createWithLabelAndType(label, type);
+      if (item == null) return null;
       item.addListener((e) {
         if (e is MenuItemClickedEvent) action();
       });
       _items.add(item);
       menu.addItem(item);
+      return item;
     }
 
     add('대시보드', onDashboard);
     add('위젯', onWidget);
     add('새로고침', onRefresh);
+    menu.addSeparator();
+    _mute = add('알림 1시간 끄기', onMute, type: MenuItemType.checkbox);
     menu.addSeparator();
     add('종료', onQuit);
 
@@ -79,6 +90,14 @@ class TrayController {
     }
   }
 
+  /// "알림 1시간 끄기", or while paused "알림 끔 · N분 남음" with a check.
+  void setMute(String label, {required bool on}) {
+    final item = _mute;
+    if (item == null) return;
+    if (item.label != label) item.label = label;
+    item.state = on ? MenuItemState.checked : MenuItemState.unchecked;
+  }
+
   void dispose() {
     _icon?.setVisible(false);
     _icon?.dispose();
@@ -89,5 +108,6 @@ class TrayController {
     _items.clear();
     _icon = null;
     _menu = null;
+    _mute = null;
   }
 }

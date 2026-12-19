@@ -102,4 +102,19 @@ void main() {
       expect(widgetSizeFrom(const [0, 0, 2000, 900]), widgetMaxSize);
     });
   });
+
+  group('widget size reset', () {
+    test('back to 320x120 at the same top left', () {
+      expect(
+        resetWidgetRect(const Rect.fromLTWH(100, 200, 480, 180), [primary]),
+        const Rect.fromLTWH(100, 200, 320, 120),
+      );
+    });
+    test('kept on screen', () {
+      expect(
+        resetWidgetRect(const Rect.fromLTWH(1700, 980, 200, 75), [primary]),
+        const Rect.fromLTWH(1600, 920, 320, 120),
+      );
+    });
+  });
 }

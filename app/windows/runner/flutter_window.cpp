@@ -261,6 +261,7 @@ bool FlutterWindow::OnCreate() {
             item.separator = GetBool(*m, "separator");
             item.id = static_cast<int>(GetDouble(*m, "id", -1));
             item.checked = GetBool(*m, "checked");
+            item.disabled = GetBool(*m, "disabled");
             item.icon = static_cast<wchar_t>(GetDouble(*m, "icon", 0));
             if (const auto* l = std::get_if<std::string>(Find(*m, "label"))) {
               item.label = Utf16FromUtf8(*l);

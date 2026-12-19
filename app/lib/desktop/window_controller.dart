@@ -89,6 +89,18 @@ Rect? fitToWorkAreas(
   return Rect.fromLTWH(left, top, w, h);
 }
 
+/// The widget back at its default size ([widgetSize]), its top left
+/// corner kept where possible, fully on screen.
+Rect resetWidgetRect(Rect current, Iterable<Rect> workAreas) {
+  final r = Rect.fromLTWH(
+    current.left,
+    current.top,
+    widgetSize.width,
+    widgetSize.height,
+  );
+  return fitToWorkAreas(r, workAreas, keepAspect: true) ?? r;
+}
+
 /// Whether the window is somewhere else than where a mode switch put it
 /// ([placed]), beyond rounding to physical pixels.
 bool movedSince(Rect placed, Rect now) =>
@@ -318,6 +330,16 @@ class WindowController {
       if (gen != _generation || _mode != m) return;
       unawaited(flushBounds());
     });
+  }
+
+  /// "크기 초기화": the widget back to its default size, saved at once.
+  Future<void> resetWidgetSize() async {
+    if (_mode != WindowMode.widget || _disposed) return;
+    _window.bounds = resetWidgetRect(_window.bounds.toRect(), [
+      for (final d in na.DisplayManager.instance.getAll()) d.workArea.toRect(),
+    ]).toNative();
+    _scheduleBoundsSave();
+    await flushBounds();
   }
 
   /// Writes a pending placement now (before a mode switch and on quit).

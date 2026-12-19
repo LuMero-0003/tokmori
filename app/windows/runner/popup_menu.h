@@ -19,6 +19,8 @@ struct PopupMenuItem {
   wchar_t icon = 0;
   bool checked = false;
   bool separator = false;
+  // Shown muted; never hovered or chosen.
+  bool disabled = false;
 };
 
 struct PopupMenuTheme {

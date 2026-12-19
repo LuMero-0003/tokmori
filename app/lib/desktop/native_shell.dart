@@ -325,13 +325,19 @@ class FrameSpec {
 
 /// One row of the runner's popup menu.
 class PopupItem {
-  const PopupItem(this.id, this.label, {this.icon = 0, this.checked = false})
-    : separator = false;
+  const PopupItem(
+    this.id,
+    this.label, {
+    this.icon = 0,
+    this.checked = false,
+    this.enabled = true,
+  }) : separator = false;
   const PopupItem.separator()
     : id = -1,
       label = '',
       icon = 0,
       checked = false,
+      enabled = false,
       separator = true;
 
   final int id;
@@ -342,12 +348,16 @@ class PopupItem {
   final bool checked;
   final bool separator;
 
+  /// False: shown muted and cannot be chosen.
+  final bool enabled;
+
   Map<String, Object> toMap() => {
     'id': id,
     'label': label,
     'icon': icon,
     'checked': checked,
     'separator': separator,
+    'disabled': !enabled,
   };
 }
 

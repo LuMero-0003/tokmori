@@ -1,14 +1,79 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+import '../app_state.dart' show clockProvider;
 import '../settings.dart';
 import '../shared/provider_meta.dart';
 import '../shared/usage_ring.dart';
 
 const alertsKey = 'alerts.v1';
+
+/// When "알림 1시간 끄기" ends (UTC, ISO 8601); absent when not muted.
+const alertMuteKey = 'alerts.muteUntil';
+const alertMuteSpan = Duration(hours: 1);
+
+/// The menu item: what it does now, or how long the pause still lasts.
+String alertMuteLabel(DateTime? until, DateTime now) {
+  if (until == null || !until.isAfter(now)) return '알림 1시간 끄기';
+  final minutes = (until.difference(now).inSeconds / 60).ceil();
+  return '알림 끔 · $minutes분 남음';
+}
+
+/// "알림 1시간 끄기": the end of the pause, or null. The end is an absolute
+/// time, so a restart keeps it; it turns itself off when it is reached.
+/// Alerts crossed meanwhile are recorded but not sent (see
+/// [AlertService.onSnapshots]), so nothing piles up for the end.
+class AlertMute extends Notifier<DateTime?> {
+  Timer? _end;
+
+  SharedPreferences get _prefs => ref.read(sharedPrefsProvider);
+
+  @override
+  DateTime? build() {
+    ref.onDispose(() => _end?.cancel());
+    final raw = readStringPref(_prefs, alertMuteKey);
+    final until = raw == null ? null : DateTime.tryParse(raw);
+    if (until == null || !until.isAfter(ref.read(clockProvider)())) {
+      if (raw != null) unawaited(_prefs.remove(alertMuteKey));
+      return null;
+    }
+    _schedule(until);
+    return until;
+  }
+
+  bool get muted => state != null;
+
+  /// Off for an hour, or back on when already off.
+  void toggle() {
+    _end?.cancel();
+    if (state != null) {
+      state = null;
+      unawaited(_prefs.remove(alertMuteKey));
+      return;
+    }
+    final until = ref.read(clockProvider)().add(alertMuteSpan);
+    state = until;
+    unawaited(_prefs.setString(alertMuteKey, until.toUtc().toIso8601String()));
+    _schedule(until);
+  }
+
+  void _schedule(DateTime until) {
+    _end?.cancel();
+    final left = until.difference(ref.read(clockProvider)());
+    _end = Timer(left.isNegative ? Duration.zero : left, () {
+      if (!ref.mounted) return;
+      state = null;
+      unawaited(_prefs.remove(alertMuteKey));
+    });
+  }
+}
+
+final alertMuteProvider = NotifierProvider<AlertMute, DateTime?>(AlertMute.new);
 
 /// "Codex 5시간 한도 80% 도달" / "Claude 주간 한도가 리셋됐어요".
 String alertTitle(AlertEvent e) {

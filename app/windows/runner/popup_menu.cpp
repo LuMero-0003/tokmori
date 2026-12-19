@@ -228,13 +228,13 @@ void Render(MenuState& m) {
         const wchar_t glyph[2] = {it.icon, 0};
         g.DrawString(glyph, 1, icon_font.get(),
                      Gdiplus::RectF(r.X, r.Y, kIconCol * s, r.Height), &center,
-                     it.checked ? &accent : &muted);
+                     it.checked && !it.disabled ? &accent : &muted);
       }
       g.DrawString(it.label.c_str(), -1, &label_font,
                    Gdiplus::RectF(r.X + kIconCol * s, r.Y,
                                   r.Width - kIconCol * s - kCheckCol * s,
                                   r.Height),
-                   &left, &text);
+                   &left, it.disabled ? &muted : &text);
       if (it.checked && icon_font) {
         const wchar_t check[2] = {0xE73E, 0};  // CheckMark
         g.DrawString(check, 1, icon_font.get(),
@@ -269,7 +269,8 @@ void Finish(int id) {
 
 int ItemAt(const MenuState& m, POINT p) {
   for (size_t i = 0; i < m.item_rects.size(); ++i) {
-    if (!m.items[i].separator && ::PtInRect(&m.item_rects[i], p)) {
+    if (!m.items[i].separator && !m.items[i].disabled &&
+        ::PtInRect(&m.item_rects[i], p)) {
       return static_cast<int>(i);
     }
   }
@@ -282,7 +283,7 @@ void MoveHover(MenuState& m, int dir) {
   int i = m.hover;
   for (int step = 0; step < n; ++step) {
     i = i < 0 ? (dir > 0 ? 0 : n - 1) : (i + dir + n) % n;
-    if (!m.items[i].separator) break;
+    if (!m.items[i].separator && !m.items[i].disabled) break;
   }
   m.hover = i;
   Render(m);

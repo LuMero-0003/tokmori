@@ -168,11 +168,13 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       onDashboard: () => _switchMode(WindowMode.dashboard),
       onWidget: () => _switchMode(WindowMode.widget),
       onRefresh: _refresh,
+      onMute: () => ref.read(alertMuteProvider.notifier).toggle(),
       onQuit: () => unawaited(_quit()),
       onToggle: () => _window?.toggleVisible(),
     );
     if (t.init()) _tray = t;
-    _updateTray();
+    // Also starts the minutes ticker for a pause kept from the last run.
+    _syncMuteTicker(ref.read(alertMuteProvider));
     unawaited(_applyAutostart(ref.read(settingsProvider).launchAtStartup));
 
     await localNotifier.setup(
@@ -265,7 +267,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
           if (snaps[id] != null) id: snaps[id]!,
       },
       thresholds: settings.thresholds,
-      notify: settings.notifications,
+      // Paused: crossings are still recorded, so none arrive afterwards.
+      notify: settings.notifications && ref.read(alertMuteProvider) == null,
     );
   }
 
@@ -323,6 +326,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       stderr.writeln('quit: saving failed (${e.runtimeType})');
     }
     _idleTimer?.cancel();
+    _muteTicker?.cancel();
     _tray?.dispose();
     _tray = null;
     _window?.dispose();
@@ -693,6 +697,20 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     final settings = ref.read(settingsProvider);
     final snaps = ref.read(snapshotsProvider).value ?? const {};
     t.setTooltip(trayTooltip(snaps, settings.visibleProviders));
+    final until = ref.read(alertMuteProvider);
+    final now = ref.read(clockProvider)();
+    t.setMute(alertMuteLabel(until, now), on: until != null);
+  }
+
+  /// Keeps the minutes left in the tray menu current while alerts are
+  /// paused.
+  Timer? _muteTicker;
+  void _syncMuteTicker(DateTime? until) {
+    _muteTicker?.cancel();
+    _muteTicker = until == null
+        ? null
+        : Timer.periodic(const Duration(seconds: 20), (_) => _updateTray());
+    _updateTray();
   }
 
   /// The widget's right-click menu, drawn by the runner in its own
@@ -705,11 +723,26 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     final dark = _isDark();
     final p = dark ? TokPalette.dark : TokPalette.light;
     const refresh = 1, desktop = 2, top = 3, lock = 4, dashboard = 5, quit = 6;
+    const remaining = 7, mute = 8, resetSize = 9;
+    final muteUntil = ref.read(alertMuteProvider);
     final int? id;
     try {
       id = await _shell.showMenu(
         [
           const PopupItem(refresh, '새로고침', icon: 0xE72C),
+          const PopupItem.separator(),
+          PopupItem(
+            remaining,
+            '남은 양으로 보기',
+            icon: 0xE7B3,
+            checked: s.showRemaining,
+          ),
+          PopupItem(
+            mute,
+            alertMuteLabel(muteUntil, ref.read(clockProvider)()),
+            icon: 0xE7ED,
+            checked: muteUntil != null,
+          ),
           const PopupItem.separator(),
           PopupItem(
             desktop,
@@ -724,6 +757,12 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
             checked: s.widgetPin == WidgetPin.alwaysOnTop,
           ),
           PopupItem(lock, '위치 고정', icon: 0xE72E, checked: s.widgetLocked),
+          PopupItem(
+            resetSize,
+            '크기 초기화',
+            icon: 0xE740,
+            enabled: !s.widgetLocked,
+          ),
           const PopupItem.separator(),
           const PopupItem(dashboard, '대시보드 열기', icon: 0xE8A7),
           const PopupItem(quit, '종료', icon: 0xE7E8),
@@ -755,6 +794,16 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         );
       case lock:
         await settings.update((s) => s.copyWith(widgetLocked: !s.widgetLocked));
+      case remaining:
+        await settings.update(
+          (s) => s.copyWith(showRemaining: !s.showRemaining),
+        );
+      case mute:
+        ref.read(alertMuteProvider.notifier).toggle();
+      case resetSize:
+        if (!ref.read(settingsProvider).widgetLocked) {
+          await _window?.resetWidgetSize();
+        }
       case dashboard:
         await _switchMode(WindowMode.dashboard);
       case quit:
@@ -767,6 +816,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     WidgetsBinding.instance.removeObserver(this);
     _windowRetry?.cancel();
     _idleTimer?.cancel();
+    _muteTicker?.cancel();
     _tray?.dispose();
     _window?.dispose();
     super.dispose();
@@ -834,6 +884,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         }
       });
       ref.listen(appVisibleProvider, (_, _) => _maybeAutoUpdate());
+      ref.listen(alertMuteProvider, (_, until) => _syncMuteTicker(until));
     }
 
     if (widget.desktop) {
