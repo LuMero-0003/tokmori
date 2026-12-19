@@ -19,9 +19,13 @@ class _Stuck implements math.Random {
 
 void main() {
   test('enough lines, short, no emoji', () {
-    expect(MoriLines.idle.length, greaterThanOrEqualTo(40));
+    expect(
+      MoriLines.idle.length + MoriLines.mutter.length,
+      greaterThanOrEqualTo(40),
+    );
     final all = [
       ...MoriLines.idle,
+      ...MoriLines.mutter,
       for (final l in MoriLines.stage.values) ...l,
       ...MoriLines.morning,
       ...MoriLines.afternoon,
@@ -42,7 +46,8 @@ void main() {
       expect(emoji.hasMatch(l), isFalse, reason: l);
       expect(l.contains('\n'), isFalse, reason: l);
     }
-    expect(MoriLines.idle.toSet().length, MoriLines.idle.length);
+    final idle = [...MoriLines.idle, ...MoriLines.mutter];
+    expect(idle.toSet().length, idle.length);
     for (final s in MoriStage.values) {
       expect(MoriLines.stage[s], isNotEmpty);
     }
@@ -61,6 +66,19 @@ void main() {
       expect(l, isNot(last));
       last = l;
     }
+  });
+
+  test('quiet moments: mostly to the user, about one in seven to itself', () {
+    final c = MoriChatter(random: math.Random(11));
+    var mutter = 0, idle = 0;
+    const n = 4000;
+    for (var i = 0; i < n; i++) {
+      final l = c.idleLine(MoriStage.calm, DateTime(2026, 12, 19, 15));
+      if (MoriLines.mutter.contains(l)) mutter++;
+      if (MoriLines.idle.contains(l)) idle++;
+    }
+    expect(mutter / n, closeTo(0.15, 0.03));
+    expect(idle / n, closeTo(0.45, 0.04));
   });
 
   test('idle pause is 2 to 5 minutes', () {

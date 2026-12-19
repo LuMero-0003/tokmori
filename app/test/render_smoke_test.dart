@@ -267,6 +267,7 @@ void main() {
       chatter: MoriChatter(random: Random(4)),
     );
     bool idleShown() => MoriLines.idle
+        .followedBy(MoriLines.mutter)
         .followedBy(MoriLines.stage.values.expand((l) => l))
         .followedBy(MoriLines.morning)
         .followedBy(MoriLines.afternoon)
