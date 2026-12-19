@@ -129,8 +129,8 @@ void main() {
   UpdateStatus status() => c.read(updateProvider);
 
   group('policy', () {
-    test('check interval is 6 hours, idle needs 10 minutes', () {
-      expect(updateCheckInterval, const Duration(hours: 6));
+    test('check interval is 1 hour, idle needs 10 minutes', () {
+      expect(updateCheckInterval, const Duration(hours: 1));
       expect(autoSwapIdle, const Duration(minutes: 10));
     });
 
@@ -202,7 +202,7 @@ void main() {
     );
   });
 
-  testWidgets('checks again every 6 hours, not sooner', (t) async {
+  testWidgets('checks again every hour, not sooner', (t) async {
     await t.runAsync(
       () => setUpWith(
         settings: const Settings(updatePolicy: UpdatePolicy.notifyOnly),
@@ -212,7 +212,7 @@ void main() {
     await n.start(u, onReadyToExit: () => exits++);
     await t.pump();
     expect(u.calls.where((c) => c == 'check'), hasLength(1));
-    await t.pump(const Duration(hours: 5, minutes: 59));
+    await t.pump(const Duration(minutes: 59));
     expect(u.calls.where((c) => c == 'check'), hasLength(1));
     await t.pump(const Duration(minutes: 1));
     expect(u.calls.where((c) => c == 'check'), hasLength(2));

@@ -22,7 +22,7 @@ const failedUpdateKey = 'update.failed.v1';
 enum UpdatePhase { idle, checking, downloading, ready, installing }
 
 /// How often GitHub is asked for a new release (and once at start).
-const updateCheckInterval = Duration(hours: 6);
+const updateCheckInterval = Duration(hours: 1);
 
 /// No keyboard or mouse input for this long counts as away (widget mode).
 const autoSwapIdle = Duration(minutes: 10);
