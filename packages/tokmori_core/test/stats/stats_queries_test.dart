@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:test/test.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
@@ -370,6 +373,62 @@ void main() {
       expect(c[0][0], same(CostSum.zero));
     });
 
+    test('pattern and cost in one pass equal the two separate ones', () {
+      for (final providers in [
+        null,
+        {ProviderId.claude},
+        {ProviderId.codex},
+      ]) {
+        final now = DateTime(2026, 12, 20, 12);
+        final (tokens, cost) = hourlyPatternAndCost(
+          buckets,
+          defaultPriceTable,
+          now,
+          providers: providers,
+        );
+        expect(tokens, hourlyPattern(buckets, now, providers: providers));
+        final separate = hourlyCost(
+          buckets,
+          defaultPriceTable,
+          now,
+          providers: providers,
+        );
+        for (var d = 0; d < 7; d++) {
+          for (var h = 0; h < 24; h++) {
+            expect(cost[d][h].usd, separate[d][h].usd);
+            expect(cost[d][h].unpricedTokens, separate[d][h].unpricedTokens);
+          }
+        }
+      }
+    });
+
+    test('a bucket counts for a period when any of its hour is inside', () {
+      final hour = DateTime.utc(2026, 12, 10, 9);
+      final b = {
+        BucketKey(
+          utcHourKey(hour),
+          ProviderId.claude,
+          'claude-fable-5-2',
+          '',
+          PriceVariant.standard,
+        ): const TokenCounts(
+          input: 1000000,
+        ),
+      };
+      CostSum at(DateTime from, DateTime to) =>
+          periodCost(b, defaultPriceTable, from, to);
+      const m = Duration(minutes: 1);
+      // Starts in the hour's last minute: inside.
+      expect(
+        at(hour.add(const Duration(minutes: 59)), hour.add(m * 120)).usd,
+        greaterThan(0),
+      );
+      // Starts exactly when the hour ends, or ends when it begins: outside.
+      expect(at(hour.add(m * 60), hour.add(m * 120)).usd, 0);
+      expect(at(hour.subtract(m * 60), hour).usd, 0);
+      expect(at(hour.subtract(m * 60), hour.add(m)).usd, greaterThan(0));
+    });
+
     test('history start is the first sample of the provider', () {
       expect(
         historyStart([
@@ -452,6 +511,59 @@ void main() {
       expect(odd.label, '주간 · 기타 한도');
       expect(odd.id, matches(RegExp(r'^7d:x[0-9a-f]{8}$')));
       expect(safeWindow('weird id').label, '기타 한도');
+    });
+
+    test('Gemini\'s weekly window is the weekly one', () {
+      expect(safeWindow('weekly'), (id: '7d', label: '주간'));
+      expect(safeWindow('weekly:gemini-pro'), (
+        id: '7d:gemini-pro',
+        label: '주간 · Gemini Pro',
+      ));
+    });
+
+    test('a window id read back from the history stays the same', () {
+      for (final id in [
+        '5h',
+        '7d',
+        'weekly',
+        '7d:fable',
+        '7d:kim-team-secret',
+        'weekly:kim-team-secret',
+        'weird id',
+      ]) {
+        final once = safeWindow(id);
+        expect(safeWindow(once.id), once, reason: id);
+      }
+    });
+
+    test('weekly ids hashed over and over by 0.3.1 are weekly again', () {
+      // What 0.3.1 wrote for "weekly", and for that after each restart.
+      String hashed(String s) =>
+          'x${sha256.convert(utf8.encode(s)).toString().substring(0, 8)}';
+      var id = 'weekly';
+      for (var i = 0; i < 40; i++) {
+        id = hashed(id);
+        expect(safeWindow(id), (id: '7d', label: '주간'), reason: '$i');
+      }
+      // Some other hashed id is left as it is.
+      expect(safeWindow('x0123abcd'), (id: 'x0123abcd', label: '기타 한도'));
+    });
+
+    test('a history with rehashed Gemini weekly ids reads as one window', () {
+      Object line(String w, int minute) => {
+        't': '2026-12-19T10:${minute.toString().padLeft(2, '0')}:00.000Z',
+        'p': 'antigravity',
+        'w': w,
+        'l': '기타 한도',
+        'v': 3.0,
+      };
+      final samples = [
+        UsageSample.fromJson(line('xb99a4ddb', 1))!,
+        UsageSample.fromJson(line('x8850eced', 2))!,
+        UsageSample.fromJson(line('weekly', 3))!,
+      ];
+      expect({for (final s in samples) s.window}, {'7d'});
+      expect({for (final s in samples) s.label}, {'주간'});
     });
   });
 

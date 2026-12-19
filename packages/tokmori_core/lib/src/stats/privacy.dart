@@ -148,15 +148,24 @@ String _title(String w) =>
 /// The id and label a limit window is recorded under: known windows keep
 /// their id with a label made here (no text from the provider); anything
 /// else becomes "기타 한도" under a hashed id.
+///
+/// An id made here comes back unchanged (the history is read through this
+/// again), and Gemini's "weekly" is the weekly window "7d".
 ({String id, String label}) safeWindow(String id) {
+  if (_rehashedWeekly.contains(id)) id = '7d';
+  if (_hashedId.hasMatch(id)) return (id: id, label: '기타 한도');
   final colon = id.indexOf(':');
-  final base = colon < 0 ? id : id.substring(0, colon);
+  var base = colon < 0 ? id : id.substring(0, colon);
+  if (base == 'weekly') base = '7d';
   if (!_base.hasMatch(base)) {
-    return (id: 'x${_hash(id).substring(0, 8)}', label: '기타 한도');
+    return (id: _hashedWindow(id), label: '기타 한도');
   }
   final baseLabel = _baseLabel(base);
   if (colon < 0) return (id: base, label: baseLabel);
   final scope = id.substring(colon + 1);
+  if (_hashedId.hasMatch(scope)) {
+    return (id: '$base:$scope', label: '$baseLabel · 기타 한도');
+  }
   final words = scope.split('-');
   final known =
       scope.isNotEmpty &&
@@ -171,8 +180,23 @@ String _title(String w) =>
       label: '$baseLabel · ${words.map(_title).join(' ')}',
     );
   }
-  return (
-    id: '$base:x${_hash(scope).substring(0, 8)}',
-    label: '$baseLabel · 기타 한도',
-  );
+  return (id: '$base:${_hashedWindow(scope)}', label: '$baseLabel · 기타 한도');
 }
+
+String _hashedWindow(String s) => 'x${_hash(s).substring(0, 8)}';
+
+/// What [_hashedWindow] returns.
+final _hashedId = RegExp(r'^x[0-9a-f]{8}$');
+
+/// Up to 0.3.1 "weekly" was not a known window, so it was recorded hashed,
+/// and hashed once more every time the history was read back and written
+/// again (each start of the app): one window became a new "기타 한도" a
+/// day. These are those ids, far more generations than any history holds.
+final Set<String> _rehashedWeekly = () {
+  final ids = <String>{};
+  var id = 'weekly';
+  for (var i = 0; i < 512; i++) {
+    ids.add(id = _hashedWindow(id));
+  }
+  return ids;
+}();
