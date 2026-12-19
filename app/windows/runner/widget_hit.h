@@ -81,4 +81,44 @@ inline SIZE WidgetMaxTrack(LONG max_w, LONG max_h, LONG work_w, LONG work_h,
               static_cast<LONG>(std::lround(h))};
 }
 
+// A widget resize step (WM_SIZING): [r] as dragged by [edge] (WMSZ_*),
+// with the widget's proportions ([aspect] = w / h). A side or vertical
+// drag decides from the dragged side, a corner from the width. Then
+// never larger than [max] (WidgetMaxTrack): the size that follows from
+// the other side can round 1 px past it. The side or corner opposite the
+// dragged one stays put.
+inline RECT AspectSized(RECT r, WPARAM edge, double aspect, SIZE max) {
+  double w = r.right - r.left;
+  double h = r.bottom - r.top;
+  if (edge == WMSZ_TOP || edge == WMSZ_BOTTOM) {
+    w = std::lround(h * aspect);
+  } else {
+    h = std::lround(w / aspect);
+  }
+  LONG cw = static_cast<LONG>(w), ch = static_cast<LONG>(h);
+  if (cw > max.cx || ch > max.cy) {
+    cw = (std::min)(cw, max.cx);
+    ch = static_cast<LONG>(std::lround(cw / aspect));
+    if (ch > max.cy) {
+      ch = max.cy;
+      cw = (std::min)(max.cx, static_cast<LONG>(std::floor(ch * aspect)));
+    }
+  }
+  const bool left = edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT ||
+                    edge == WMSZ_BOTTOMLEFT;
+  const bool top = edge == WMSZ_TOP || edge == WMSZ_TOPLEFT ||
+                   edge == WMSZ_TOPRIGHT;
+  if (left) {
+    r.left = r.right - cw;
+  } else {
+    r.right = r.left + cw;
+  }
+  if (top) {
+    r.top = r.bottom - ch;
+  } else {
+    r.bottom = r.top + ch;
+  }
+  return r;
+}
+
 #endif  // RUNNER_WIDGET_HIT_H_

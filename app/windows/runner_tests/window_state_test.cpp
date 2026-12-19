@@ -2,6 +2,7 @@
 // test (runner/window_state.h, runner/widget_hit.h).
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 #include "widget_hit.h"
 #include "window_state.h"
@@ -213,6 +214,59 @@ int WidgetMaxTrackTests() {
   {
     const SIZE m = WidgetMaxTrack(1920, 720, 1000, 500, 0);
     check(m.cx == 1000 && m.cy == 500, "no aspect: per side");
+  }
+  return failures;
+}
+
+int WidgetSizingTests() {
+  int failures = 0;
+  auto check = [&](bool ok, const char* what) {
+    if (!ok) {
+      std::printf("FAIL widget_sizing: %s\n", what);
+      ++failures;
+    }
+  };
+  const double aspect = 320.0 / 120.0;
+  const UINT edges[] = {WMSZ_LEFT,    WMSZ_RIGHT,      WMSZ_TOP,
+                        WMSZ_BOTTOM,  WMSZ_TOPLEFT,    WMSZ_TOPRIGHT,
+                        WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT};
+  // Work areas whose width / aspect rounds up (1364: 511.5 -> 512, and
+  // 512 * 8 / 3 = 1365.3 -> 1365) or not (1366), at 150 % limits.
+  for (const LONG work_w : {1364L, 1366L, 1365L, 1093L}) {
+    const SIZE max = WidgetMaxTrack(1920, 720, work_w, 1400, aspect);
+    for (const UINT e : edges) {
+      // Dragged well past the limit (Windows clamps the dragged side to
+      // the max track size first; the other side then follows here).
+      const bool horizontal = e == WMSZ_LEFT || e == WMSZ_RIGHT;
+      const bool vertical = e == WMSZ_TOP || e == WMSZ_BOTTOM;
+      RECT r{100, 100, 100 + (vertical ? 300 : max.cx),
+             100 + (horizontal ? 100 : max.cy)};
+      const RECT out = AspectSized(r, e, aspect, max);
+      const LONG w = out.right - out.left, h = out.bottom - out.top;
+      char what[96];
+      std::snprintf(what, sizeof(what), "work %ld edge %u: %ldx%ld <= %ldx%ld",
+                    work_w, e, w, h, max.cx, max.cy);
+      check(w <= max.cx && h <= max.cy, what);
+      check(std::abs(w - h * aspect) <= 1.5, "keeps the proportions");
+      // The side opposite the dragged one stays put.
+      const bool left = e == WMSZ_LEFT || e == WMSZ_TOPLEFT ||
+                        e == WMSZ_BOTTOMLEFT;
+      const bool top = e == WMSZ_TOP || e == WMSZ_TOPLEFT ||
+                       e == WMSZ_TOPRIGHT;
+      check(left ? out.right == r.right : out.left == r.left, "x anchor");
+      check(top ? out.bottom == r.bottom : out.top == r.top, "y anchor");
+    }
+  }
+  // Inside the limits: as before (width decides, except a vertical drag).
+  {
+    const SIZE max{1920, 720};
+    const RECT a = AspectSized(RECT{0, 0, 640, 100}, WMSZ_RIGHT, aspect, max);
+    check(a.bottom == 240, "right edge: height follows");
+    const RECT b = AspectSized(RECT{0, 0, 100, 240}, WMSZ_BOTTOM, aspect, max);
+    check(b.right == 640, "bottom edge: width follows");
+    const RECT c =
+        AspectSized(RECT{0, 0, 640, 999}, WMSZ_TOPLEFT, aspect, max);
+    check(c.top == 999 - 240 && c.left == 0, "corner: from the width");
   }
   return failures;
 }

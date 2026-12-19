@@ -861,29 +861,15 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       }
       case WM_SIZING: {
         if (frame_mode_ != FrameMode::kWidget || aspect_ <= 0) break;
-        // Keep the widget's proportions: the dragged edge decides.
+        // Keep the widget's proportions: the dragged edge decides, never
+        // past the largest size (WM_GETMINMAXINFO).
         auto* r = reinterpret_cast<RECT*>(lparam);
-        const LONG w = r->right - r->left;
-        const LONG h = r->bottom - r->top;
-        switch (wparam) {
-          case WMSZ_LEFT:
-          case WMSZ_RIGHT:
-            r->bottom = r->top + static_cast<LONG>(std::lround(w / aspect_));
-            break;
-          case WMSZ_TOP:
-          case WMSZ_BOTTOM:
-            r->right = r->left + static_cast<LONG>(std::lround(h * aspect_));
-            break;
-          default: {
-            // Corners: follow the larger change, anchor the opposite corner.
-            const LONG nh = static_cast<LONG>(std::lround(w / aspect_));
-            if (wparam == WMSZ_TOPLEFT || wparam == WMSZ_TOPRIGHT) {
-              r->top = r->bottom - nh;
-            } else {
-              r->bottom = r->top + nh;
-            }
-          }
-        }
+        MINMAXINFO info{};
+        info.ptMaxTrackSize = {LONG_MAX, LONG_MAX};
+        ::SendMessageW(hwnd, WM_GETMINMAXINFO, 0,
+                       reinterpret_cast<LPARAM>(&info));
+        *r = AspectSized(*r, wparam, aspect_,
+                         SIZE{info.ptMaxTrackSize.x, info.ptMaxTrackSize.y});
         return TRUE;
       }
     }
