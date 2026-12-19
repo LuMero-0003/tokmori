@@ -25,7 +25,7 @@ constexpr double kFadeMs = 120.0;  // Motion.fast
 
 // Logical sizes (scaled by the monitor's DPI): about 0.8 of the first
 // design, but the text no smaller than the system menu's (12 px).
-constexpr float kShadow = 10.0f;   // room around the card for the shadow
+constexpr float kShadow = kPopupShadow;  // room for the shadow
 constexpr float kPad = kPopupPad;  // card padding (row heights: popup_fit.h)
 constexpr float kDetailSize = 12.0f;  // px
 // The items' weight (Malgun Gothic's regular face draws thin here), in the
@@ -127,19 +127,21 @@ void Layout(MenuState& m) {
   const float card_w =
       std::max(kMinWidth * s, kPad * s * 2 + kIconCol * s + label_w +
                                    kCheckCol * s + 5 * s);
-  float y = kShadow * s + kPad * s;
+  const float margin = static_cast<float>(PopupShadowMargin(m.scale));
+  float y = margin + kPad * s;
   m.item_rects.clear();
   for (const auto& it : m.items) {
     const float h = PopupRowHeight(it) * s;
-    RECT r{static_cast<LONG>(std::lround(kShadow * s + kPad * s)),
+    RECT r{static_cast<LONG>(std::lround(margin + kPad * s)),
            static_cast<LONG>(std::lround(y)),
-           static_cast<LONG>(std::lround(kShadow * s + card_w - kPad * s)),
+           static_cast<LONG>(std::lround(margin + card_w - kPad * s)),
            static_cast<LONG>(std::lround(y + h))};
     m.item_rects.push_back(r);
     y += h;
   }
-  m.width = static_cast<int>(std::ceil(card_w + kShadow * s * 2));
-  m.height = static_cast<int>(std::ceil(y + kPad * s + kShadow * s));
+  m.width = static_cast<int>(std::ceil(card_w)) + 2 * static_cast<int>(margin);
+  m.height =
+      static_cast<int>(std::ceil(y + kPad * s)) + static_cast<int>(margin);
 }
 
 // Draws the menu into its layered window. False when that failed (no
@@ -176,9 +178,11 @@ bool Render(MenuState& m) {
     g.Clear(Gdiplus::Color(0, 0, 0, 0));
 
     // On whole physical pixels, so its straight edges stay sharp.
-    const float edge = std::round(kShadow * s);
-    const Gdiplus::RectF card(edge, edge, m.width - edge * 2,
-                              m.height - edge * 2);
+    const RECT cr = PopupCardRect(m.width, m.height, m.scale);
+    const Gdiplus::RectF card(static_cast<float>(cr.left),
+                              static_cast<float>(cr.top),
+                              static_cast<float>(cr.right - cr.left),
+                              static_cast<float>(cr.bottom - cr.top));
     const float hairline = PopupHairline(m.scale);
     // Soft shadow, offset (0, 4): stacked rounded rects fading outwards.
     const int layers = 10;
@@ -378,10 +382,7 @@ LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     static_cast<short>(HIWORD(lp))};
       // The shadow margin is outside the menu: a click there dismisses.
       if (ItemAt(*m, p) < 0) {
-        RECT card{static_cast<LONG>(kShadow * m->scale),
-                  static_cast<LONG>(kShadow * m->scale),
-                  m->width - static_cast<LONG>(kShadow * m->scale),
-                  m->height - static_cast<LONG>(kShadow * m->scale)};
+        const RECT card = PopupCardRect(m->width, m->height, m->scale);
         if (!::PtInRect(&card, p)) Finish(-1);
       }
       return 0;
@@ -488,7 +489,7 @@ void ShowPopupMenu(HWND owner, POINT at, std::vector<PopupMenuItem> items,
   m->items = std::move(*fit);
   Layout(*m);
 
-  const int shadow = static_cast<int>(std::lround(kShadow * m->scale));
+  const int shadow = PopupShadowMargin(m->scale);
   const POINT pos =
       PlacePopup(at, m->width, m->height, shadow, mi.rcWork, anchor);
   const int x = pos.x;

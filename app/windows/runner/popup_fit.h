@@ -17,6 +17,21 @@ constexpr float kPopupSepH = 7.0f;
 constexpr float kPopupTitleH = 24.0f;
 constexpr float kPopupDetailH = 18.0f;
 
+// Room around the card for its shadow (logical px).
+constexpr float kPopupShadow = 10.0f;
+
+// That room in physical pixels at |scale|: whole pixels, the one value
+// for drawing, placing and hit testing the card.
+inline int PopupShadowMargin(double scale) {
+  return static_cast<int>(std::lround(kPopupShadow * scale));
+}
+
+// The card in a popup window |width| x |height| physical px.
+inline RECT PopupCardRect(int width, int height, double scale) {
+  const int m = PopupShadowMargin(scale);
+  return RECT{m, m, width - m, height - m};
+}
+
 // The width of a 1 px (logical) line at |scale|: whole physical pixels, so
 // it stays sharp; never thinner than one, never thicker than 1 logical px.
 inline float PopupHairline(double scale) {

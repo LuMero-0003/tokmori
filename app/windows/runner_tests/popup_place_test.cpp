@@ -156,6 +156,19 @@ int PopupFitTests() {
   for (int i = 0; i < 5; ++i) add(2);
   for (int i = 0; i < 12; ++i) add(0);
   for (int i = 0; i < 5; ++i) add(0, true);
+  // The card inside its shadow margin: whole pixels, one rule for
+  // drawing, placing and hit testing (12.5 px at 125 % is 13 everywhere).
+  {
+    const struct { double scale; int margin; } cases[] = {
+        {1.0, 10}, {1.25, 13}, {1.5, 15}, {1.75, 18}, {2.0, 20}};
+    for (const auto& c : cases) {
+      check(PopupShadowMargin(c.scale) == c.margin, "shadow margin");
+      const RECT r = PopupCardRect(300, 500, c.scale);
+      check(r.left == c.margin && r.top == c.margin &&
+                r.right == 300 - c.margin && r.bottom == 500 - c.margin,
+            "card rect inside the margin");
+    }
+  }
   // Hairlines: whole physical pixels, never thinner than one, never
   // thicker than one logical pixel.
   check(PopupHairline(1.0) == 1.0f, "hairline at 100%");
