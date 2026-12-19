@@ -162,13 +162,17 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
   TrayController? _tray;
   AlertService? _alerts;
   late final _menus = MenuPresenter(
-    show: (entries, {required tray}) => _shell.showMenu(
-      [for (final e in entries) PopupItem.of(e)],
-      _popupTheme(),
-      reduceMotion: ref.read(reduceMotionProvider),
-      tray: tray,
-      trayIcon: tray ? _tray?.iconId : null,
-    ),
+    show: (entries, {required tray}) {
+      Future<int?> show() => _shell.showMenu(
+        [for (final e in entries) PopupItem.of(e)],
+        _popupTheme(),
+        reduceMotion: ref.read(reduceMotionProvider),
+        tray: tray,
+        trayIcon: tray ? _tray?.iconId : null,
+      );
+      final icon = _tray;
+      return tray && icon != null ? icon.withoutTooltip(show) : show();
+    },
     context: _menuContext,
     run: _runMenuChoice,
     systemMenu: (entries) {

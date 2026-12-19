@@ -29,7 +29,7 @@ class TrayController {
   TrayIcon? _icon;
   Menu? _menu;
   final List<MenuItem> _items = [];
-  String? _tooltip;
+  late final _tooltip = TrayTooltip((text) => _icon?.setTooltip(text));
 
   /// Returns false when the platform refused to create the icon.
   bool init() {
@@ -61,13 +61,12 @@ class TrayController {
   int? get iconId => _icon?.getId();
 
   void setTooltip(String tooltip) {
-    final icon = _icon;
-    if (icon == null) return;
-    if (tooltip != _tooltip) {
-      icon.setTooltip(tooltip);
-      _tooltip = tooltip;
-    }
+    if (_icon != null) _tooltip.set(tooltip);
   }
+
+  /// See [TrayTooltip.hiddenWhile].
+  Future<T> withoutTooltip<T>(Future<T> Function() menu) =>
+      _icon == null ? menu() : _tooltip.hiddenWhile(menu);
 
   /// Shows [entries] as a plain Windows menu at the pointer (headers as
   /// disabled lines). For when the app's own popup could not open.
@@ -123,5 +122,35 @@ class TrayController {
     _icon?.dispose();
     _clearMenu();
     _icon = null;
+  }
+}
+
+/// The tray icon's tooltip text, given to [_apply] when it changes.
+class TrayTooltip {
+  TrayTooltip(this._apply);
+
+  final void Function(String text) _apply;
+  String? _text;
+  bool _hidden = false;
+
+  void set(String text) {
+    if (text == _text) return;
+    _text = text;
+    if (!_hidden) _apply(text);
+  }
+
+  /// No tooltip until [menu] completes, then the latest text: Windows
+  /// keeps the icon's tooltip up while the pointer is on the app's own
+  /// menu (it never sees the pointer leave the icon), over its lower items.
+  Future<T> hiddenWhile<T>(Future<T> Function() menu) async {
+    if (_hidden) return menu();
+    _hidden = true;
+    _apply('');
+    try {
+      return await menu();
+    } finally {
+      _hidden = false;
+      _apply(_text ?? '');
+    }
   }
 }
