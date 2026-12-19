@@ -23,21 +23,22 @@ constexpr UINT_PTR kFadeTimer = 1;
 constexpr UINT kFadeStepMs = 16;
 constexpr double kFadeMs = 120.0;  // Motion.fast
 
-// Logical sizes (scaled by the monitor's DPI).
-constexpr float kShadow = 12.0f;   // room around the card for the shadow
+// Logical sizes (scaled by the monitor's DPI): about 0.8 of the first
+// design, but the text no smaller than the system menu's (12 px).
+constexpr float kShadow = 10.0f;   // room around the card for the shadow
 constexpr float kPad = kPopupPad;  // card padding (row heights: popup_fit.h)
 constexpr float kDetailSize = 12.0f;  // px
 // The items' weight (Malgun Gothic's regular face draws thin here), in the
 // secondary colour and a little smaller than the items.
 constexpr Gdiplus::FontStyle kDetailStyle = Gdiplus::FontStyleBold;
-constexpr float kHeaderInset = 12.0f;
-constexpr float kIconCol = 34.0f;
-constexpr float kCheckCol = 30.0f;
-constexpr float kRadius = 12.0f;
-constexpr float kItemRadius = 8.0f;
-constexpr float kMinWidth = 190.0f;
-constexpr float kLabelSize = 13.5f;  // px
-constexpr float kIconSize = 15.0f;   // px
+constexpr float kHeaderInset = 10.0f;
+constexpr float kIconCol = 27.0f;
+constexpr float kCheckCol = 24.0f;
+constexpr float kRadius = 10.0f;
+constexpr float kItemRadius = 6.0f;
+constexpr float kMinWidth = 152.0f;
+constexpr float kLabelSize = 12.5f;  // px
+constexpr float kIconSize = 12.0f;   // px
 
 struct MenuState {
   HWND hwnd = nullptr;
@@ -125,7 +126,7 @@ void Layout(MenuState& m) {
   ::ReleaseDC(nullptr, screen);
   const float card_w =
       std::max(kMinWidth * s, kPad * s * 2 + kIconCol * s + label_w +
-                                   kCheckCol * s + 6 * s);
+                                   kCheckCol * s + 5 * s);
   float y = kShadow * s + kPad * s;
   m.item_rects.clear();
   for (const auto& it : m.items) {
@@ -235,7 +236,7 @@ bool Render(MenuState& m) {
                              static_cast<float>(rr.bottom - rr.top));
       if (it.separator) {
         const float y = std::floor(r.Y + r.Height / 2) + 0.5f;
-        g.DrawLine(&divider, r.X + 8 * s, y, r.X + r.Width - 8 * s, y);
+        g.DrawLine(&divider, r.X + 6 * s, y, r.X + r.Width - 6 * s, y);
         continue;
       }
       if (it.header) {

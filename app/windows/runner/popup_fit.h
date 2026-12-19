@@ -9,11 +9,12 @@
 
 // Row sizes of the popup menu in logical pixels (scaled by the monitor's
 // DPI), shared by its layout (popup_menu.cpp) and the fit check below.
-constexpr float kPopupPad = 6.0f;  // card padding, top and bottom
-constexpr float kPopupItemH = 34.0f;
-constexpr float kPopupSepH = 9.0f;
-constexpr float kPopupTitleH = 30.0f;
-constexpr float kPopupDetailH = 22.0f;
+// About 0.8 of the first design (6, 34, 9, 30, 22).
+constexpr float kPopupPad = 5.0f;  // card padding, top and bottom
+constexpr float kPopupItemH = 27.0f;
+constexpr float kPopupSepH = 7.0f;
+constexpr float kPopupTitleH = 24.0f;
+constexpr float kPopupDetailH = 18.0f;
 
 inline float PopupRowHeight(const PopupMenuItem& it) {
   return it.separator     ? kPopupSepH

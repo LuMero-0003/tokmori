@@ -156,8 +156,9 @@ int PopupFitTests() {
   for (int i = 0; i < 5; ++i) add(2);
   for (int i = 0; i < 12; ++i) add(0);
   for (int i = 0; i < 5; ++i) add(0, true);
-  check(PopupCardHeight(items, 1.0) == 605, "card height at 100%");
-  check(PopupCardHeight(items, 1.5) == 908, "card height at 150%");
+  // About 0.8 of the earlier 605 / 908.
+  check(PopupCardHeight(items, 1.0) == 483, "card height at 100%");
+  check(PopupCardHeight(items, 1.5) == 725, "card height at 150%");
 
   // 1920x1080 at 100% (48 px taskbar): everything.
   {
@@ -166,20 +167,26 @@ int PopupFitTests() {
   }
   // Too tall with the usage lines, fits without them.
   {
-    const auto fit = FitPopupItems(items, 1.0, 560);
+    const auto fit = FitPopupItems(items, 1.0, 450);
     bool details = false;
     if (fit) {
       for (const auto& it : *fit) details = details || it.header == 2;
     }
     check(fit && fit->size() == items.size() - 5 && !details,
           "short work area: usage lines dropped, every command kept");
-    check(fit && PopupCardHeight(*fit, 1.0) <= 560, "short: it fits");
+    check(fit && PopupCardHeight(*fit, 1.0) <= 450, "short: it fits");
   }
-  // 1366x768 at 150% (72 px taskbar): not even the commands fit, so no
-  // popup (the caller shows the system menu, which Windows scrolls).
+  // 1366x768 at 150% (72 px taskbar): the commands fit.
   {
     const auto fit = FitPopupItems(items, 1.5, 768 - 72);
-    check(!fit, "1366x768 150%: does not fit at all");
+    check(fit && fit->size() == items.size() - 5,
+          "1366x768 150%: the commands fit");
+  }
+  // Not even the commands fit: no popup (the caller shows the system
+  // menu, which Windows scrolls).
+  {
+    const auto fit = FitPopupItems(items, 1.5, 500);
+    check(!fit, "500 px at 150%: does not fit at all");
   }
   return failures;
 }
