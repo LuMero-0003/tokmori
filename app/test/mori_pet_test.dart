@@ -313,6 +313,28 @@ void main() {
     expect(sound.calls.last, 'play 0');
   });
 
+  testWidgets('TickerMode off with a bubble up: it goes without hiding the '
+      'overlay during the build', (t) async {
+    final sound = FakeSound();
+    await t.pumpWidget(host(mori(sound)));
+    await t.tap(
+      find
+          .descendant(of: find.byType(Mori), matching: find.byType(Image))
+          .first,
+    );
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('Codex 87%'), findsOneWidget);
+    await t.pumpWidget(host(mori(sound), ticking: false));
+    expect(t.takeException(), isNull);
+    await t.pump();
+    expect(find.text('Codex 87%'), findsNothing);
+    await t.pump(const Duration(seconds: 6));
+    await t.pumpWidget(host(mori(sound)));
+    await t.pump();
+    expect(find.text('Codex 87%'), findsNothing, reason: 'not back');
+  });
+
   testWidgets('reduced motion: the hand and the sound, Mori not squashed', (
     t,
   ) async {

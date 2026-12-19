@@ -297,9 +297,14 @@ class _MoriState extends State<Mori>
     super.didChangeDependencies();
     _reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     // Hidden window: no bubble, no pending timers; nothing replays later.
-    if (!TickerMode.valuesOf(context).enabled) {
-      _closeBubble(now: true);
+    _tickerOff = !TickerMode.valuesOf(context).enabled;
+    if (_tickerOff) {
+      _stopBubbleTimers();
       _cancelPet();
+      // The overlay cannot be hidden during the build: right after it.
+      scheduleMicrotask(() {
+        if (mounted && _tickerOff) _closeBubble(now: true);
+      });
     }
     if (_motion == null) {
       MoriSprites.load(DefaultAssetBundle.of(context)).then((m) {
@@ -710,12 +715,19 @@ class _MoriState extends State<Mori>
     _typed();
   }
 
-  void _closeBubble({bool now = false}) {
+  /// TickerMode as of the last dependency change.
+  bool _tickerOff = false;
+
+  void _stopBubbleTimers() {
     _bubbleTimer?.cancel();
     _typing?.cancel();
     _typing = null;
     _reactionDelay?.cancel();
     _userOpened = false;
+  }
+
+  void _closeBubble({bool now = false}) {
+    _stopBubbleTimers();
     if (!_bubble.isShowing) return;
     if (now || _reduced) {
       _bubbleAnim.value = 0;
