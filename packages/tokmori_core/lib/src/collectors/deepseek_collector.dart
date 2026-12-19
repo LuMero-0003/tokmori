@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../models.dart';
 import 'collector.dart';
+import 'config_scan.dart';
 import 'http_get.dart';
 
 /// The only URL a DeepSeek key is ever sent to (official API docs,
@@ -23,13 +24,23 @@ const _msgRejected = '키가 거절됐어요';
 const _msgRetry = '잠시 후 다시 시도해요';
 const _msgUnreadable = '사용량을 못 읽었어요';
 
-bool _isDeepSeekUrl(Object? v) {
-  if (v is! String) return false;
+bool _isDeepSeekUrl(String? v) {
+  if (v == null) return false;
   final u = Uri.tryParse(v.trim());
   return u != null &&
       u.scheme == 'https' &&
       u.host.toLowerCase() == _deepSeekHost;
 }
+
+const _claudeBase = ['env', 'ANTHROPIC_BASE_URL'];
+const _claudeToken = ['env', 'ANTHROPIC_AUTH_TOKEN'];
+const _claudeApiKey = ['env', 'ANTHROPIC_API_KEY'];
+const _codexBase = ['model_providers', 'deepseek', 'base_url'];
+const _codexToken = [
+  'model_providers',
+  'deepseek',
+  'experimental_bearer_token',
+];
 
 /// Finds a DeepSeek API key that the user's tools already store. Reads
 /// only; never writes, caches or logs anything.
@@ -39,174 +50,93 @@ bool _isDeepSeekUrl(Object? v) {
 /// `[model_providers.deepseek]` (only with a DeepSeek `base_url`), then the
 /// environment (`DEEPSEEK_API_KEY`, or `ANTHROPIC_AUTH_TOKEN` /
 /// `ANTHROPIC_API_KEY` with a DeepSeek `ANTHROPIC_BASE_URL`).
+///
+/// Files are read as bytes (at most [maxConfigBytes]) and scanned with
+/// [scanJsonStrings] / [scanTomlStrings]; a file they do not fully
+/// understand gives no key.
 class DeepSeekKeySource {
-  DeepSeekKeySource({required this.homeDir, Map<String, String>? environment})
-    : _env = environment ?? Platform.environment;
+  DeepSeekKeySource({
+    required this.homeDir,
+    bool Function(String name)? hasVariable,
+    String? Function(String name)? readVariable,
+  }) : _hasVariable = hasVariable ?? Platform.environment.containsKey,
+       _readVariable = readVariable ?? ((n) => Platform.environment[n]);
 
   final String homeDir;
-  final Map<String, String> _env;
+  final bool Function(String name) _hasVariable;
+  final String? Function(String name) _readVariable;
 
   String get _claudeSettings => p.join(homeDir, '.claude', 'settings.json');
   String get _codexConfig => p.join(homeDir, '.codex', 'config.toml');
 
-  /// Whether a DeepSeek setup exists, without taking any key: only the
-  /// base URL in Claude Code's `env`, the presence of the Codex table
-  /// header, and the environment variable names are looked at.
-  bool hasHint() {
-    final env = _claudeEnv();
-    if (env != null && _isDeepSeekUrl(env['ANTHROPIC_BASE_URL'])) return true;
-    final toml = _readText(_codexConfig);
-    if (toml != null &&
-        const LineSplitter()
-            .convert(toml)
-            .any((l) => _tableName(l) == 'model_providers.deepseek')) {
+  /// Whether a DeepSeek setup exists, without taking any key. Decoded into
+  /// strings: only the base URLs (Claude Code `env.ANTHROPIC_BASE_URL`,
+  /// Codex `model_providers.deepseek.base_url`, the `ANTHROPIC_BASE_URL`
+  /// variable) and the object keys on the way to them. Every other string
+  /// in the files, tokens included, is skipped without being decoded; the
+  /// file bytes are dropped when this returns. For `DEEPSEEK_API_KEY` only
+  /// the variable's presence is checked.
+  Future<bool> hasHint() async {
+    final claude = await readCappedBytes(_claudeSettings);
+    if (claude != null &&
+        _isDeepSeekUrl(scanJsonStrings(claude, const [_claudeBase])?.first)) {
       return true;
     }
-    return _env.containsKey('DEEPSEEK_API_KEY') ||
-        _isDeepSeekUrl(_env['ANTHROPIC_BASE_URL']);
+    final codex = await readCappedBytes(_codexConfig);
+    if (codex != null &&
+        _isDeepSeekUrl(scanTomlStrings(codex, const [_codexBase])?.first)) {
+      return true;
+    }
+    return _hasVariable('DEEPSEEK_API_KEY') ||
+        _isDeepSeekUrl(_readVariable('ANTHROPIC_BASE_URL'));
   }
 
   /// The key, or null when none is configured for DeepSeek. The caller
   /// keeps it only for the request it makes.
-  String? readKey() => _fromClaude() ?? _fromCodex() ?? _fromEnv();
+  Future<String?> readKey() async =>
+      await _fromClaude() ?? await _fromCodex() ?? _fromEnv();
 
-  String? _fromClaude() {
-    final env = _claudeEnv();
-    if (env == null || !_isDeepSeekUrl(env['ANTHROPIC_BASE_URL'])) return null;
-    return _nonEmpty(env['ANTHROPIC_AUTH_TOKEN']) ??
-        _nonEmpty(env['ANTHROPIC_API_KEY']);
+  Future<String?> _fromClaude() async {
+    final bytes = await readCappedBytes(_claudeSettings);
+    if (bytes == null) return null;
+    final v = scanJsonStrings(bytes, const [
+      _claudeBase,
+      _claudeToken,
+      _claudeApiKey,
+    ]);
+    if (v == null || !_isDeepSeekUrl(v[0])) return null;
+    return _nonEmpty(v[1]) ?? _nonEmpty(v[2]);
   }
 
-  String? _fromCodex() {
-    final toml = _readText(_codexConfig);
-    if (toml == null) return null;
-    final table = codexProviderTable(toml, 'deepseek');
-    if (table == null || !_isDeepSeekUrl(table['base_url'])) return null;
-    return _nonEmpty(table['experimental_bearer_token']);
+  Future<String?> _fromCodex() async {
+    final bytes = await readCappedBytes(_codexConfig);
+    if (bytes == null) return null;
+    final v = scanTomlStrings(bytes, const [_codexBase, _codexToken]);
+    if (v == null || !_isDeepSeekUrl(v[0])) return null;
+    return _nonEmpty(v[1]);
   }
 
   String? _fromEnv() {
-    final direct = _nonEmpty(_env['DEEPSEEK_API_KEY']);
+    final direct = _nonEmpty(_readVariable('DEEPSEEK_API_KEY'));
     if (direct != null) return direct;
-    if (!_isDeepSeekUrl(_env['ANTHROPIC_BASE_URL'])) return null;
-    return _nonEmpty(_env['ANTHROPIC_AUTH_TOKEN']) ??
-        _nonEmpty(_env['ANTHROPIC_API_KEY']);
-  }
-
-  Map<String, dynamic>? _claudeEnv() {
-    final text = _readText(_claudeSettings);
-    if (text == null) return null;
-    try {
-      final json = jsonDecode(text);
-      final env = json is Map<String, dynamic> ? json['env'] : null;
-      return env is Map<String, dynamic> ? env : null;
-    } on FormatException {
-      return null;
-    }
+    if (!_isDeepSeekUrl(_readVariable('ANTHROPIC_BASE_URL'))) return null;
+    return _nonEmpty(_readVariable('ANTHROPIC_AUTH_TOKEN')) ??
+        _nonEmpty(_readVariable('ANTHROPIC_API_KEY'));
   }
 }
 
-String? _nonEmpty(Object? v) =>
-    v is String && v.trim().isNotEmpty ? v.trim() : null;
+String? _nonEmpty(String? v) =>
+    v != null && v.trim().isNotEmpty ? v.trim() : null;
 
-String? _readText(String path) {
-  try {
-    final f = File(path);
-    return f.existsSync() ? f.readAsStringSync() : null;
-  } on FileSystemException {
-    return null;
-  } on FormatException {
-    // Not UTF-8.
-    return null;
-  }
-}
-
-/// `[a.b]` → "a.b"; null for any other line.
-String? _tableName(String line) {
-  final m = RegExp(r'^\s*\[\s*([A-Za-z0-9_.\-]+)\s*\]\s*(#.*)?$')
-      .firstMatch(line);
-  return m?.group(1);
-}
-
-/// The string keys of `[model_providers.<name>]` in a Codex
-/// `config.toml`. Reads only that table and only single-line basic
-/// (`"..."`, with escapes) and literal (`'...'`) strings; anything else
-/// in it is skipped. Null when the table is missing.
-Map<String, String>? codexProviderTable(String toml, String name) {
-  Map<String, String>? out;
-  var inside = false;
-  for (final line in const LineSplitter().convert(toml)) {
-    final t = line.trimLeft();
-    if (t.startsWith('[')) {
-      inside = _tableName(line) == 'model_providers.$name';
-      if (inside) out ??= {};
-      continue;
-    }
-    if (!inside) continue;
-    final m = RegExp(r'^([A-Za-z0-9_\-]+)\s*=\s*(.*)$').firstMatch(t);
-    if (m == null) continue;
-    final value = _tomlString(m.group(2)!);
-    if (value != null) out![m.group(1)!] = value;
-  }
-  return out;
-}
-
-String? _tomlString(String raw) {
-  if (raw.startsWith("'")) {
-    final end = raw.indexOf("'", 1);
-    return end < 0 ? null : raw.substring(1, end);
-  }
-  if (!raw.startsWith('"') || raw.startsWith('"""')) return null;
-  final b = StringBuffer();
-  for (var i = 1; i < raw.length; i++) {
-    final c = raw[i];
-    if (c == '"') return b.toString();
-    if (c != r'\') {
-      b.write(c);
-      continue;
-    }
-    if (++i >= raw.length) return null;
-    switch (raw[i]) {
-      case '"':
-        b.write('"');
-      case r'\':
-        b.write(r'\');
-      case 'n':
-        b.write('\n');
-      case 't':
-        b.write('\t');
-      case 'r':
-        b.write('\r');
-      case 'b':
-        b.write('\b');
-      case 'f':
-        b.write('\f');
-      case 'u' || 'U':
-        final len = raw[i] == 'u' ? 4 : 8;
-        if (i + len >= raw.length) return null;
-        final code = int.tryParse(raw.substring(i + 1, i + 1 + len), radix: 16);
-        if (code == null || code > 0x10FFFF) return null;
-        b.writeCharCode(code);
-        i += len;
-      default:
-        return null;
-    }
-  }
-  return null;
-}
-
-final _decimal = RegExp(r'^-?\d+(\.\d+)?$');
-
-String? _amount(Object? v) {
-  if (v is String) return _decimal.hasMatch(v.trim()) ? v.trim() : null;
-  if (v is num && v.isFinite) return v.toString();
-  return null;
-}
+String? _amount(Object? v) => isBalanceAmount(v) ? v as String : null;
 
 /// GET /user/balance: `is_available` (bool) and `balance_infos` (each
 /// `currency`, `total_balance`, `granted_balance`, `topped_up_balance`).
-/// Unknown fields are ignored and odd entries skipped; null when the shape
-/// itself is not the documented one.
+/// Only these fields are taken, each checked: the currency must be one of
+/// the documented codes ([BalanceCurrency]) and amounts decimal strings
+/// ([isBalanceAmount]);
+/// an entry failing any check is dropped, nothing else of the body is
+/// kept. Null when the shape itself is not the documented one.
 ({bool available, List<Balance> balances})? parseDeepSeekBalance(String body) {
   Object? json;
   try {
@@ -224,19 +154,18 @@ String? _amount(Object? v) {
       for (final e in infos)
         if (e is Map<String, dynamic>)
           if ((
-                e['currency'],
+                BalanceCurrency.fromCode(e['currency']),
                 _amount(e['total_balance']),
                 _amount(e['granted_balance']),
                 _amount(e['topped_up_balance']),
               )
               case (
-                final String c,
+                final BalanceCurrency c,
                 final String t,
                 final String g,
                 final String u,
-              )
-              when c.trim().isNotEmpty)
-            Balance(currency: c.trim(), total: t, granted: g, toppedUp: u),
+              ))
+            Balance(currency: c, total: t, granted: g, toppedUp: u),
     ],
   );
 }
@@ -267,17 +196,18 @@ class DeepSeekCollector implements UsageCollector {
     final now = _clock().toUtc();
     ProviderSnapshot fail(SnapshotStatus s, String m) =>
         staleFrom(id, previous, s, m, now);
+    String? key;
     try {
       if (!allowed()) return fail(SnapshotStatus.needsLogin, _msgNoConsent);
-      final HttpGetResult res;
-      {
-        final key = keys.readKey();
-        if (key == null) return fail(SnapshotStatus.needsLogin, _msgNoKey);
-        res = await boundedGet(client, Uri.parse(deepSeekBalanceUrl), {
-          'Authorization': 'Bearer $key',
-          'Accept': 'application/json',
-        }, httpTimeout);
-      }
+      key = await keys.readKey();
+      // Turned off while the files were read: the key is not used.
+      if (!allowed()) return fail(SnapshotStatus.needsLogin, _msgNoConsent);
+      if (key == null) return fail(SnapshotStatus.needsLogin, _msgNoKey);
+      final res = await boundedGet(client, Uri.parse(deepSeekBalanceUrl), {
+        'Authorization': 'Bearer $key',
+        'Accept': 'application/json',
+      }, httpTimeout);
+      final ProviderSnapshot out;
       switch (res.statusCode) {
         case 200:
           final parsed = res.body == null
@@ -286,7 +216,7 @@ class DeepSeekCollector implements UsageCollector {
           if (parsed == null || parsed.available && parsed.balances.isEmpty) {
             return fail(SnapshotStatus.error, _msgUnreadable);
           }
-          return ProviderSnapshot(
+          out = ProviderSnapshot(
             provider: id,
             windows: const [],
             fetchedAt: now,
@@ -299,7 +229,7 @@ class DeepSeekCollector implements UsageCollector {
         case 401:
           return fail(SnapshotStatus.rejected, _msgRejected);
         case 402:
-          return ProviderSnapshot(
+          out = ProviderSnapshot(
             provider: id,
             windows: const [],
             fetchedAt: now,
@@ -310,9 +240,27 @@ class DeepSeekCollector implements UsageCollector {
         default:
           return fail(SnapshotStatus.stale, _msgRetry);
       }
+      // Second layer: nothing from the response may carry the key on.
+      if (_carriesKey(out, key)) {
+        return fail(SnapshotStatus.error, _msgUnreadable);
+      }
+      return out;
     } on Object {
       // Never throw, never pass on an error text (it could hold anything).
       return fail(SnapshotStatus.stale, _msgRetry);
+    } finally {
+      key = null;
     }
   }
+}
+
+/// Whether [s] would show any part of [key] (8 characters or more of it).
+bool _carriesKey(ProviderSnapshot s, String key) {
+  final text = '$s ${jsonEncode(s.toJson())}';
+  if (text.contains(key)) return true;
+  const part = 8;
+  for (var i = 0; i + part <= key.length; i++) {
+    if (text.contains(key.substring(i, i + part))) return true;
+  }
+  return false;
 }

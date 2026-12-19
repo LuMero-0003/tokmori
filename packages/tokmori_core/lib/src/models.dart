@@ -80,11 +80,33 @@ class UsageWindow {
   String toString() => 'UsageWindow($id, $usedPercent%, resetAt: $resetAt)';
 }
 
+/// The currencies DeepSeek documents for a balance.
+enum BalanceCurrency {
+  cny('CNY'),
+  usd('USD');
+
+  const BalanceCurrency(this.code);
+  final String code;
+
+  /// The currency for [code] ("CNY", "USD"), or null for anything else.
+  static BalanceCurrency? fromCode(Object? code) {
+    for (final c in values) {
+      if (c.code == code) return c;
+    }
+    return null;
+  }
+}
+
+final _balanceAmount = RegExp(r'^-?\d{1,12}(\.\d{1,4})?$');
+
+/// A decimal string as a balance shows it: up to 12 integer and 4 fraction
+/// digits, optionally negative ("110.00", "-1.5").
+bool isBalanceAmount(Object? v) => v is String && _balanceAmount.hasMatch(v);
+
 /// One prepaid balance of a provider that bills from a balance (DeepSeek),
 /// in the provider's own decimal strings ("110.00"). Never a percent.
 class Balance {
-  /// "CNY", "USD".
-  final String currency;
+  final BalanceCurrency currency;
   final String total;
 
   /// Granted (not expired) part of [total].
@@ -101,22 +123,31 @@ class Balance {
   });
 
   Map<String, dynamic> toJson() => {
-    'currency': currency,
+    'currency': currency.code,
     'total': total,
     'granted': granted,
     'toppedUp': toppedUp,
   };
 
-  /// Throws [FormatException] when a key is missing or not a string.
+  /// Throws [FormatException] for an unknown currency or an amount that
+  /// is not [isBalanceAmount].
   factory Balance.fromJson(Map<String, dynamic> json) {
-    final c = json['currency'];
+    final c = BalanceCurrency.fromCode(json['currency']);
     final t = json['total'];
     final g = json['granted'];
     final u = json['toppedUp'];
-    if (c is! String || t is! String || g is! String || u is! String) {
+    if (c == null ||
+        !isBalanceAmount(t) ||
+        !isBalanceAmount(g) ||
+        !isBalanceAmount(u)) {
       throw const FormatException('Invalid Balance JSON');
     }
-    return Balance(currency: c, total: t, granted: g, toppedUp: u);
+    return Balance(
+      currency: c,
+      total: t as String,
+      granted: g as String,
+      toppedUp: u as String,
+    );
   }
 
   @override
@@ -131,7 +162,7 @@ class Balance {
   int get hashCode => Object.hash(currency, total, granted, toppedUp);
 
   @override
-  String toString() => 'Balance($currency $total)';
+  String toString() => 'Balance(${currency.code} $total)';
 }
 
 /// The latest known state of one provider.

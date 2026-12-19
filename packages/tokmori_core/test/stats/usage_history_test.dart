@@ -45,7 +45,7 @@ void main() {
       status: SnapshotStatus.ok,
       balances: const [
         Balance(
-          currency: 'CNY',
+          currency: BalanceCurrency.cny,
           total: '110.00',
           granted: '10.00',
           toppedUp: '100.00',
