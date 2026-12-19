@@ -1,0 +1,5 @@
+{"name": "pet_pat", "says": "three soft pats on a small furry animal, each with a tiny squeak", "space": "dry",
+ "layers": [
+  {"sound": "thump/soft", "pitch": 3, "at": 0.0, "gain": 0, "events": {"count": 3, "gap": 0.5}},
+  {"sound": "conga/muted", "pitch": -2, "lowpass": 700, "at": 0.0, "gain": -6, "events": {"count": 3, "gap": 0.5}},
+  {"sound": "toy/squeak", "pitch": 9, "cut": [0, 0.16], "fade_out": 0.06, "at": 0.03, "gain": -12, "events": {"count": 3, "gap": 0.5}}]}
