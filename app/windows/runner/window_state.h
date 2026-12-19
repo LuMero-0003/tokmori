@@ -5,10 +5,22 @@
 
 #include <optional>
 
+// Where a window's WINDOWPLACEMENT coordinates start, in screen
+// coordinates: the work area's top left for a normal top-level window
+// (workspace coordinates), the screen's origin for one with
+// WS_EX_TOOLWINDOW (screen coordinates; the widget has it). See
+// WINDOWPLACEMENT on Microsoft Learn. [work] and [monitor] are the
+// monitor's rects (MONITORINFO), [ex_style] the window's GWL_EXSTYLE.
+inline POINT PlacementOrigin(LONG_PTR ex_style, const RECT& work,
+                             const RECT& monitor) {
+  if (ex_style & WS_EX_TOOLWINDOW) return POINT{0, 0};
+  return POINT{work.left - monitor.left, work.top - monitor.top};
+}
+
 // The hidden window's placement once the widget's rect [window] is set,
 // when the dashboard was left snapped (arranged: vertical, half or quarter
-// screen) or maximized: its restore rect becomes [window] (in workspace
-// coordinates, relative to the work area at [workspace_origin]), never
+// screen) or maximized: its restore rect becomes [window] (in placement
+// coordinates: see PlacementOrigin for [workspace_origin]), never
 // maximized, still hidden. Windows keeps such a window arranged while it
 // is hidden, so showing the widget (SW_SHOWNOACTIVATE, like SW_SHOWNORMAL)
 // would restore the pre-snap dashboard rect over the widget's. Nothing to
@@ -30,8 +42,8 @@ inline std::optional<WINDOWPLACEMENT> PlacementAt(const WINDOWPLACEMENT& now,
 }
 
 // Whether a window in the normal state is arranged (snapped): its rect is
-// not its placement's normal rect. [normal] is in workspace coordinates
-// (relative to the work area at [workspace_origin]). For when
+// not its placement's normal rect. [normal] is in placement coordinates
+// (see PlacementOrigin for [workspace_origin]). For when
 // IsWindowArranged is not available.
 inline bool LooksArranged(const RECT& window, const RECT& normal,
                           POINT workspace_origin, bool zoomed, bool iconic) {

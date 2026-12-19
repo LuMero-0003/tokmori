@@ -29,31 +29,57 @@ int WindowStateTests() {
   };
   const RECT pre{300, 180, 1650, 1020};  // the dashboard before a snap
   const RECT widget{1050, 450, 1530, 630};  // the widget's rect, just set
-  const POINT top_taskbar{0, 48};  // workspace origin, taskbar on top
+  // A 1920x1080 monitor with a 48 px taskbar on top / on the left.
+  const RECT monitor{0, 0, 1920, 1080};
+  const RECT work_top{0, 48, 1920, 1080};
+  const RECT work_left{48, 0, 1920, 1080};
+
+  // Placement coordinates: workspace (relative to the work area) for a
+  // normal top-level window, screen for a WS_EX_TOOLWINDOW one (the widget).
+  {
+    const POINT o = PlacementOrigin(0, work_top, monitor);
+    check(o.x == 0 && o.y == 48, "dashboard, taskbar on top: 0,48");
+    const POINT l = PlacementOrigin(0, work_left, monitor);
+    check(l.x == 48 && l.y == 0, "dashboard, taskbar on the left: 48,0");
+    const POINT t = PlacementOrigin(WS_EX_TOOLWINDOW, work_top, monitor);
+    check(t.x == 0 && t.y == 0, "tool window, taskbar on top: screen");
+    const POINT tl = PlacementOrigin(WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+                                     work_left, monitor);
+    check(tl.x == 0 && tl.y == 0, "tool window, taskbar on the left: screen");
+  }
+
   // A normal window: its restore rect already follows it.
   check(!PlacementAt(Placement(SW_SHOWNORMAL, 0, pre), widget, POINT{0, 0},
                      false),
         "normal: left alone");
   // Snapped: Windows keeps it arranged while hidden and showing it
   // (SW_SHOWNOACTIVATE) restores the pre-snap rect over the widget's. The
-  // restore rect becomes the widget's rect (workspace coordinates), and it
-  // stays hidden.
-  {
-    const auto p = PlacementAt(Placement(SW_SHOWNORMAL, 0, pre), widget,
-                               top_taskbar, true);
+  // restore rect becomes the widget's rect and it stays hidden. The widget
+  // is a tool window by then: screen coordinates, whatever the taskbar.
+  for (const RECT& work : {work_top, work_left}) {
+    const auto p =
+        PlacementAt(Placement(SW_SHOWNORMAL, 0, pre), widget,
+                    PlacementOrigin(WS_EX_TOOLWINDOW, work, monitor), true);
     check(p.has_value(), "snapped: synced");
     if (p) {
-      const RECT want{1050, 402, 1530, 582};
-      check(::EqualRect(&p->rcNormalPosition, &want),
-            "snapped: restore rect = widget rect in workspace coordinates");
+      check(::EqualRect(&p->rcNormalPosition, &widget),
+            "snapped: restore rect = the widget's screen rect");
       check(p->showCmd == SW_HIDE, "snapped: stays hidden");
     }
   }
-  // Left maximized: never restores maximized, restores to the widget.
+  // A normal window would get workspace coordinates.
   {
-    const auto p =
-        PlacementAt(Placement(SW_SHOWMAXIMIZED, WPF_RESTORETOMAXIMIZED, pre),
-                    widget, POINT{0, 0}, false);
+    const auto p = PlacementAt(Placement(SW_SHOWNORMAL, 0, pre), widget,
+                               PlacementOrigin(0, work_left, monitor), true);
+    const RECT want{1002, 450, 1482, 630};
+    check(p && ::EqualRect(&p->rcNormalPosition, &want),
+          "normal window, taskbar on the left: workspace coordinates");
+  }
+  // Left maximized (GetWindowPlacement reports flags 0): never restores
+  // maximized, restores to the widget.
+  {
+    const auto p = PlacementAt(Placement(SW_SHOWMAXIMIZED, 0, pre), widget,
+                               POINT{0, 0}, false);
     check(p.has_value(), "maximized: synced");
     if (p) {
       check(::EqualRect(&p->rcNormalPosition, &widget),
@@ -79,6 +105,13 @@ int WindowStateTests() {
         "half/quarter snap: arranged");
   check(!LooksArranged(RECT{0, 0, 1920, 1080}, normal_ws, origin, true, false),
         "maximized is not arranged");
+  // The widget (a tool window) at its normal rect: screen coordinates, so
+  // with the taskbar on top it is still not arranged.
+  check(!LooksArranged(
+            widget, widget,
+            PlacementOrigin(WS_EX_TOOLWINDOW, work_top, monitor), false,
+            false),
+        "tool window at its normal rect: not arranged");
   check(!LooksArranged(RECT{-32000, -32000, -31840, -31972}, normal_ws, origin,
                        false, true),
         "minimized is not arranged");

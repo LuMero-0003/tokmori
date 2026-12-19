@@ -41,8 +41,8 @@ bool WindowArranged(HWND hwnd) {
                          &mi)) {
     return false;
   }
-  const POINT origin{mi.rcWork.left - mi.rcMonitor.left,
-                     mi.rcWork.top - mi.rcMonitor.top};
+  const POINT origin = PlacementOrigin(
+      ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE), mi.rcWork, mi.rcMonitor);
   return LooksArranged(window, wp.rcNormalPosition, origin,
                        ::IsZoomed(hwnd) != FALSE, ::IsIconic(hwnd) != FALSE);
 }
@@ -58,8 +58,8 @@ void SyncPlacement(HWND hwnd) {
                          &mi)) {
     return;
   }
-  const POINT origin{mi.rcWork.left - mi.rcMonitor.left,
-                     mi.rcWork.top - mi.rcMonitor.top};
+  const POINT origin = PlacementOrigin(
+      ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE), mi.rcWork, mi.rcMonitor);
   const auto at = PlacementAt(wp, window, origin, WindowArranged(hwnd));
   if (at) ::SetWindowPlacement(hwnd, &*at);
 }
