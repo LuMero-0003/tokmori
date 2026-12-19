@@ -25,16 +25,11 @@ class BucketKey {
   final String project;
   final PriceVariant variant;
 
-  const BucketKey(
-    this.hour,
-    this.provider,
-    this.model,
-    this.project,
-    this.variant,
-  );
+  BucketKey(this.hour, this.provider, this.model, this.project, this.variant);
 
-  /// Start of [hour] (UTC).
-  DateTime get utc => DateTime.utc(
+  /// Start of [hour] (UTC). Parsed once: a summary asks every bucket
+  /// several times.
+  late final DateTime utc = DateTime.utc(
     int.parse(hour.substring(0, 4)),
     int.parse(hour.substring(5, 7)),
     int.parse(hour.substring(8, 10)),

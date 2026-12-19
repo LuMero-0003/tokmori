@@ -130,7 +130,4 @@ enum PriceVariant {
   static PriceVariant of({required bool fast, required bool long}) => fast
       ? (long ? fastLong : PriceVariant.fast)
       : (long ? PriceVariant.long : standard);
-
-  bool get isFast => this == fast || this == fastLong;
-  bool get isLong => this == long || this == fastLong;
 }

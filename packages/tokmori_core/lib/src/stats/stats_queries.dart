@@ -283,11 +283,12 @@ enum RankBy { project, model }
 
 /// Whether a bucket's hour overlaps [start, end].
 bool Function(BucketKey) _inRange(DateTime start, DateTime end) {
-  final s = start.toUtc();
   final e = end.toUtc();
+  // The hour ends after [start]: it began later than an hour before it.
+  final from = start.toUtc().subtract(const Duration(hours: 1));
   return (k) {
     final t = k.utc;
-    return t.isBefore(e) && t.add(const Duration(hours: 1)).isAfter(s);
+    return t.isBefore(e) && t.isAfter(from);
   };
 }
 
@@ -365,16 +366,49 @@ List<List<int>> hourlyPattern(
   int days = 28,
 }) {
   final grid = List.generate(7, (_) => List.filled(24, 0));
+  _eachPatternBucket(buckets, now, providers, days, (d, h, _, v) {
+    grid[d][h] += v.total;
+  });
+  return grid;
+}
+
+/// Calls [each] with the weekday (0 = Monday) and local hour of every
+/// bucket of [providers] in the [days] days ending today. Only those
+/// buckets' times are converted to local time.
+void _eachPatternBucket(
+  Map<BucketKey, TokenCounts> buckets,
+  DateTime now,
+  Set<ProviderId>? providers,
+  int days,
+  void Function(int weekday, int hour, BucketKey k, TokenCounts v) each,
+) {
   final l = now.toLocal();
   final first = DateTime(l.year, l.month, l.day - (days - 1));
   final end = DateTime(l.year, l.month, l.day + 1);
   buckets.forEach((k, v) {
     if (providers != null && !providers.contains(k.provider)) return;
-    final t = k.utc.toLocal();
-    if (t.isBefore(first) || !t.isBefore(end)) return;
-    grid[t.weekday - 1][t.hour] += v.total;
+    final u = k.utc;
+    if (u.isBefore(first) || !u.isBefore(end)) return;
+    final t = u.toLocal();
+    each(t.weekday - 1, t.hour, k, v);
   });
-  return grid;
+}
+
+/// [hourlyPattern] and [hourlyCost] in one pass.
+(List<List<int>>, List<List<CostSum>>) hourlyPatternAndCost(
+  Map<BucketKey, TokenCounts> buckets,
+  PriceTable prices,
+  DateTime now, {
+  Set<ProviderId>? providers,
+  int days = 28,
+}) {
+  final tokens = List.generate(7, (_) => List.filled(24, 0));
+  final cost = List.generate(7, (_) => List.filled(24, CostSum.zero));
+  _eachPatternBucket(buckets, now, providers, days, (d, h, k, v) {
+    tokens[d][h] += v.total;
+    cost[d][h] += prices.cost(k.provider, k.model, k.variant, v);
+  });
+  return (tokens, cost);
 }
 
 /// Estimated cost per weekday and local hour, over the same days as
@@ -387,15 +421,8 @@ List<List<CostSum>> hourlyCost(
   int days = 28,
 }) {
   final grid = List.generate(7, (_) => List.filled(24, CostSum.zero));
-  final l = now.toLocal();
-  final first = DateTime(l.year, l.month, l.day - (days - 1));
-  final end = DateTime(l.year, l.month, l.day + 1);
-  buckets.forEach((k, v) {
-    if (providers != null && !providers.contains(k.provider)) return;
-    final t = k.utc.toLocal();
-    if (t.isBefore(first) || !t.isBefore(end)) return;
-    final row = grid[t.weekday - 1];
-    row[t.hour] += prices.cost(k.provider, k.model, k.variant, v);
+  _eachPatternBucket(buckets, now, providers, days, (d, h, k, v) {
+    grid[d][h] += prices.cost(k.provider, k.model, k.variant, v);
   });
   return grid;
 }
@@ -449,6 +476,12 @@ StatsSummary summarize({
   required DateTime now,
 }) {
   final range = periodRange(period, now);
+  final (pattern, patternCost) = hourlyPatternAndCost(
+    buckets,
+    prices,
+    now,
+    providers: rankProviders,
+  );
   return StatsSummary(
     trend: limitTrend(samples, trendProvider, range.start, range.end),
     forecast: limitForecast(samples, trendProvider, now),
@@ -470,8 +503,8 @@ StatsSummary summarize({
       projects: projects,
       providers: rankProviders,
     ),
-    pattern: hourlyPattern(buckets, now, providers: rankProviders),
-    patternCost: hourlyCost(buckets, prices, now, providers: rankProviders),
+    pattern: pattern,
+    patternCost: patternCost,
     historyStart: historyStart(samples, trendProvider),
   );
 }

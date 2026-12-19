@@ -42,13 +42,6 @@ String widgetCountdown(Iterable<ProviderSnapshot> snaps, DateTime now) {
   return text == resetSoonText || text == resetPassedText ? text : '리셋 $text';
 }
 
-/// Whether the reset [widgetReset] picks comes from an old (cached)
-/// value, marked with a history icon next to the clock.
-bool widgetCountdownCached(Iterable<ProviderSnapshot> snaps) {
-  final pick = widgetReset(snaps);
-  return pick != null && pick.owner.status != SnapshotStatus.ok;
-}
-
 /// Widget geometry (motion spec §7 P0): 4 outside for the shadow, 8 inside,
 /// so 296 wide = Mori 60 + 4 + rings 52×3 + 4 + clock 72.
 abstract final class WidgetLayout {

@@ -234,8 +234,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       onAction: (a) => unawaited(_menus.choseFromSystemMenu(a)),
     );
     if (t.init()) _tray = t;
-    // Also starts the minutes ticker for a pause kept from the last run.
-    _syncMuteTicker(ref.read(alertMuteProvider));
+    _updateTray();
     unawaited(_applyAutostart(ref.read(settingsProvider).launchAtStartup));
 
     await localNotifier.setup(
@@ -363,16 +362,22 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     }
   }
 
+  /// The shown providers' snapshots, in the user's order.
+  Map<ProviderId, ProviderSnapshot> _shown(
+    Settings s,
+    Map<ProviderId, ProviderSnapshot> snaps,
+  ) => {
+    for (final id in s.visibleProviders)
+      if (snaps[id] != null) id: snaps[id]!,
+  };
+
   void _evaluateAlerts() {
     final a = _alerts;
     if (a == null) return;
     final settings = ref.read(settingsProvider);
     final snaps = ref.read(snapshotsProvider).value ?? const {};
     a.onSnapshots(
-      {
-        for (final id in settings.visibleProviders)
-          if (snaps[id] != null) id: snaps[id]!,
-      },
+      _shown(settings, snaps),
       thresholds: settings.thresholds,
       // Paused: crossings are still recorded, so none arrive afterwards.
       notify: alertsAllowed(
@@ -436,7 +441,6 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       stderr.writeln('quit: saving failed (${e.runtimeType})');
     }
     _idleTimer?.cancel();
-    _muteTicker?.cancel();
     _tray?.dispose();
     _tray = null;
     _window?.dispose();
@@ -743,10 +747,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
   Widget _mori(double height) {
     final s = ref.read(settingsProvider);
     final snaps = ref.read(snapshotsProvider).value ?? const {};
-    final shown = {
-      for (final id in s.visibleProviders)
-        if (snaps[id] != null) id: snaps[id]!,
-    };
+    final shown = _shown(s, snaps);
     return Mori(
       stage: moriStageFor(shown.values),
       summary: moriSummary(
@@ -817,17 +818,6 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     final settings = ref.read(settingsProvider);
     final snaps = ref.read(snapshotsProvider).value ?? const {};
     t.setTooltip(trayTooltip(snaps, settings.visibleProviders));
-  }
-
-  /// Keeps the minutes left in the tray menu current while alerts are
-  /// paused.
-  Timer? _muteTicker;
-  void _syncMuteTicker(DateTime? until) {
-    _muteTicker?.cancel();
-    _muteTicker = until == null
-        ? null
-        : Timer.periodic(const Duration(seconds: 20), (_) => _updateTray());
-    _updateTray();
   }
 
   /// What the widget's and the tray's menus are built from (see
@@ -906,7 +896,6 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     WidgetsBinding.instance.removeObserver(this);
     _windowRetry?.cancel();
     _idleTimer?.cancel();
-    _muteTicker?.cancel();
     _tray?.dispose();
     _window?.dispose();
     super.dispose();
@@ -925,10 +914,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       if (snaps == null) return;
       final s = ref.read(settingsProvider);
       final r = _reactions.update(
-        {
-          for (final id in s.visibleProviders)
-            if (snaps[id] != null) id: snaps[id]!,
-        },
+        _shown(s, snaps),
         ref.read(clockProvider)().toUtc(),
         // No reactions nobody would see, or to changes made on purpose.
         suppressed:
@@ -978,7 +964,6 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         _maybeAutoUpdate();
         ref.read(alertMuteProvider.notifier).sync();
       });
-      ref.listen(alertMuteProvider, (_, until) => _syncMuteTicker(until));
     }
 
     if (widget.desktop) {
@@ -996,10 +981,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
 
     final providers = settings.visibleProviders;
     final snaps = ref.watch(snapshotsProvider).value ?? const {};
-    final shown = {
-      for (final id in providers)
-        if (snaps[id] != null) id: snaps[id]!,
-    };
+    final shown = _shown(settings, snaps);
     final stage = moriStageFor(shown.values);
     final summary = moriSummary(
       shown,

@@ -25,6 +25,14 @@ void main() {
     expect(t.find(ProviderId.claude, 'claude-sonnet-5-5-20261101'), isNotNull);
     expect(t.find(ProviderId.claude, 'claude-sonnet-5-5-mini'), isNull);
     expect(t.find(ProviderId.codex, 'claude-sonnet-5-5'), isNull);
+    // Same length as a dated id, but not `-` and eight digits.
+    expect(t.find(ProviderId.claude, 'claude-sonnet-5-5_20261101'), isNull);
+    expect(t.find(ProviderId.claude, 'claude-sonnet-5-5-2026110a'), isNull);
+    expect(t.find(ProviderId.claude, 'claude-sonnet-5-5-2026-110'), isNull);
+    expect(t.find(ProviderId.claude, 'claude-sonnet-5-5-٢٠٢٦١١٠١'), isNull);
+    expect(t.find(ProviderId.claude, 'claude-sonnet-5-5-202611011'), isNull);
+    expect(t.find(ProviderId.claude, 'claude-sonnet-5-'), isNull);
+    expect(t.find(ProviderId.claude, ''), isNull);
   });
 
   test('unknown model counts as unpriced tokens', () {

@@ -50,12 +50,20 @@ class ModelPrice {
     this.fast,
   });
 
-  bool matches(ProviderId p, String id) =>
-      p == provider &&
-      (id == model ||
-          (id.length == model.length + 9 &&
-              id.startsWith('$model-') &&
-              RegExp(r'^\d{8}$').hasMatch(id.substring(model.length + 1))));
+  /// Called for every log line read and every bucket priced, so it builds
+  /// no strings or patterns.
+  bool matches(ProviderId p, String id) {
+    if (p != provider) return false;
+    final n = model.length;
+    if (id.length == n) return id == model;
+    if (id.length != n + 9 || !id.startsWith(model)) return false;
+    if (id.codeUnitAt(n) != 0x2D /* - */ ) return false;
+    for (var i = n + 1; i < id.length; i++) {
+      final c = id.codeUnitAt(i);
+      if (c < 0x30 || c > 0x39) return false;
+    }
+    return true;
+  }
 
   /// Rates for [variant], or null when that variant has no known price.
   Rates? ratesFor(PriceVariant variant) => switch (variant) {
