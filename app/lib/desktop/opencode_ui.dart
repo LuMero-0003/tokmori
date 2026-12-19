@@ -149,15 +149,19 @@ class _OpenCodeKeyDialogState extends ConsumerState<OpenCodeKeyDialog> {
   }
 
   /// Keeps [key] (the one that was checked) and turns the service on, then
-  /// closes. Only once, and never after the dialog was closed.
+  /// closes. Only once, and never after the dialog was closed. While it
+  /// finishes, the dialog cannot be closed (no 취소, Esc or tap outside), so
+  /// its own close is the only one and pops nothing else.
   Future<void> _store(String key) async {
     if (_storing || _closed || !mounted) return;
-    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return;
-    _storing = true;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent) return;
+    final navigator = Navigator.of(context);
+    setState(() => _storing = true);
     final saved = ref.read(openCodeKeyProvider.notifier).save(key);
     if (!saved) {
-      _storing = false;
       setState(() {
+        _storing = false;
         _checking = false;
         _error = '키를 저장하지 못했어요.';
       });
@@ -170,7 +174,13 @@ class _OpenCodeKeyDialogState extends ConsumerState<OpenCodeKeyDialog> {
         .update(
           (s) => s.copyWith(enabled: {...s.enabled, ProviderId.opencodeGo}),
         );
-    if (mounted) Navigator.of(context).pop(true);
+    // Something else may have closed the dialog meanwhile (the app's own
+    // navigation): then there is nothing to pop.
+    if (route.isCurrent) {
+      navigator.pop(true);
+    } else if (route.isActive) {
+      navigator.removeRoute(route, true);
+    }
   }
 
   @override
@@ -184,6 +194,7 @@ class _OpenCodeKeyDialogState extends ConsumerState<OpenCodeKeyDialog> {
             result == OpenCodeGoCheck.failed);
     // Esc, a tap outside and 취소 all end the check at once.
     return PopScope<bool>(
+      canPop: !_storing,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) _close();
       },
@@ -245,10 +256,12 @@ class _OpenCodeKeyDialogState extends ConsumerState<OpenCodeKeyDialog> {
         ),
         actions: [
           TextButton(
-            onPressed: () {
-              _close();
-              Navigator.of(context).pop(false);
-            },
+            onPressed: _storing
+                ? null
+                : () {
+                    _close();
+                    Navigator.of(context).pop(false);
+                  },
             child: const Text('취소'),
           ),
           if (canKeepAnyway)

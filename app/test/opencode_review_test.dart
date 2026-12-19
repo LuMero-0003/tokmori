@@ -61,6 +61,18 @@ class _Server {
   });
 }
 
+/// Settings whose writes wait for [gate].
+class _SlowSettings extends SettingsNotifier {
+  _SlowSettings(this.gate);
+  final Completer<void> gate;
+
+  @override
+  Future<void> update(Settings Function(Settings s) change) async {
+    await gate.future;
+    return super.update(change);
+  }
+}
+
 void main() {
   late Directory dir;
   setUp(() => dir = Directory.systemTemp.createTempSync('tokmori_ocr_'));
@@ -72,6 +84,7 @@ void main() {
     WidgetTester t,
     _Server server, {
     Map<String, String> env = const {},
+    SettingsNotifier Function()? settings,
   }) async {
     t.view.physicalSize = const Size(900, 700);
     t.view.devicePixelRatio = 1;
@@ -92,6 +105,7 @@ void main() {
           secretCodecProvider.overrideWithValue(_XorCodec()),
           environmentProvider.overrideWithValue(env),
           userAgentProvider.overrideWithValue('tokenmori/test'),
+          if (settings != null) settingsProvider.overrideWith(settings),
         ],
         child: MaterialApp(
           theme: tokTheme(Brightness.light),
@@ -209,6 +223,49 @@ void main() {
       expect(c.read(openCodeKeyProvider).revision, before + 1);
       expect(c.read(openCodeKeyFileProvider).read().value, marker);
     });
+  });
+
+  testWidgets('review 2 I-3: closing while the save finishes never pops '
+      'the page below', (t) async {
+    final gate = Completer<void>();
+    final server = _Server([http.Response(usageBody(1), 200)]);
+    final c = await pumpReal(t, server, settings: () => _SlowSettings(gate));
+    // The dialog is opened from a page above the first one.
+    unawaited(
+      Navigator.of(t.element(find.text('open'))).push(
+        MaterialPageRoute<void>(
+          builder: (context) => Scaffold(
+            body: Column(
+              children: [
+                const Text('below'),
+                TextButton(
+                  onPressed: () => unawaited(showOpenCodeKeyDialog(context)),
+                  child: const Text('open'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await typeKey(t, marker);
+    await t.tap(find.text('확인하고 저장'));
+    await t.pump();
+    await t.pump();
+    expect(c.read(openCodeKeyProvider).saved, isNot(SavedKey.none));
+    // The settings write is still under way: every way out is tried.
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pump(const Duration(milliseconds: 20));
+    await t.tapAt(const Offset(5, 5));
+    await t.pump(const Duration(milliseconds: 20));
+    await t.tap(find.text('취소'), warnIfMissed: false);
+    await t.pump(const Duration(milliseconds: 20));
+    gate.complete();
+    await t.pumpAndSettle();
+    expect(find.byType(OpenCodeKeyDialog), findsNothing);
+    expect(find.text('below'), findsOneWidget, reason: 'page below kept');
+    expect(c.read(settingsProvider).enabled, contains(ProviderId.opencodeGo));
   });
 
   group('I-1: no key text in diagnostics', () {
