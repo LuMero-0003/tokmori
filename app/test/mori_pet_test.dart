@@ -206,6 +206,59 @@ void main() {
     expect(t.binding.hasScheduledFrame, isFalse);
   });
 
+  Future<void> lifecycle(WidgetTester t, List<AppLifecycleState> states) async {
+    for (final s in states) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+  }
+
+  const hideStates = [AppLifecycleState.inactive, AppLifecycleState.hidden];
+  const showStates = [AppLifecycleState.inactive, AppLifecycleState.resumed];
+
+  testWidgets('hidden (app lifecycle, before any rebuild): petting, its '
+      'sound and its line stop at once; nothing shows on return', (t) async {
+    addTearDown(
+      () => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed),
+    );
+    final sound = FakeSound();
+    await t.pumpWidget(host(mori(sound)));
+    final g = await down(t);
+    await t.pump(const Duration(milliseconds: 100));
+    await lifecycle(t, hideStates);
+    expect(sound.calls, ['play 0', 'stop'], reason: 'at once, no rebuild');
+    await g.up();
+    // Timers would run on while hidden; nothing must come of them.
+    await t.binding.delayed(const Duration(seconds: 2));
+    expect(sound.calls, ['play 0', 'stop']);
+    await lifecycle(t, showStates);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(hand(), findsNothing);
+    expect(find.text('헤헤, 고마워요'), findsNothing);
+  });
+
+  testWidgets('hidden (app lifecycle): an open bubble goes, typing stops', (
+    t,
+  ) async {
+    addTearDown(
+      () => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed),
+    );
+    final sound = FakeSound();
+    await t.pumpWidget(host(mori(sound)));
+    await t.tap(
+      find
+          .descendant(of: find.byType(Mori), matching: find.byType(Image))
+          .first,
+    );
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
+    await lifecycle(t, hideStates);
+    await t.binding.delayed(const Duration(seconds: 1));
+    await lifecycle(t, showStates);
+    await t.pump();
+    expect(find.text('Codex 87%'), findsNothing);
+  });
+
   testWidgets('reduced motion: the hand and the sound, Mori not squashed', (
     t,
   ) async {

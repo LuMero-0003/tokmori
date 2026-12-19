@@ -246,6 +246,11 @@ class _MoriState extends State<Mori>
   /// Ends petting [MoriPet.settle] after the last pat.
   Timer? _petOver;
 
+  /// The window is hidden or the app paused (app lifecycle): no timers,
+  /// no sound, no bubble until it is back. Frames stop then, so this
+  /// cannot wait for TickerMode to reach Mori through a rebuild.
+  bool _suspended = false;
+
   /// How long the bubble stays once typed.
   Duration _hold = Duration.zero;
   bool _hovered = false;
@@ -270,6 +275,9 @@ class _MoriState extends State<Mori>
     super.initState();
     _ticker = createTicker(_onTick);
     WidgetsBinding.instance.addObserver(this);
+    _suspended = _hiddenStates.contains(
+      WidgetsBinding.instance.lifecycleState,
+    );
     final m = widget.manifest ?? MoriSprites.manifest;
     if (m != null) _motion = _makeMotion(m);
   }
@@ -358,6 +366,7 @@ class _MoriState extends State<Mori>
         m != null &&
         !_reduced &&
         _petFrame == null &&
+        !_suspended &&
         TickerMode.valuesOf(context).enabled;
     if (!run || m.walking) {
       _wake?.cancel();
@@ -444,7 +453,7 @@ class _MoriState extends State<Mori>
     if (widget.petLine == null || e.buttons & kSecondaryMouseButton == 0) {
       return;
     }
-    if (!TickerMode.valuesOf(context).enabled) return;
+    if (_suspended || !TickerMode.valuesOf(context).enabled) return;
     _petHeld = true;
     _pat();
   }
@@ -483,7 +492,7 @@ class _MoriState extends State<Mori>
     _petOver = null;
     _petSound = 0;
     final line = widget.petLine;
-    if (line == null || !mounted) return;
+    if (line == null || !mounted || _suspended) return;
     _reactionDelay?.cancel();
     _userOpened = true;
     _userAt = DateTime.now();
@@ -507,10 +516,29 @@ class _MoriState extends State<Mori>
     }
   }
 
+  static const _hiddenStates = {
+    AppLifecycleState.hidden,
+    AppLifecycleState.paused,
+    AppLifecycleState.detached,
+  };
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // The window lost focus or was hidden: a held button is let go.
+    // The window lost focus (still visible) or was hidden: a held button
+    // is let go.
     if (state != AppLifecycleState.resumed) _petUp();
+    if (!mounted) return;
+    if (_hiddenStates.contains(state)) {
+      if (_suspended) return;
+      // Hidden: everything stops now, nothing replays on return.
+      _suspended = true;
+      _cancelPet();
+      _closeBubble(now: true);
+      _syncTicker();
+    } else if (_suspended) {
+      _suspended = false;
+      _syncTicker();
+    }
   }
 
   /// The summary, on click, Enter or Space. Already open: the text is
@@ -532,7 +560,7 @@ class _MoriState extends State<Mori>
   }
 
   void _onSay(MoriSay say) {
-    if (!TickerMode.valuesOf(context).enabled) return;
+    if (_suspended || !TickerMode.valuesOf(context).enabled) return;
     if (say.userAsked) {
       _reactionDelay?.cancel();
       _userOpened = true;
@@ -554,7 +582,7 @@ class _MoriState extends State<Mori>
   /// user's own summary always wins.
   void _scheduleReaction(MoriReaction r) {
     _reactionDelay?.cancel();
-    if (!TickerMode.valuesOf(context).enabled) return;
+    if (_suspended || !TickerMode.valuesOf(context).enabled) return;
     _reactionDelay = Timer(Motion.change, () {
       if (!mounted || (_userOpened && _bubble.isShowing)) return;
       _open(r.text, r.icon, const Duration(milliseconds: 1600));
@@ -583,6 +611,7 @@ class _MoriState extends State<Mori>
     String? extra,
     bool asked = false,
   }) {
+    if (_suspended) return;
     _bubbleTimer?.cancel();
     final up =
         _bubble.isShowing && _bubbleAnim.status != AnimationStatus.reverse;
