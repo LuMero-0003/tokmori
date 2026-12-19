@@ -313,6 +313,21 @@ void main() {
     expect(sound.calls.last, 'play 0');
   });
 
+  testWidgets('the melody starts over exactly 600 ms after the last pat', (
+    t,
+  ) async {
+    final sound = FakeSound();
+    await t.pumpWidget(host(mori(sound)));
+    await click(t);
+    await t.pump(const Duration(milliseconds: 590));
+    await click(t);
+    expect(sound.calls.last, 'play 1', reason: 'before 600 ms: goes on');
+    await t.pump(const Duration(milliseconds: 610));
+    await click(t);
+    expect(sound.calls.last, 'play 0', reason: 'after 600 ms: over');
+    await t.pump(const Duration(seconds: 2));
+  });
+
   testWidgets('TickerMode off with a bubble up: it goes without hiding the '
       'overlay during the build', (t) async {
     final sound = FakeSound();

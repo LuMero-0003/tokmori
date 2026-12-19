@@ -170,5 +170,11 @@ void main() {
       at: 25.0,
       halfWidth: 5.0,
     ));
+    // Pushed against an edge, Mori far off: the tail stops at the corner.
+    expect((await at(const Offset(20, 140))).lastTail, (
+      side: AxisDirection.down,
+      at: 17.0,
+      halfWidth: 5.0,
+    ));
   });
 }

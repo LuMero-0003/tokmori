@@ -567,6 +567,32 @@ void main() {
     handle.dispose();
   });
 
+  testWidgets('the painted tail follows a walking Mori', (t) async {
+    // Seed 5 walks right through the whole bubble's time.
+    await t.pumpWidget(
+      host(mori(stage: MoriStage.calm, summary: 'Codex 87%', seed: 5)),
+    );
+    await t.pump(const Duration(seconds: 3));
+    await t.tap(find.byType(Image));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    final xs = <double>{};
+    for (var i = 0; i < 14; i++) {
+      final bubble = t.getRect(find.byType(TailedBubble));
+      final sprite = t.getRect(find.byType(Image));
+      final tail = t
+          .renderObject<RenderTailedBubble>(find.byType(TailedBubble))
+          .lastTail!;
+      expect(tail.side, AxisDirection.down);
+      final want = sprite.center.dx - bubble.left;
+      final lo = 12 + tail.halfWidth, hi = bubble.width - lo;
+      expect(tail.at, closeTo(want.clamp(lo, hi), 0.5), reason: 'step $i');
+      xs.add(sprite.left.roundToDouble());
+      await t.pump(const Duration(milliseconds: 250));
+    }
+    expect(xs.length, greaterThan(5), reason: 'Mori walked: $xs');
+  });
+
   testWidgets('the bubble stays inside the widget window', (t) async {
     t.view.physicalSize = const Size(320, 120);
     t.view.devicePixelRatio = 1;

@@ -37,6 +37,19 @@ void main() {
     expect(letterEnds('볼 빵빵'), [1, 2, 3, 4]);
   });
 
+  test('letters are whole graphemes, never part of one', () {
+    // Hangul written as jamo (ᄇ ᅩ ᆯ = 볼): one letter of three units.
+    expect(letterEnds('\u1107\u1169\u11AF \u1107'), [3, 4, 5]);
+    // A letter with a combining accent.
+    expect(letterEnds('e\u0301a'), [2, 3]);
+    // A character outside the BMP (a surrogate pair).
+    expect(letterEnds('a\u{1F439}b'), [1, 3, 4]);
+    // A flag (two regional indicators, four units).
+    expect(letterEnds('\u{1F1F0}\u{1F1F7}!'), [4, 5]);
+    // A ZWJ sequence (family: man, ZWJ, woman, ZWJ, girl).
+    expect(letterEnds('\u{1F468}\u200D\u{1F469}\u200D\u{1F467}.'), [8, 9]);
+  });
+
   test('typed text breaks where the whole text wraps', () {
     expect(typedWithBreaks('abc def ghi', 5, [4, 8]), 'abc \nd');
     expect(typedWithBreaks('abc def ghi', 4, [4, 8]), 'abc ');

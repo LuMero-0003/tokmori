@@ -36,6 +36,7 @@ void main() {
       ...MoriLines.full,
       ...MoriLines.easing,
       ...MoriLines.poked,
+      ...MoriLines.petted,
     ];
     final emoji = RegExp(
       r'[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}]',
