@@ -23,6 +23,17 @@ final httpClientProvider = Provider<http.Client>((ref) {
   return client;
 });
 
+/// Where a DeepSeek key may be stored (see [DeepSeekKeySource]).
+final deepSeekKeysProvider = Provider<DeepSeekKeySource>(
+  (ref) => DeepSeekKeySource(homeDir: ref.watch(homeDirProvider)),
+);
+
+/// A DeepSeek setup exists on this PC (base URL, Codex table or the
+/// variable name); no key is read for this. Invalidate to look again.
+final deepSeekHintProvider = Provider<bool>(
+  (ref) => ref.watch(deepSeekKeysProvider).hasHint(),
+);
+
 final collectorsProvider = Provider<List<UsageCollector>>((ref) {
   final client = ref.watch(httpClientProvider);
   final home = ref.watch(homeDirProvider);
@@ -31,8 +42,120 @@ final collectorsProvider = Provider<List<UsageCollector>>((ref) {
     ClaudeCollector(client: client, run: run, homeDir: home),
     CodexCollector(client: client, run: run, homeDir: home),
     AntigravityCollector(run: run),
+    DeepSeekCollector(
+      client: client,
+      keys: ref.watch(deepSeekKeysProvider),
+      // Checked again on every fetch: off or no consent, no key is read.
+      allowed: () {
+        final s = ref.read(settingsProvider);
+        return s.deepseekConsent && s.enabled.contains(ProviderId.deepseek);
+      },
+    ),
   ];
 });
+
+/// One collection for a service that is off, so settings can say whether
+/// it is connected. Not for DeepSeek (its key needs consent): null.
+final connectionProbeProvider = FutureProvider.autoDispose
+    .family<ProviderSnapshot?, ProviderId>((ref, id) async {
+      if (id == ProviderId.deepseek) return null;
+      final collector = ref
+          .watch(collectorsProvider)
+          .where((c) => c.id == id)
+          .firstOrNull;
+      return collector?.collect();
+    });
+
+/// The providers the first-run check asks (DeepSeek never: it needs the
+/// user's consent first).
+const firstRunProbed = [
+  ProviderId.claude,
+  ProviderId.codex,
+  ProviderId.antigravity,
+];
+
+/// Which of [probed] stay on after the first check: a provider is off only
+/// when its collector positively saw that the tool or sign-in is missing.
+/// No answer, an error or a network failure keeps it on (offline must not
+/// leave an empty app).
+Set<ProviderId> firstRunEnabled(
+  Map<ProviderId, ProviderSnapshot> results,
+  Iterable<ProviderId> probed,
+) => {
+  for (final id in probed)
+    if (results[id]?.status
+        case null ||
+            SnapshotStatus.ok ||
+            SnapshotStatus.stale ||
+            SnapshotStatus.error ||
+            SnapshotStatus.rejected)
+      id,
+};
+
+/// How long the first-run check waits for the slowest provider.
+final firstRunTimeoutProvider = Provider<Duration>(
+  (ref) => const Duration(seconds: 20),
+);
+
+/// True while the first-run connection check runs (fresh install only).
+/// The poller's first results are the probe; when each probed provider
+/// answered, or after [firstRunTimeoutProvider], the providers found
+/// missing are turned off and the check is saved as done.
+class FirstRunCheck extends Notifier<bool> {
+  Timer? _timer;
+  StreamSubscription<Map<ProviderId, ProviderSnapshot>>? _sub;
+
+  @override
+  bool build() {
+    if (ref.read(settingsProvider).providersChecked) return false;
+    final poller = ref.read(pollerProvider);
+    _timer = Timer(ref.read(firstRunTimeoutProvider), _finish);
+    _sub = poller.stream.listen((m) {
+      if (firstRunProbed.every(m.containsKey)) _finish();
+    });
+    ref.onDispose(_stop);
+    // Answers that came before this check started.
+    scheduleMicrotask(() {
+      if (firstRunProbed.every(poller.current.containsKey)) _finish();
+    });
+    return true;
+  }
+
+  void _stop() {
+    _timer?.cancel();
+    _timer = null;
+    unawaited(_sub?.cancel());
+    _sub = null;
+  }
+
+  void _finish() {
+    if (!ref.mounted || !state) return;
+    _stop();
+    final keep = firstRunEnabled(
+      ref.read(pollerProvider).current,
+      firstRunProbed,
+    );
+    state = false;
+    unawaited(
+      ref
+          .read(settingsProvider.notifier)
+          .update(
+            (s) => s.copyWith(
+              // A choice the user made meanwhile is kept.
+              enabled: {
+                for (final id in s.enabled)
+                  if (!firstRunProbed.contains(id) || keep.contains(id)) id,
+              },
+              providersChecked: true,
+            ),
+          ),
+    );
+  }
+}
+
+final firstRunProvider = NotifierProvider<FirstRunCheck, bool>(
+  FirstRunCheck.new,
+);
 
 /// The running poller. Starts collecting as soon as it is first read and
 /// follows the poll interval and enabled providers in the settings.

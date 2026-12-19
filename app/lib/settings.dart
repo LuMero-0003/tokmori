@@ -54,6 +54,17 @@ class Settings {
   /// (only while the statistics page is open).
   final bool statsEnabled;
 
+  /// The first-run connection check is done (or was never needed: a file
+  /// saved before 0.3.0 reads as true). False only for a fresh install.
+  final bool providersChecked;
+
+  /// The user agreed that the app reads the DeepSeek API key stored on
+  /// this PC. Turning DeepSeek off clears it.
+  final bool deepseekConsent;
+
+  /// The dashboard's "DeepSeek을 연결할 수 있어요" notice was closed.
+  final bool deepseekHintDismissed;
+
   const Settings({
     this.pollMinutes = 5,
     this.thresholds = const [80, 95],
@@ -76,6 +87,9 @@ class Settings {
     this.skippedVersion,
     this.closeToWidget = true,
     this.statsEnabled = true,
+    this.providersChecked = true,
+    this.deepseekConsent = false,
+    this.deepseekHintDismissed = false,
   });
 
   Settings copyWith({
@@ -96,6 +110,9 @@ class Settings {
     Object? skippedVersion = _unset,
     bool? closeToWidget,
     bool? statsEnabled,
+    bool? providersChecked,
+    bool? deepseekConsent,
+    bool? deepseekHintDismissed,
   }) => Settings(
     pollMinutes: pollMinutes ?? this.pollMinutes,
     thresholds: thresholds ?? this.thresholds,
@@ -116,6 +133,9 @@ class Settings {
         : skippedVersion as String?,
     closeToWidget: closeToWidget ?? this.closeToWidget,
     statsEnabled: statsEnabled ?? this.statsEnabled,
+    providersChecked: providersChecked ?? this.providersChecked,
+    deepseekConsent: deepseekConsent ?? this.deepseekConsent,
+    deepseekHintDismissed: deepseekHintDismissed ?? this.deepseekHintDismissed,
   );
 
   /// Providers to show, in the fixed display order.
@@ -142,6 +162,9 @@ class Settings {
     if (skippedVersion != null) 'skippedVersion': skippedVersion,
     'closeToWidget': closeToWidget,
     'statsEnabled': statsEnabled,
+    'providersChecked': providersChecked,
+    'deepseekConsent': deepseekConsent,
+    'deepseekHintDismissed': deepseekHintDismissed,
   };
 
   factory Settings.fromJson(Map<String, dynamic> json) {
@@ -160,12 +183,12 @@ class Settings {
         : d.thresholds;
     final rawEnabled = json['enabled'];
     final enabled = rawEnabled is List
-        ? {
+        ? <ProviderId>{
             for (final e in rawEnabled)
               if (e is String && ProviderId.values.asNameMap()[e] != null)
                 ProviderId.values.asNameMap()[e]!,
           }
-        : d.enabled;
+        : {...d.enabled};
     final rawBounds = json['bounds'];
     final bounds = <String, List<double>>{};
     if (rawBounds is Map) {
@@ -177,6 +200,9 @@ class Settings {
       }
     }
     final skipped = json['skippedVersion'];
+    final consent = flag(json['deepseekConsent'], d.deepseekConsent);
+    // DeepSeek's key is never read without consent.
+    if (!consent) enabled.remove(ProviderId.deepseek);
 
     return Settings(
       pollMinutes: poll is int && allowedPollMinutes.contains(poll)
@@ -207,6 +233,13 @@ class Settings {
       skippedVersion: skipped is String ? skipped : null,
       closeToWidget: flag(json['closeToWidget'], d.closeToWidget),
       statsEnabled: flag(json['statsEnabled'], d.statsEnabled),
+      // Missing in files saved before 0.3.0: those users are never probed.
+      providersChecked: flag(json['providersChecked'], true),
+      deepseekConsent: consent,
+      deepseekHintDismissed: flag(
+        json['deepseekHintDismissed'],
+        d.deepseekHintDismissed,
+      ),
     );
   }
 
@@ -230,7 +263,10 @@ class Settings {
       other.updatePolicy == updatePolicy &&
       other.skippedVersion == skippedVersion &&
       other.closeToWidget == closeToWidget &&
-      other.statsEnabled == statsEnabled;
+      other.statsEnabled == statsEnabled &&
+      other.providersChecked == providersChecked &&
+      other.deepseekConsent == deepseekConsent &&
+      other.deepseekHintDismissed == deepseekHintDismissed;
 
   @override
   int get hashCode => Object.hash(
@@ -253,6 +289,9 @@ class Settings {
     skippedVersion,
     closeToWidget,
     statsEnabled,
+    providersChecked,
+    deepseekConsent,
+    deepseekHintDismissed,
   );
 }
 
@@ -355,8 +394,13 @@ String? readStringPref(SharedPreferences prefs, String key) {
   return null;
 }
 
-/// Saved settings, or defaults when missing or unreadable.
+/// Saved settings, or defaults when missing or unreadable. Only a missing
+/// file (a fresh install) starts the first-run connection check.
 Settings readSettings(SharedPreferences prefs) {
+  // A value of the wrong type was still saved once: not a fresh install.
+  if (!prefs.containsKey(settingsKey)) {
+    return const Settings(providersChecked: false);
+  }
   final raw = readStringPref(prefs, settingsKey);
   if (raw == null) return const Settings();
   try {

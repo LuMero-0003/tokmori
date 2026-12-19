@@ -2,6 +2,7 @@ import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:tokmori/shared/provider_meta.dart';
 import 'package:tokmori/app_state.dart';
 import 'package:tokmori/desktop/widget_page.dart';
 import 'package:tokmori/shared/refresh_glyph.dart';
@@ -14,7 +15,7 @@ import 'support/fixtures.dart';
 Future<void> pumpWidgetPage(
   WidgetTester t,
   Map<ProviderId, ProviderSnapshot> snaps, {
-  List<ProviderId> providers = ProviderId.values,
+  List<ProviderId> providers = limitProviderIds,
   Size size = const Size(320, 120),
   ValueChanged<ProviderId>? onRingTap,
   VoidCallback? onResetTap,
@@ -187,7 +188,7 @@ void main() {
     expect(rings, [ProviderId.codex]);
 
     // Vertical centre of the window: 60.
-    for (final id in ProviderId.values) {
+    for (final id in limitProviderIds) {
       final ring = find.descendant(
         of: find.byKey(ValueKey(id)),
         matching: find.byType(UsageRing),

@@ -32,7 +32,7 @@ String updatedLine(Iterable<ProviderSnapshot> snaps, DateTime now) {
   if (ok != null) return updatedAgoText(ok, now);
   DateTime? cached;
   for (final s in snaps) {
-    if (s.windows.isEmpty) continue;
+    if (!s.hasValues) continue;
     if (cached == null || s.fetchedAt.isAfter(cached)) cached = s.fetchedAt;
   }
   if (cached == null) return '갱신 대기 중';
@@ -61,16 +61,25 @@ class DashboardPage extends ConsumerWidget {
     super.key,
     this.onOpenSettings,
     this.onOpenStats,
-    this.providers = ProviderId.values,
+    this.providers = limitProviderIds,
     this.showRemaining = false,
     this.bottom,
     this.banner,
     this.bannerShown = false,
     this.onCardTap,
     this.captionRightInset = 0,
+    this.checking = false,
+    this.notice,
   });
 
   final VoidCallback? onOpenSettings;
+
+  /// The first-run connection check runs: a calm placeholder instead of
+  /// cards (no flash of error cards).
+  final bool checking;
+
+  /// Shown under the banner (the DeepSeek offer).
+  final Widget? notice;
 
   /// Opens the statistics page; null hides its button.
   final VoidCallback? onOpenStats;
@@ -120,21 +129,25 @@ class DashboardPage extends ConsumerWidget {
               onRefresh: () => ref.read(refreshingProvider.notifier).run(),
             ),
             ?banner,
+            ?notice,
             Expanded(
-              child: _Cards(
-                onCardTap: onCardTap,
-                providers: providers,
-                showRemaining: showRemaining,
-                compact: compact,
-                // Final card height: window minus header, bottom strip,
-                // padding and the banner (48 + 8) when it is shown.
-                ringBasis:
-                    size.height -
-                    (compact ? 52 : 64) -
-                    bottomHeight -
-                    16 -
-                    (bannerShown ? 56 : 0),
-              ),
+              child: checking
+                  ? const _Checking()
+                  : _Cards(
+                      onOpenSettings: onOpenSettings,
+                      onCardTap: onCardTap,
+                      providers: providers,
+                      showRemaining: showRemaining,
+                      compact: compact,
+                      // Final card height: window minus header, bottom strip,
+                      // padding and the banner (48 + 8) when it is shown.
+                      ringBasis:
+                          size.height -
+                          (compact ? 52 : 64) -
+                          bottomHeight -
+                          16 -
+                          (bannerShown ? 56 : 0),
+                    ),
             ),
             SizedBox(
               height: bottomHeight,
@@ -277,8 +290,42 @@ class _Header extends ConsumerWidget {
   }
 }
 
+/// "서비스를 확인하고 있어요" while the first-run check runs.
+class _Checking extends StatelessWidget {
+  const _Checking();
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = TokPalette.of(context);
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox.square(
+            dimension: 22,
+            child: CircularProgressIndicator(
+              strokeWidth: 2.5,
+              color: palette.mutedText,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '서비스를 확인하고 있어요',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: palette.mutedText,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _Cards extends ConsumerStatefulWidget {
   const _Cards({
+    this.onOpenSettings,
     this.onCardTap,
     required this.providers,
     required this.showRemaining,
@@ -291,6 +338,7 @@ class _Cards extends ConsumerStatefulWidget {
   final bool compact;
   final double ringBasis;
   final ValueChanged<ProviderId>? onCardTap;
+  final VoidCallback? onOpenSettings;
 
   @override
   ConsumerState<_Cards> createState() => _CardsState();
@@ -333,13 +381,34 @@ class _CardsState extends ConsumerState<_Cards> {
     final providers = widget.providers;
     if (providers.isEmpty) {
       return Center(
-        child: Text(
-          '설정에서 서비스를 켜 주세요',
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            color: palette.mutedText,
-          ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '연결된 서비스가 없어요',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+                color: palette.text,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '설정에서 서비스를 켜 주세요',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: palette.mutedText,
+              ),
+            ),
+            if (widget.onOpenSettings != null) ...[
+              const SizedBox(height: 12),
+              FilledButton.tonal(
+                onPressed: widget.onOpenSettings,
+                child: const Text('설정 열기'),
+              ),
+            ],
+          ],
         ),
       );
     }

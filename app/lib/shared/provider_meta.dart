@@ -5,6 +5,7 @@ String providerName(ProviderId id) => switch (id) {
   ProviderId.claude => 'Claude',
   ProviderId.codex => 'Codex',
   ProviderId.antigravity => 'Antigravity',
+  ProviderId.deepseek => 'DeepSeek',
 };
 
 /// The service's full name, shown when the short name is hovered. New
@@ -13,6 +14,7 @@ String providerFullName(ProviderId id) => switch (id) {
   ProviderId.claude => 'Claude Code',
   ProviderId.codex => 'ChatGPT Codex',
   ProviderId.antigravity => 'Gemini Antigravity',
+  ProviderId.deepseek => 'DeepSeek',
 };
 
 /// One-letter tag used in the desktop widget.
@@ -20,12 +22,15 @@ String providerInitial(ProviderId id) => switch (id) {
   ProviderId.claude => 'C',
   ProviderId.codex => 'X',
   ProviderId.antigravity => 'A',
+  ProviderId.deepseek => 'DS',
 };
 
 IconData providerIcon(ProviderId id) => switch (id) {
   ProviderId.claude => Icons.flare_rounded,
   ProviderId.codex => Icons.code_rounded,
   ProviderId.antigravity => Icons.public_rounded,
+  // A neutral icon: no DeepSeek logo or brand art.
+  ProviderId.deepseek => Icons.account_balance_wallet_outlined,
 };
 
 /// Name of the CLI the user has to install or run for [id].
@@ -33,7 +38,35 @@ String providerTool(ProviderId id) => switch (id) {
   ProviderId.claude => 'Claude Code',
   ProviderId.codex => 'Codex CLI',
   ProviderId.antigravity => 'agy CLI',
+  ProviderId.deepseek => 'DeepSeek API 키',
 };
+
+/// The services with usage limits (rings), in display order.
+const limitProviderIds = [
+  ProviderId.claude,
+  ProviderId.codex,
+  ProviderId.antigravity,
+];
+
+/// Providers that report a prepaid balance instead of usage limits: no
+/// ring, no percent, no alerts, no statistics.
+bool isBalanceProvider(ProviderId id) => id == ProviderId.deepseek;
+
+/// Providers that report usage limits, in display order.
+List<ProviderId> limitProviders(Iterable<ProviderId> ids) => [
+  for (final id in ids)
+    if (!isBalanceProvider(id)) id,
+];
+
+/// "¥110.00", "\$5.00", "12.00 EUR".
+String balanceAmount(String currency, String amount) => switch (currency) {
+  'CNY' => '¥$amount',
+  'USD' => '\$$amount',
+  _ => '$amount $currency',
+};
+
+/// "충전 100.00 · 무료 10.00".
+String balanceParts(Balance b) => '충전 ${b.toppedUp} · 무료 ${b.granted}';
 
 /// "방금 갱신", "3분 전 갱신", "2시간 전 갱신", "1일 전 갱신".
 String updatedAgoText(DateTime fetchedAt, DateTime now) {
@@ -62,10 +95,11 @@ class StatusCopy {
   String toString() => detail.isEmpty ? title : '$title · $detail';
 }
 
-/// Null for a fresh snapshot with limits.
+/// Null for a fresh snapshot with limits (or a balance that suffices).
 StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
-  final cached = s.windows.isNotEmpty;
+  final cached = s.hasValues;
   if (s.status == SnapshotStatus.ok) {
+    if (s.balanceAvailable == false) return _lowBalance;
     return cached
         ? null
         : const StatusCopy(
@@ -75,11 +109,21 @@ StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
           );
   }
   final reason = switch (s.status) {
+    SnapshotStatus.needsLogin when s.provider == ProviderId.deepseek =>
+      const StatusCopy('키를 찾지 못했어요', deepSeekKeyPlaces, Icons.key_rounded),
     SnapshotStatus.needsLogin => StatusCopy('로그인이 필요해요', switch (s.provider) {
       ProviderId.claude => 'Claude Code를 실행해 주세요',
       ProviderId.codex => 'Codex에 로그인해 주세요',
       ProviderId.antigravity => 'agy에 로그인해 주세요',
+      ProviderId.deepseek => '',
     }, Icons.login_rounded),
+    SnapshotStatus.rejected => const StatusCopy(
+      '키가 거절됐어요',
+      'API 키를 확인해 주세요',
+      Icons.key_off_rounded,
+    ),
+    SnapshotStatus.stale when s.provider == ProviderId.deepseek =>
+      const StatusCopy('갱신하지 못했어요', '잠시 후 다시 시도해요', Icons.history_rounded),
     SnapshotStatus.notInstalled => StatusCopy(
       '설치가 필요해요',
       '${providerTool(s.provider)}를 설치해 주세요',
@@ -95,7 +139,7 @@ StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
   if (!cached) return reason;
   // Last good values stay on the ring (grey); say how old and why.
   final why = s.status == SnapshotStatus.stale
-      ? (_runHint(s) ?? '')
+      ? (s.provider == ProviderId.deepseek ? reason.detail : _runHint(s) ?? '')
       : reason.toString();
   return StatusCopy(
     '이전 값 · ${updatedAgoText(s.fetchedAt, now)}',
@@ -103,6 +147,12 @@ StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
     s.status == SnapshotStatus.stale ? Icons.history_rounded : reason.icon,
   );
 }
+
+const _lowBalance = StatusCopy(
+  '잔액이 부족해요',
+  '충전하면 다시 쓸 수 있어요',
+  Icons.savings_outlined,
+);
 
 /// The collector's "run the CLI once" hint, the one message worth keeping.
 String? _runHint(ProviderSnapshot s) {

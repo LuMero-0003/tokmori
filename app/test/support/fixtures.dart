@@ -106,3 +106,20 @@ class FakeCollector implements UsageCollector {
     return snapshot;
   }
 }
+
+/// DeepSeek's balance (the documented example).
+ProviderSnapshot dsSnap({bool available = true}) => ProviderSnapshot(
+  provider: ProviderId.deepseek,
+  windows: const [],
+  fetchedAt: fixedNow.subtract(const Duration(minutes: 3)),
+  status: SnapshotStatus.ok,
+  balances: const [
+    Balance(
+      currency: 'CNY',
+      total: '110.00',
+      granted: '10.00',
+      toppedUp: '100.00',
+    ),
+  ],
+  balanceAvailable: available,
+);

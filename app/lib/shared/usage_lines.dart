@@ -18,6 +18,16 @@ String providerSummary(
 }) {
   final name = providerName(provider);
   if (snap == null) return '$name 사용량을 읽는 중이에요';
+  if (_readable(snap) && snap.balances.isNotEmpty) {
+    final amounts = [
+      for (final b in snap.balances) balanceAmount(b.currency, b.total),
+    ].join(' · ');
+    return [
+      '$name 잔액 $amounts',
+      if (snap.balanceAvailable == false) '잔액이 부족해요',
+      if (snap.status != SnapshotStatus.ok) '이전 값',
+    ].join(' · ');
+  }
   if (_readable(snap) && snap.windows.isNotEmpty) {
     return moriSummary({provider: snap}, now, showRemaining: showRemaining);
   }

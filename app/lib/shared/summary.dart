@@ -5,6 +5,14 @@ import 'usage_ring.dart';
 
 /// One tray tooltip line: "Claude 5시간 42% · 주간 55%".
 String providerLine(ProviderSnapshot s) {
+  if (s.balances.isNotEmpty) {
+    final parts = [
+      for (final b in s.balances) balanceAmount(b.currency, b.total),
+    ].join(' · ');
+    final low = s.balanceAvailable == false ? ' · 잔액 부족' : '';
+    final stale = s.status == SnapshotStatus.ok ? '' : ' (오래된 값)';
+    return '${providerName(s.provider)} $parts$low$stale';
+  }
   final sel = selectRings(s.windows);
   final parts = [
     for (final w in [sel.outer, sel.inner])

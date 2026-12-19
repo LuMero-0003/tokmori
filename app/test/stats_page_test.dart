@@ -133,6 +133,10 @@ void main() {
         statsDirProvider.overrideWithValue(dir),
         clockProvider.overrideWithValue(() => fixedNow),
         statsSummarizerProvider.overrideWithValue(inPlace),
+        // The settings page asks the services; never the real tools here.
+        collectorsProvider.overrideWithValue([
+          for (final s in allSnaps().values) FakeCollector(s),
+        ]),
       ],
     );
     addTearDown(container.dispose);

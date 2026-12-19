@@ -41,10 +41,15 @@ class MoriReactions {
   /// [suppressed] (hidden window, settings open, Mori off) only the sample
   /// is remembered.
   MoriReaction? update(
-    Map<ProviderId, ProviderSnapshot> shown,
+    Map<ProviderId, ProviderSnapshot> all,
     DateTime now, {
     bool suppressed = false,
   }) {
+    // A balance has no limits to react to.
+    final shown = {
+      for (final e in all.entries)
+        if (!isBalanceProvider(e.key)) e.key: e.value,
+    };
     final prev = _prev;
     _prev = shown;
     if (suppressed || prev == null) return null;

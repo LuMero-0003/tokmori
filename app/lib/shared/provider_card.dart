@@ -177,6 +177,8 @@ class _ProviderCardState extends State<ProviderCard>
     final sel = selectRings(snap?.windows ?? const []);
     final copy = snap == null ? null : statusCopy(snap, now);
     final hasValues = sel.outer != null;
+    // A prepaid balance (DeepSeek): amounts instead of a ring.
+    final balances = snap?.balances ?? const <Balance>[];
     final plan = planDisplayName(snap?.plan);
 
     final title = Text.rich(
@@ -204,7 +206,41 @@ class _ProviderCardState extends State<ProviderCard>
     // The ring slot keeps its size in every state.
     final Widget ringSlot;
     final String slotKey;
-    if (snap == null) {
+    if (balances.isNotEmpty) {
+      slotKey = 'balance';
+      ringSlot = SizedBox.square(
+        dimension: widget.ringSize,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              '잔액',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: palette.mutedText,
+              ),
+            ),
+            const SizedBox(height: 4),
+            for (final b in balances)
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  balanceAmount(b.currency, b.total),
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: balances.length > 1
+                        ? widget.ringSize / 7
+                        : widget.ringSize / 5,
+                    fontWeight: FontWeight.w800,
+                    color: stale ? palette.mutedText : palette.text,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    } else if (snap == null) {
       slotKey = 'loading';
       ringSlot = UsageRing(
         selection: const RingSelection(),
@@ -245,7 +281,36 @@ class _ProviderCardState extends State<ProviderCard>
     }
 
     final rows = <Widget>[];
-    if (snap == null) {
+    if (balances.isNotEmpty) {
+      for (final b in balances) {
+        rows.add(
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Text(
+              balanceParts(b),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                height: 18 / 13,
+                fontWeight: FontWeight.w600,
+                color: palette.mutedText,
+              ),
+            ),
+          ),
+        );
+      }
+      if (copy != null) {
+        rows.add(
+          _pulsed(
+            _StatusLine(
+              icon: copy.icon,
+              title: copy.title,
+              detail: copy.detail,
+            ),
+          ),
+        );
+      }
+    } else if (snap == null) {
       rows.add(
         _StatusLine(
           icon: Icons.hourglass_empty_rounded,

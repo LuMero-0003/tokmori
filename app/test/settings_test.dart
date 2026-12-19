@@ -17,7 +17,15 @@ void main() {
     expect(s.widgetLocked, isFalse);
     expect(s.showMori, isTrue);
     expect(s.showRemaining, isFalse);
-    expect(s.enabled, ProviderId.values.toSet());
+    // DeepSeek needs consent first.
+    expect(s.enabled, {
+      ProviderId.claude,
+      ProviderId.codex,
+      ProviderId.antigravity,
+    });
+    expect(s.providersChecked, isTrue);
+    expect(s.deepseekConsent, isFalse);
+    expect(s.deepseekHintDismissed, isFalse);
     expect(s.lastMode, WindowMode.dashboard);
     expect(s.bounds, isEmpty);
     expect(s.updatePolicy, UpdatePolicy.auto);

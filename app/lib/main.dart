@@ -13,6 +13,7 @@ import 'package:tokmori_core/tokmori_core.dart';
 
 import 'app_state.dart';
 import 'desktop/dashboard_page.dart';
+import 'desktop/deepseek_ui.dart';
 import 'desktop/native_shell.dart';
 import 'desktop/notifier.dart';
 import 'desktop/settings_page.dart';
@@ -1005,6 +1006,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
                 bannerShown: bannerShown(ref.watch(updateProvider)),
                 onOpenSettings: _openSettings,
                 onOpenStats: settings.statsEnabled ? _openStats : null,
+                checking: ref.watch(firstRunProvider),
+                notice: const DeepSeekNotice(),
               ),
             ),
           );

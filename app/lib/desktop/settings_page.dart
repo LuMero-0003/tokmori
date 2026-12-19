@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+import '../app_state.dart';
 import '../settings.dart';
+import 'deepseek_ui.dart';
 import '../shared/motion.dart';
 import '../shared/provider_meta.dart';
 import '../shared/theme.dart';
@@ -220,13 +222,21 @@ class SettingsPage extends ConsumerWidget {
           ]),
           section('서비스', [
             for (final id in ProviderId.values)
-              toggle(providerName(id), s.enabled.contains(id), (on) {
-                change((s) {
-                  final next = {...s.enabled};
-                  on ? next.add(id) : next.remove(id);
-                  return s.copyWith(enabled: next);
-                });
-              }),
+              _ServiceRow(
+                provider: id,
+                on: s.enabled.contains(id),
+                onChanged: (on) {
+                  if (id == ProviderId.deepseek) {
+                    on ? turnDeepSeekOn(context, ref) : turnDeepSeekOff(ref);
+                    return;
+                  }
+                  change((s) {
+                    final next = {...s.enabled};
+                    on ? next.add(id) : next.remove(id);
+                    return s.copyWith(enabled: next);
+                  });
+                },
+              ),
           ]),
           section('알림', [
             toggle(
@@ -425,6 +435,126 @@ Future<void> confirmClearStats(BuildContext context, WidgetRef ref) async {
     stderr.writeln('stats: clear failed (${e.osError?.message})');
     messenger?.showSnackBar(
       const SnackBar(content: Text('일부 파일을 지우지 못했어요. 잠시 뒤 다시 시도해 주세요')),
+    );
+  }
+}
+
+/// The connection status under a service's name in settings.
+String connectionLabel(
+  ProviderId id,
+  ProviderSnapshot? snap, {
+  bool on = true,
+  bool hint = false,
+}) {
+  if (id == ProviderId.deepseek && !on) {
+    // Never fetched while off: only whether a setup exists is known.
+    return hint ? '연결할 수 있어요' : '설정을 찾지 못했어요';
+  }
+  if (snap == null) return '확인하고 있어요';
+  return switch (snap.status) {
+    SnapshotStatus.ok => '연결됨',
+    SnapshotStatus.stale when snap.hasValues => '연결됨 · 이전 값',
+    SnapshotStatus.notInstalled => '설치가 필요해요',
+    SnapshotStatus.needsLogin when id == ProviderId.deepseek => '키를 찾지 못했어요',
+    SnapshotStatus.needsLogin => '로그인이 필요해요',
+    SnapshotStatus.rejected => '키가 거절됐어요',
+    SnapshotStatus.stale || SnapshotStatus.error => '확인하지 못했어요',
+  };
+}
+
+class _ServiceRow extends ConsumerWidget {
+  const _ServiceRow({
+    required this.provider,
+    required this.on,
+    required this.onChanged,
+  });
+
+  final ProviderId provider;
+  final bool on;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final palette = TokPalette.of(context);
+    final balance = isBalanceProvider(provider);
+    final live = ref.watch(snapshotsProvider).value?[provider];
+    // A service that is off is asked once while settings are open
+    // (DeepSeek never: its key is read only with consent).
+    final snap =
+        live ??
+        (balance ? null : ref.watch(connectionProbeProvider(provider)).value);
+    final label = connectionLabel(
+      provider,
+      on || !balance ? snap : null,
+      on: on,
+      hint: balance && ref.watch(deepSeekHintProvider),
+    );
+    final small = TextStyle(
+      fontSize: 12,
+      height: 16 / 12,
+      fontWeight: FontWeight.w600,
+      color: palette.mutedText,
+    );
+    return MergeSemantics(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () => onChanged(!on),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 52),
+          child: Row(
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            providerName(provider),
+                            style: const TextStyle(
+                              fontSize: 14,
+                              height: 20 / 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (balance) ...[
+                            const SizedBox(width: 6),
+                            DecoratedBox(
+                              decoration: BoxDecoration(
+                                border: Border.all(color: palette.divider),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5,
+                                ),
+                                child: Text('실험적', style: small),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      Text(
+                        balance && on ? '$label · 잔액만 보여요' : label,
+                        style: small,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              ExcludeFocus(
+                child: Switch(
+                  key: ValueKey('switch-${provider.name}'),
+                  value: on,
+                  onChanged: onChanged,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

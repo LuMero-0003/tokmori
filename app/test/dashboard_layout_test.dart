@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:tokmori/shared/provider_meta.dart';
 import 'package:tokmori/app_state.dart';
 import 'package:tokmori/desktop/dashboard_page.dart';
 import 'package:tokmori/shared/provider_card.dart';
@@ -101,7 +102,7 @@ void main() {
     for (final n in [1, 2, 3]) {
       for (final banner in [false, true]) {
         testWidgets('dashboard $size with $n cards, banner $banner', (t) async {
-          final providers = ProviderId.values.take(n).toList();
+          final providers = limitProviderIds.take(n).toList();
           await pumpDashboard(t, size, providers, banner: banner);
           expect(t.takeException(), isNull, reason: 'no overflow');
           final cards = find.byType(ProviderCard);
@@ -149,7 +150,7 @@ void main() {
           await pumpDashboard(
             t,
             size,
-            ProviderId.values,
+            limitProviderIds,
             banner: true,
             mori: true,
             textScale: scale,
@@ -180,7 +181,7 @@ void main() {
     t,
   ) async {
     const size = Size(2560, 1440);
-    await pumpDashboard(t, size, ProviderId.values);
+    await pumpDashboard(t, size, limitProviderIds);
     final cards = find.byType(ProviderCard);
     final card = t.getRect(cards.first);
     final ring = t.getSize(find.byType(UsageRing).first).width;
@@ -196,7 +197,7 @@ void main() {
     final area = t.getRect(find.byType(SingleChildScrollView));
     expect(card.center.dy, closeTo(area.center.dy, 1));
     // The default window keeps its full-height cards.
-    await pumpDashboard(t, const Size(900, 560), ProviderId.values);
+    await pumpDashboard(t, const Size(900, 560), limitProviderIds);
     final small = t.getRect(find.byType(ProviderCard).first);
     final smallArea = t.getRect(find.byType(SingleChildScrollView));
     expect(small.height, closeTo(smallArea.height - 16, 0.5));
@@ -205,7 +206,7 @@ void main() {
   testWidgets('resizing snaps the rings: no fill animation runs again', (
     t,
   ) async {
-    await pumpDashboard(t, const Size(900, 560), ProviderId.values);
+    await pumpDashboard(t, const Size(900, 560), limitProviderIds);
     await t.pump(const Duration(seconds: 2));
     final small = t.getSize(find.byType(UsageRing).first).width;
     t.view.physicalSize = const Size(1600, 900);

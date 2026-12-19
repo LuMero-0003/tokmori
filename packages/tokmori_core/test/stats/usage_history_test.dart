@@ -37,6 +37,26 @@ void main() {
   });
   tearDown(() => tmp.deleteSync(recursive: true));
 
+  test('a balance (DeepSeek) is never written as usage', () {
+    final ds = ProviderSnapshot(
+      provider: ProviderId.deepseek,
+      windows: const [],
+      fetchedAt: t0,
+      status: SnapshotStatus.ok,
+      balances: const [
+        Balance(
+          currency: 'CNY',
+          total: '110.00',
+          granted: '10.00',
+          toppedUp: '100.00',
+        ),
+      ],
+      balanceAvailable: true,
+    );
+    expect(h.record(ds, t0), 0);
+    expect(Directory(h.dir).existsSync(), isFalse);
+  });
+
   test('writes a window when it changed or 10 minutes passed', () {
     expect(h.record(snap(5), t0), 2);
     expect(h.record(snap(5), t0.add(const Duration(minutes: 5))), 0);

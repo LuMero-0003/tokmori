@@ -34,6 +34,17 @@ import 'window_controller.dart' show widgetSize;
   return hot ?? any;
 }
 
+/// A balance for the widget's small tile: "¥110" from 100 up, else "¥9.50".
+String compactBalance(Balance b) {
+  final v = double.tryParse(b.total);
+  final text = v == null
+      ? b.total
+      : v.abs() >= 100
+      ? v.toStringAsFixed(0)
+      : v.toStringAsFixed(2);
+  return balanceAmount(b.currency, text);
+}
+
 /// "리셋 35분" for [widgetReset]; "" when there is none.
 String widgetCountdown(Iterable<ProviderSnapshot> snaps, DateTime now) {
   final pick = widgetReset(snaps);
@@ -57,6 +68,11 @@ abstract final class WidgetLayout {
   static const mori = 60.0;
   static const ringSlot = 50.0;
   static const ring = 46.0;
+
+  /// With four services (DeepSeek on): 40×4 still clears Mori and the
+  /// clock on the 296 wide card.
+  static const ringSlot4 = 40.0;
+  static const ring4 = 38.0;
   static const clock = 68.0;
   static const gap = 4.0;
 
@@ -73,7 +89,7 @@ abstract final class WidgetLayout {
 class WidgetPage extends ConsumerStatefulWidget {
   const WidgetPage({
     super.key,
-    this.providers = ProviderId.values,
+    this.providers = limitProviderIds,
     this.showRemaining = false,
     this.mori,
     this.onDoubleTap,
@@ -118,6 +134,8 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
     final reset = widgetReset(visible);
     final cached = reset != null && reset.owner.status != SnapshotStatus.ok;
     final n = widget.providers.length;
+    final slotW = n >= 4 ? WidgetLayout.ringSlot4 : WidgetLayout.ringSlot;
+    final ringD = n >= 4 ? WidgetLayout.ring4 : WidgetLayout.ring;
     final textStyle = TextStyle(
       fontSize: 12,
       height: 16 / 12,
@@ -231,7 +249,7 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
               for (var i = 0; i < n; i++)
                 tappable(
                   SizedBox(
-                    width: WidgetLayout.ringSlot,
+                    width: slotW,
                     child: Padding(
                       // As tall below the circle as above: the letter
                       // (2 + 14) is balanced by empty space on top.
@@ -245,6 +263,7 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
                         showRemaining: widget.showRemaining,
                         now: now,
                         fillDelay: Motion.step * i,
+                        size: ringD,
                       ),
                     ),
                   ),
@@ -338,6 +357,7 @@ class _MiniRing extends StatelessWidget {
     required this.showRemaining,
     required this.now,
     required this.fillDelay,
+    this.size = WidgetLayout.ring,
   });
 
   final ProviderId provider;
@@ -345,6 +365,7 @@ class _MiniRing extends StatelessWidget {
   final bool showRemaining;
   final DateTime now;
   final Duration fillDelay;
+  final double size;
 
   @override
   Widget build(BuildContext context) {
@@ -353,9 +374,36 @@ class _MiniRing extends StatelessWidget {
     final outer = snap == null ? null : selectRings(snap.windows).outer;
     final stale = snap != null && snap.status != SnapshotStatus.ok;
     final copy = snap == null ? null : statusCopy(snap, now);
+    final balance = snap?.balances.firstOrNull;
 
     final Widget slot;
-    if (snap != null && outer == null) {
+    if (balance != null) {
+      // A prepaid balance: the amount in a rounded tile, never a ring.
+      slot = Container(
+        width: size,
+        height: size,
+        padding: const EdgeInsets.symmetric(horizontal: 3),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: snap!.balanceAvailable == false
+                ? TokColors.accent
+                : palette.divider,
+            width: 2,
+          ),
+        ),
+        child: Center(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              compactBalance(balance),
+              maxLines: 1,
+              style: _valueStyle(stale ? palette.mutedText : palette.text),
+            ),
+          ),
+        ),
+      );
+    } else if (snap != null && outer == null) {
       slot = Icon(copy!.icon, size: 20, color: palette.mutedText);
     } else {
       slot = Stack(
@@ -366,13 +414,13 @@ class _MiniRing extends StatelessWidget {
             stale: stale,
             loading: snap == null,
             showRemaining: showRemaining,
-            size: WidgetLayout.ring,
+            size: size,
             stroke: snap == null ? 2 : 4.5,
             showCenter: false,
           ),
           // One line inside the ring at any text size: shrunk, not wrapped.
           SizedBox(
-            width: WidgetLayout.ring - 10,
+            width: size - 10,
             child: FittedBox(
               fit: BoxFit.scaleDown,
               child: outer == null
@@ -404,28 +452,36 @@ class _MiniRing extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             SizedBox.square(
-              dimension: WidgetLayout.ring,
+              dimension: size,
               child: Center(child: slot),
             ),
             const SizedBox(height: 2),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  providerInitial(provider),
-                  style: TextStyle(
-                    fontSize: 11,
-                    height: 14 / 11,
-                    fontWeight: FontWeight.w700,
-                    color: palette.text,
+            // Shrinks in a narrow (four service) slot at large text.
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    providerInitial(provider),
+                    style: TextStyle(
+                      fontSize: 11,
+                      height: 14 / 11,
+                      fontWeight: FontWeight.w700,
+                      color: palette.text,
+                    ),
                   ),
-                ),
-                if (copy != null && outer != null)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 2),
-                    child: Icon(copy.icon, size: 12, color: palette.mutedText),
-                  ),
-              ],
+                  if (copy != null && (outer != null || balance != null))
+                    Padding(
+                      padding: const EdgeInsets.only(left: 2),
+                      child: Icon(
+                        copy.icon,
+                        size: 12,
+                        color: palette.mutedText,
+                      ),
+                    ),
+                ],
+              ),
             ),
           ],
         ),

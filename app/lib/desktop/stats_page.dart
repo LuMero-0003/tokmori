@@ -172,7 +172,8 @@ class _StatsPageState extends ConsumerState<StatsPage> {
     final now = ref.watch(nowProvider);
     final compact = isCompact(MediaQuery.sizeOf(context));
     final bottomHeight = widget.bottom == null ? 16.0 : (compact ? 64.0 : 88.0);
-    final services = settings.visibleProviders;
+    // A balance (DeepSeek) has no usage to chart.
+    final services = limitProviders(settings.visibleProviders);
     final trendProvider =
         _trendProvider != null && services.contains(_trendProvider)
         ? _trendProvider!
@@ -229,7 +230,10 @@ class _StatsPageState extends ConsumerState<StatsPage> {
             const SizedBox(height: 12),
             _PatternSection(data: data, summary: summary, filter: _filter),
             const SizedBox(height: 12),
-            _Footnotes(palette: palette),
+            _Footnotes(
+              palette: palette,
+              deepseek: settings.enabled.contains(ProviderId.deepseek),
+            ),
           ],
         ),
       );
@@ -1453,8 +1457,11 @@ class HeatmapPainter extends CustomPainter {
 // ---------------------------------------------------------------------------
 
 class _Footnotes extends StatelessWidget {
-  const _Footnotes({required this.palette});
+  const _Footnotes({required this.palette, this.deepseek = false});
   final TokPalette palette;
+
+  /// DeepSeek is on: say why it is missing.
+  final bool deepseek;
 
   @override
   Widget build(BuildContext context) {
@@ -1477,6 +1484,10 @@ class _Footnotes extends StatelessWidget {
             'Antigravity는 PC에 토큰 기록이 남지 않아 한도 추이에만 나와요.',
             style: _mutedStyle(palette),
           ),
+          if (deepseek) ...[
+            const SizedBox(height: 4),
+            Text('DeepSeek은 잔액만 보여 통계에 나오지 않아요.', style: _mutedStyle(palette)),
+          ],
         ],
       ),
     );
