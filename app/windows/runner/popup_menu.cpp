@@ -27,6 +27,10 @@ constexpr float kShadow = 12.0f;   // room around the card for the shadow
 constexpr float kPad = 6.0f;       // card padding
 constexpr float kItemH = 34.0f;
 constexpr float kSepH = 9.0f;
+constexpr float kTitleH = 30.0f;
+constexpr float kDetailH = 22.0f;
+constexpr float kDetailSize = 12.0f;  // px
+constexpr float kHeaderInset = 12.0f;
 constexpr float kIconCol = 34.0f;
 constexpr float kCheckCol = 30.0f;
 constexpr float kRadius = 12.0f;
@@ -103,12 +107,19 @@ void Layout(MenuState& m) {
   float label_w = 0;
   {
     Gdiplus::Graphics g(screen);
+    Gdiplus::Font detail(family.get(), kDetailSize * s,
+                         Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     for (const auto& it : m.items) {
       if (it.separator) continue;
       Gdiplus::RectF box;
-      g.MeasureString(it.label.c_str(), -1, &font, Gdiplus::PointF(0, 0),
-                      &box);
-      label_w = std::max(label_w, box.Width);
+      g.MeasureString(it.label.c_str(), -1, it.header == 2 ? &detail : &font,
+                      Gdiplus::PointF(0, 0), &box);
+      // A header spans the row less an inset on each side, not the
+      // icon and check columns.
+      const float w = it.header ? box.Width + kHeaderInset * s * 2 -
+                                      kIconCol * s - kCheckCol * s
+                                : box.Width;
+      label_w = std::max(label_w, w);
     }
   }
   ::ReleaseDC(nullptr, screen);
@@ -118,7 +129,11 @@ void Layout(MenuState& m) {
   float y = kShadow * s + kPad * s;
   m.item_rects.clear();
   for (const auto& it : m.items) {
-    const float h = (it.separator ? kSepH : kItemH) * s;
+    const float h = (it.separator      ? kSepH
+                     : it.header == 1 ? kTitleH
+                     : it.header == 2 ? kDetailH
+                                      : kItemH) *
+                    s;
     RECT r{static_cast<LONG>(std::lround(kShadow * s + kPad * s)),
            static_cast<LONG>(std::lround(y)),
            static_cast<LONG>(std::lround(kShadow * s + card_w - kPad * s)),
@@ -191,6 +206,8 @@ void Render(MenuState& m) {
     auto icon_family = IconFamily();
     Gdiplus::Font label_font(label_family.get(), kLabelSize * s,
                              Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::Font detail_font(label_family.get(), kDetailSize * s,
+                              Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     std::unique_ptr<Gdiplus::Font> icon_font;
     if (icon_family) {
       icon_font = std::make_unique<Gdiplus::Font>(
@@ -220,6 +237,14 @@ void Render(MenuState& m) {
       if (it.separator) {
         const float y = std::floor(r.Y + r.Height / 2) + 0.5f;
         g.DrawLine(&divider, r.X + 8 * s, y, r.X + r.Width - 8 * s, y);
+        continue;
+      }
+      if (it.header) {
+        g.DrawString(it.label.c_str(), -1,
+                     it.header == 1 ? &label_font : &detail_font,
+                     Gdiplus::RectF(r.X + kHeaderInset * s, r.Y,
+                                    r.Width - kHeaderInset * s * 2, r.Height),
+                     &left, it.header == 1 ? &text : &muted);
         continue;
       }
       if (static_cast<int>(i) == m.hover) {
@@ -272,7 +297,7 @@ void Finish(int id) {
 
 int ItemAt(const MenuState& m, POINT p) {
   for (size_t i = 0; i < m.item_rects.size(); ++i) {
-    if (!m.items[i].separator && !m.items[i].disabled &&
+    if (!m.items[i].separator && !m.items[i].disabled && !m.items[i].header &&
         ::PtInRect(&m.item_rects[i], p)) {
       return static_cast<int>(i);
     }
@@ -283,7 +308,9 @@ int ItemAt(const MenuState& m, POINT p) {
 std::vector<bool> Selectable(const MenuState& m) {
   std::vector<bool> out;
   out.reserve(m.items.size());
-  for (const auto& it : m.items) out.push_back(!it.separator && !it.disabled);
+  for (const auto& it : m.items) {
+    out.push_back(!it.separator && !it.disabled && !it.header);
+  }
   return out;
 }
 
@@ -416,7 +443,7 @@ void RegisterMenuClass() {
 void ClosePopupMenu() { Finish(-1); }
 
 void ShowPopupMenu(HWND owner, POINT at, std::vector<PopupMenuItem> items,
-                   PopupMenuTheme theme, bool animate,
+                   PopupMenuTheme theme, bool animate, PopupAnchor anchor,
                    std::function<void(int)> done) {
   Finish(-1);
   EnsureGdiplus();
@@ -431,26 +458,20 @@ void ShowPopupMenu(HWND owner, POINT at, std::vector<PopupMenuItem> items,
   m->scale = FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
   Layout(*m);
 
-  // Below and right of the pointer, flipped to stay on the work area.
   MONITORINFO mi{sizeof(mi)};
   ::GetMonitorInfoW(monitor, &mi);
-  const RECT wa = mi.rcWork;
   const int shadow = static_cast<int>(std::lround(kShadow * m->scale));
-  int x = at.x - shadow;
-  int y = at.y - shadow;
-  if (x + m->width - shadow > wa.right) x = at.x - m->width + shadow;
-  if (y + m->height - shadow > wa.bottom) y = at.y - m->height + shadow;
-  x = std::max(static_cast<int>(wa.left) - shadow,
-               std::min(x, static_cast<int>(wa.right) - m->width + shadow));
-  y = std::max(static_cast<int>(wa.top) - shadow,
-               std::min(y, static_cast<int>(wa.bottom) - m->height + shadow));
+  const POINT pos =
+      PlacePopup(at, m->width, m->height, shadow, mi.rcWork, anchor);
+  const int x = pos.x;
+  const int y = pos.y;
 
   HWND hwnd = ::CreateWindowExW(
       WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kMenuClassName,
       L"", WS_POPUP, x, y, m->width, m->height, owner, nullptr,
       ::GetModuleHandleW(nullptr), nullptr);
   if (!hwnd) {
-    if (m->done) m->done(-1);
+    if (m->done) m->done(kPopupNotShown);
     return;
   }
   m->hwnd = hwnd;
@@ -465,7 +486,7 @@ void ShowPopupMenu(HWND owner, POINT at, std::vector<PopupMenuItem> items,
   // foreground meanwhile). An inactive menu would never see the click
   // outside or Esc that dismisses it, so it is not left on screen.
   if (::GetForegroundWindow() != hwnd && !SyntheticInputDebug()) {
-    Finish(-1);
+    Finish(kPopupNotShown);
     return;
   }
   if (animate && g_menu && g_menu->hwnd == hwnd) {

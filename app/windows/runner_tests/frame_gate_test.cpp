@@ -107,6 +107,7 @@ static void UnknownGenerationIgnored() {
 }
 
 int PopupNavTests();
+int PopupPlaceTests();
 
 int main() {
   FrameBeforeShow();
@@ -118,6 +119,7 @@ int main() {
   OutOfOrderFrames();
   UnknownGenerationIgnored();
   failures += PopupNavTests();
+  failures += PopupPlaceTests();
   if (failures) {
     std::printf("%d check(s) failed\n", failures);
     return EXIT_FAILURE;

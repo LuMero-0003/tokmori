@@ -28,17 +28,63 @@ String providerLine(ProviderSnapshot s) {
   return '$name ${parts.join(' · ')}$stale';
 }
 
-/// Tray tooltip: app name, then one line per visible provider.
+/// Windows cuts tray tooltips at 127 characters.
+const trayTooltipMax = 127;
+
+/// How pressing [s] is, for the tooltip's order: its highest unscoped
+/// window, a short balance as full; nothing to show last.
+double _urgency(ProviderSnapshot s) {
+  if (s.balances.isNotEmpty) return s.balanceAvailable == false ? 100 : -1;
+  var top = -1.0;
+  for (final w in s.windows) {
+    if (!w.id.contains(':') && w.usedPercent > top) top = w.usedPercent;
+  }
+  return top;
+}
+
+/// "Claude 5시간 42%": the name and the shortest window only.
+String _shortLine(ProviderSnapshot s) {
+  final w = s.balances.isEmpty ? selectRings(s.windows).outer : null;
+  final name = providerName(s.provider);
+  return w == null ? name : '$name ${w.label} ${percentText(w.usedPercent)}';
+}
+
+/// Tray tooltip: app name, then one line per visible provider, the most
+/// used first. Within [trayTooltipMax] a line is kept whole, shortened to
+/// its first window, or left out ("외 N개" says how many).
 String trayTooltip(
   Map<ProviderId, ProviderSnapshot> snaps,
   List<ProviderId> visible,
 ) {
-  final lines = [
-    '토큰모리',
-    for (final id in visible)
-      if (snaps[id] != null) providerLine(snaps[id]!),
-  ];
-  // Windows truncates tray tooltips at 127 characters.
-  final text = lines.join('\n');
-  return text.length <= 127 ? text : text.substring(0, 127);
+  final shown = [for (final id in visible) ?snaps[id]];
+  final order = [for (var i = 0; i < shown.length; i++) i]
+    ..sort((a, b) {
+      final d = _urgency(shown[b]).compareTo(_urgency(shown[a]));
+      return d != 0 ? d : a.compareTo(b);
+    });
+  final lines = ['토큰모리'];
+  var length = lines.first.length;
+  bool fits(String line, {int reserve = 0}) =>
+      length + 1 + line.length + reserve <= trayTooltipMax;
+  for (var k = 0; k < order.length; k++) {
+    final s = shown[order[k]];
+    final left = order.length - k - 1;
+    // Room for "외 N개" when more lines may follow.
+    final reserve = left > 0 ? 6 : 0;
+    String? line;
+    for (final candidate in [providerLine(s), _shortLine(s)]) {
+      if (fits(candidate, reserve: reserve)) {
+        line = candidate;
+        break;
+      }
+    }
+    if (line == null) {
+      final more = '외 ${order.length - k}개';
+      if (fits(more)) lines.add(more);
+      break;
+    }
+    lines.add(line);
+    length += 1 + line.length;
+  }
+  return lines.join('\n');
 }

@@ -4,5 +4,6 @@
 cmake_minimum_required(VERSION 3.14)
 project(runner_tests LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
-add_executable(runner_tests frame_gate_test.cpp popup_nav_test.cpp)
+add_executable(runner_tests frame_gate_test.cpp popup_nav_test.cpp
+               popup_place_test.cpp)
 target_include_directories(runner_tests PRIVATE ../runner)

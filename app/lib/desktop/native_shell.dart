@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import '../shared/app_menu.dart' show MenuEntry;
+
 /// Tokenmori's own Apps & features entry, written by its installer.
 typedef UninstallEntry = ({String location, String version});
 
@@ -106,17 +108,21 @@ class NativeShell {
   }
 
   /// Opens the runner's themed popup menu at the pointer and completes
-  /// with the chosen item's id, or null when it was dismissed.
+  /// with the chosen item's id, null when it was dismissed, or
+  /// [popupNotShown] when Windows did not let it open. [tray]: placed for
+  /// the tray icon (away from the taskbar, see `popup_place.h`).
   Future<int?> showMenu(
     List<PopupItem> items,
     PopupTheme theme, {
     bool reduceMotion = false,
+    bool tray = false,
   }) async {
     try {
       return await _channel.invokeMethod<int>('showMenu', {
         'items': [for (final i in items) i.toMap()],
         ...theme.toMap(),
         'reduceMotion': reduceMotion,
+        'anchor': tray ? 'tray' : 'pointer',
       });
     } on MissingPluginException {
       return null;
@@ -323,6 +329,9 @@ class FrameSpec {
   );
 }
 
+/// [NativeShell.showMenu]: the menu could not be shown (`kPopupNotShown`).
+const popupNotShown = -2;
+
 /// One row of the runner's popup menu.
 class PopupItem {
   const PopupItem(
@@ -331,14 +340,29 @@ class PopupItem {
     this.icon = 0,
     this.checked = false,
     this.enabled = true,
-  }) : separator = false;
+  }) : separator = false,
+       header = 0;
   const PopupItem.separator()
     : id = -1,
       label = '',
       icon = 0,
       checked = false,
       enabled = false,
-      separator = true;
+      separator = true,
+      header = 0;
+
+  /// A row of the shared menu model ([MenuEntry]).
+  PopupItem.of(MenuEntry e)
+    : id = e.action?.id ?? -1,
+      label = e.label,
+      icon = e.icon,
+      checked = e.checked,
+      enabled = e.enabled,
+      separator = e.isSeparator,
+      header = e.isHeader ? (e.isTitle ? 1 : 2) : 0;
+
+  /// Text that is not an action: 1 a title line, 2 a detail line.
+  final int header;
 
   final int id;
   final String label;
@@ -358,6 +382,7 @@ class PopupItem {
     'checked': checked,
     'separator': separator,
     'disabled': !enabled,
+    'header': header,
   };
 }
 

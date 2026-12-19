@@ -27,6 +27,7 @@ import 'desktop/widget_page.dart';
 import 'desktop/window_caption.dart';
 import 'desktop/window_controller.dart';
 import 'settings.dart';
+import 'shared/app_menu.dart';
 import 'shared/mori.dart';
 import 'shared/mori_lines.dart';
 import 'shared/mori_reaction.dart';
@@ -143,6 +144,9 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
   bool _menuOpen = false;
   bool _quitting = false;
 
+  /// For the tray menu's title; known once the package info is read.
+  String _appVersion = '';
+
   @override
   void initState() {
     super.initState();
@@ -186,13 +190,9 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     }
 
     final t = TrayController(
-      onDashboard: () => _switchMode(WindowMode.dashboard),
-      onWidget: () => _switchMode(WindowMode.widget),
-      onRefresh: _refresh,
-      onMute: () => ref.read(alertMuteProvider.notifier).toggle(),
-      onQuit: () => unawaited(_quit()),
       onToggle: () => _window?.toggleVisible(),
-      onInstallUpdate: _installUpdate,
+      onMenu: () => unawaited(_showTrayMenu()),
+      onAction: (a) => unawaited(_runMenuAction(a)),
     );
     if (t.init()) _tray = t;
     // Also starts the minutes ticker for a pause kept from the last run.
@@ -208,6 +208,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
 
     final info = await PackageInfo.fromPlatform();
     if (!mounted) return;
+    _appVersion = info.version;
     unawaited(_syncUninstallEntry(info.version));
     final updates = ref.read(updateProvider.notifier)
       ..isHidden = _isHidden
@@ -767,11 +768,6 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     final settings = ref.read(settingsProvider);
     final snaps = ref.read(snapshotsProvider).value ?? const {};
     t.setTooltip(trayTooltip(snaps, settings.visibleProviders));
-    final offered = ref.read(updateProvider.notifier).offeredVersion;
-    t.setUpdate(offered == null ? null : updateMenuLabel(offered));
-    final mute = ref.read(alertMuteProvider.notifier);
-    final on = mute.active;
-    t.setMute(alertMuteLabel(on ? mute.left : null), on: on);
   }
 
   /// Keeps the minutes left in the tray menu current while alerts are
@@ -785,108 +781,120 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     _updateTray();
   }
 
-  /// The widget's right-click menu, drawn by the runner in its own
-  /// top-level window (never clipped by the small widget, independent of
-  /// the widget's pin).
-  Future<void> _showWidgetMenu() async {
-    if (_menuOpen) return;
-    _menuOpen = true;
-    final s = ref.read(settingsProvider);
+  /// What the widget's and the tray's menus are built from (see
+  /// `shared/app_menu.dart`).
+  MenuContext _menuContext() {
+    final pause = ref.read(alertMuteProvider.notifier);
+    return MenuContext(
+      mode: _window?.mode ?? _renderMode,
+      windowShown: _window?.isVisible ?? true,
+      settings: ref.read(settingsProvider),
+      appVersion: _appVersion,
+      snapshots: ref.read(snapshotsProvider).value ?? const {},
+      now: ref.read(clockProvider)(),
+      offeredVersion: ref.read(updateProvider.notifier).offeredVersion,
+      muteLeft: pause.active ? pause.left : null,
+    );
+  }
+
+  PopupTheme _popupTheme() {
     final dark = _isDark();
     final p = dark ? TokPalette.dark : TokPalette.light;
-    const refresh = 1, desktop = 2, top = 3, lock = 4, dashboard = 5, quit = 6;
-    const remaining = 7, mute = 8, resetSize = 9, install = 10;
-    final offered = ref.read(updateProvider.notifier).offeredVersion;
-    final pause = ref.read(alertMuteProvider.notifier);
-    final muted = pause.active;
+    return PopupTheme(
+      background: p.card,
+      text: p.text,
+      muted: p.mutedText,
+      hover: TokColors.accent.withValues(alpha: dark ? 0.22 : 0.16),
+      accent: TokColors.accent,
+      border: dark ? p.cardOutline : p.divider,
+      shadow: Colors.black.withValues(alpha: dark ? 0.45 : 0.18),
+    );
+  }
+
+  /// Opens [entries] in the runner's popup (its own top-level window:
+  /// never clipped by the small widget, independent of the widget's pin)
+  /// and runs the choice. [onNotShown]: Windows did not let it open.
+  Future<void> _showMenu(
+    List<MenuEntry> entries, {
+    bool tray = false,
+    void Function()? onNotShown,
+  }) async {
+    if (_menuOpen) return;
+    _menuOpen = true;
     final int? id;
     try {
       id = await _shell.showMenu(
-        [
-          if (offered != null) ...[
-            PopupItem(install, updateMenuLabel(offered), icon: 0xE896),
-            const PopupItem.separator(),
-          ],
-          const PopupItem(refresh, '새로고침', icon: 0xE72C),
-          const PopupItem.separator(),
-          PopupItem(
-            remaining,
-            '남은 양으로 보기',
-            icon: 0xE7B3,
-            checked: s.showRemaining,
-          ),
-          PopupItem(
-            mute,
-            alertMuteLabel(muted ? pause.left : null),
-            icon: 0xE7ED,
-            checked: muted,
-          ),
-          const PopupItem.separator(),
-          PopupItem(
-            desktop,
-            '바탕화면에 붙이기',
-            icon: 0xE7F4,
-            checked: s.widgetPin == WidgetPin.desktop,
-          ),
-          PopupItem(
-            top,
-            '항상 위',
-            icon: 0xE718,
-            checked: s.widgetPin == WidgetPin.alwaysOnTop,
-          ),
-          PopupItem(lock, '위치 고정', icon: 0xE72E, checked: s.widgetLocked),
-          PopupItem(
-            resetSize,
-            '크기 초기화',
-            icon: 0xE740,
-            enabled: !s.widgetLocked,
-          ),
-          const PopupItem.separator(),
-          const PopupItem(dashboard, '대시보드 열기', icon: 0xE8A7),
-          const PopupItem(quit, '종료', icon: 0xE7E8),
-        ],
-        PopupTheme(
-          background: p.card,
-          text: p.text,
-          muted: p.mutedText,
-          hover: TokColors.accent.withValues(alpha: dark ? 0.22 : 0.16),
-          accent: TokColors.accent,
-          border: dark ? p.cardOutline : p.divider,
-          shadow: Colors.black.withValues(alpha: dark ? 0.45 : 0.18),
-        ),
+        [for (final e in entries) PopupItem.of(e)],
+        _popupTheme(),
         reduceMotion: ref.read(reduceMotionProvider),
+        tray: tray,
       );
     } finally {
       _menuOpen = false;
     }
     if (!mounted || _quitting) return;
+    if (id == popupNotShown) {
+      onNotShown?.call();
+      return;
+    }
+    final action = MenuAction.fromId(id);
+    if (action != null) await _runMenuAction(action);
+  }
+
+  /// The widget's right-click menu.
+  Future<void> _showWidgetMenu() => _showMenu(widgetMenu(_menuContext()));
+
+  /// The tray icon's right-click menu; the plain Windows menu with the
+  /// same items when the popup cannot open.
+  Future<void> _showTrayMenu() {
+    final entries = trayMenu(_menuContext());
+    return _showMenu(
+      entries,
+      tray: true,
+      onNotShown: () {
+        stderr.writeln('tray: popup refused, using the system menu');
+        _tray?.openSystemMenu(entries);
+      },
+    );
+  }
+
+  Future<void> _runMenuAction(MenuAction action) async {
+    if (!mounted || _quitting) return;
     final settings = ref.read(settingsProvider.notifier);
-    switch (id) {
-      case refresh:
+    switch (action) {
+      case MenuAction.refresh:
         _refresh();
-      case desktop:
+      case MenuAction.pinDesktop:
         await settings.update((s) => s.copyWith(widgetPin: WidgetPin.desktop));
-      case top:
+      case MenuAction.pinTop:
         await settings.update(
           (s) => s.copyWith(widgetPin: WidgetPin.alwaysOnTop),
         );
-      case lock:
+      case MenuAction.lockPosition:
         await settings.update((s) => s.copyWith(widgetLocked: !s.widgetLocked));
-      case remaining:
+      case MenuAction.showRemaining:
         await settings.update(
           (s) => s.copyWith(showRemaining: !s.showRemaining),
         );
-      case mute:
+      case MenuAction.mute:
         ref.read(alertMuteProvider.notifier).toggle();
-      case resetSize:
+      case MenuAction.resetSize:
         if (!ref.read(settingsProvider).widgetLocked) {
           await _window?.resetWidgetSize();
         }
-      case dashboard:
+      case MenuAction.openDashboard:
         await _switchMode(WindowMode.dashboard);
-      case quit:
+      case MenuAction.switchToWidget:
+        await _switchMode(WindowMode.widget);
+      case MenuAction.openStats:
+        await _switchMode(WindowMode.dashboard);
+        if (mounted && ref.read(settingsProvider).statsEnabled) _openStats();
+      case MenuAction.openSettings:
+        await _switchMode(WindowMode.dashboard);
+        if (mounted) _openSettings();
+      case MenuAction.quit:
         await _quit();
-      case install:
+      case MenuAction.installUpdate:
         _installUpdate();
     }
   }

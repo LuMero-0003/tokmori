@@ -2,76 +2,47 @@ import 'dart:io';
 
 import 'package:tray_manager/tray_manager.dart';
 
+import '../shared/app_menu.dart';
+
 /// The tray icon: the program icon (16-48 px layers, so Windows picks a
 /// sharp one at every scale), relative to the Flutter asset bundle.
 const trayIconAsset = 'assets/tray/app.ico';
 
-/// The tray icon: the program icon, a usage tooltip and the menu
-/// 대시보드 / 위젯 / 새로고침 / 알림 1시간 끄기 / 종료. Left click toggles
-/// the window.
+/// The tray icon: the program icon and a usage tooltip. Left click toggles
+/// the window ([onToggle]); right click asks for the menu ([onMenu]), which
+/// the app draws as its own popup (the same as the widget's). When that
+/// popup cannot open, [openSystemMenu] shows the same items as a plain
+/// Windows menu instead.
 class TrayController {
   TrayController({
-    required this.onDashboard,
-    required this.onWidget,
-    required this.onRefresh,
-    required this.onMute,
-    required this.onQuit,
     required this.onToggle,
-    this.onInstallUpdate,
+    required this.onMenu,
+    required this.onAction,
   });
 
-  final void Function() onDashboard;
-  final void Function() onWidget;
-  final void Function() onRefresh;
-  final void Function() onMute;
-  final void Function() onQuit;
   final void Function() onToggle;
+  final void Function() onMenu;
 
-  /// "업데이트 설치 (X.Y.Z)", shown only while an update is offered.
-  final void Function()? onInstallUpdate;
+  /// A choice in the fallback system menu.
+  final void Function(MenuAction action) onAction;
 
   TrayIcon? _icon;
   Menu? _menu;
   final List<MenuItem> _items = [];
   String? _tooltip;
-  MenuItem? _mute;
-  MenuItem? _update;
 
   /// Returns false when the platform refused to create the icon.
   bool init() {
     final icon = TrayIcon.create();
-    final menu = Menu.create();
-    if (icon == null || menu == null) {
+    if (icon == null) {
       stderr.writeln('tray: icon could not be created');
       return false;
     }
-    MenuItem? add(
-      String label,
-      void Function() action, {
-      MenuItemType type = MenuItemType.normal,
-    }) {
-      final item = MenuItem.createWithLabelAndType(label, type);
-      if (item == null) return null;
-      item.addListener((e) {
-        if (e is MenuItemClickedEvent) action();
-      });
-      _items.add(item);
-      menu.addItem(item);
-      return item;
-    }
-
-    add('대시보드', onDashboard);
-    add('위젯', onWidget);
-    add('새로고침', onRefresh);
-    menu.addSeparator();
-    _mute = add('알림 1시간 끄기', onMute, type: MenuItemType.checkbox);
-    menu.addSeparator();
-    add('종료', onQuit);
-
-    icon.setContextMenu(menu);
-    icon.setContextMenuTrigger(ContextMenuTrigger.rightClicked);
+    // The app opens its own menu on a right click.
+    icon.setContextMenuTrigger(ContextMenuTrigger.none);
     icon.addListener((e) {
       if (e is TrayIconClickedEvent) onToggle();
+      if (e is TrayIconRightClickedEvent) onMenu();
     });
     final image = ImageAsset.fromAsset(trayIconAsset);
     if (image != null) {
@@ -80,7 +51,6 @@ class TrayController {
       stderr.writeln('tray: icon asset not found');
     }
     _icon = icon;
-    _menu = menu;
     setTooltip('토큰모리');
     icon.setVisible(true);
     return true;
@@ -95,56 +65,59 @@ class TrayController {
     }
   }
 
-  /// "알림 1시간 끄기", or while paused "알림 끔 · N분 남음" with a check.
-  void setMute(String label, {required bool on}) {
-    final item = _mute;
-    if (item == null) return;
-    if (item.label != label) item.label = label;
-    item.state = on ? MenuItemState.checked : MenuItemState.unchecked;
-  }
-
-  /// Shows [label] as the first item (with a separator under it), or
-  /// removes it when null.
-  void setUpdate(String? label) {
-    final menu = _menu;
-    final action = onInstallUpdate;
-    if (menu == null || action == null) return;
-    final item = _update;
-    if (label == null) {
-      if (item == null) return;
-      menu.removeItem(item);
-      menu.removeItemAt(0); // its separator
-      _items.remove(item);
-      item.dispose();
-      _update = null;
+  /// Shows [entries] as a plain Windows menu at the pointer (headers as
+  /// disabled lines). For when the app's own popup could not open.
+  void openSystemMenu(List<MenuEntry> entries) {
+    final icon = _icon;
+    if (icon == null) return;
+    final menu = Menu.create();
+    if (menu == null) {
+      stderr.writeln('tray: menu could not be created');
       return;
     }
-    if (item != null) {
-      if (item.label != label) item.label = label;
-      return;
+    final items = <MenuItem>[];
+    for (final e in entries) {
+      if (e.isSeparator) {
+        menu.addSeparator();
+        continue;
+      }
+      final action = e.action;
+      final item = MenuItem.createWithLabelAndType(
+        e.label,
+        e.checked ? MenuItemType.checkbox : MenuItemType.normal,
+      );
+      if (item == null) continue;
+      if (e.checked) item.state = MenuItemState.checked;
+      item.isEnabled = e.enabled && action != null;
+      if (action != null) {
+        item.addListener((ev) {
+          if (ev is MenuItemClickedEvent) onAction(action);
+        });
+      }
+      items.add(item);
+      menu.addItem(item);
     }
-    final created = MenuItem.createWithLabelAndType(label, MenuItemType.normal);
-    if (created == null) return;
-    created.addListener((e) {
-      if (e is MenuItemClickedEvent) action();
-    });
-    _items.add(created);
-    menu.insertItem(0, created);
-    menu.insertSeparator(1);
-    _update = created;
+    // The new menu is in place before the previous one is released.
+    icon.setContextMenu(menu);
+    _clearMenu();
+    _menu = menu;
+    _items.addAll(items);
+    if (!icon.openContextMenu()) stderr.writeln('tray: menu did not open');
   }
 
-  void dispose() {
-    _icon?.setVisible(false);
-    _icon?.dispose();
+  void _clearMenu() {
     _menu?.dispose();
     for (final i in _items) {
       i.dispose();
     }
     _items.clear();
-    _icon = null;
     _menu = null;
-    _mute = null;
-    _update = null;
+  }
+
+  void dispose() {
+    _icon?.setVisible(false);
+    _icon?.dispose();
+    _clearMenu();
+    _icon = null;
   }
 }

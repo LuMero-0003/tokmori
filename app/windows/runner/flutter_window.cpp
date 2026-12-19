@@ -262,6 +262,7 @@ bool FlutterWindow::OnCreate() {
             item.id = static_cast<int>(GetDouble(*m, "id", -1));
             item.checked = GetBool(*m, "checked");
             item.disabled = GetBool(*m, "disabled");
+            item.header = static_cast<int>(GetDouble(*m, "header", 0));
             item.icon = static_cast<wchar_t>(GetDouble(*m, "icon", 0));
             if (const auto* l = std::get_if<std::string>(Find(*m, "label"))) {
               item.label = Utf16FromUtf8(*l);
@@ -287,11 +288,18 @@ bool FlutterWindow::OnCreate() {
           }
           std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>
               pending(std::move(result));
+          const auto* anchor_name =
+              std::get_if<std::string>(Find(*args, "anchor"));
+          const PopupAnchor anchor = anchor_name && *anchor_name == "tray"
+                                         ? PopupAnchor::kTray
+                                         : PopupAnchor::kPointer;
           ShowPopupMenu(GetHandle(), at, std::move(items), theme,
-                        !GetBool(*args, "reduceMotion"), [pending](int id) {
+                        !GetBool(*args, "reduceMotion"), anchor,
+                        [pending](int id) {
+                          // null: dismissed; kPopupNotShown: refused.
                           pending->Success(
-                              id < 0 ? flutter::EncodableValue()
-                                     : flutter::EncodableValue(id));
+                              id == -1 ? flutter::EncodableValue()
+                                       : flutter::EncodableValue(id));
                         });
         } else {
           result->NotImplemented();
