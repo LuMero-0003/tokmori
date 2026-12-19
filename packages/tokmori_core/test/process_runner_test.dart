@@ -278,5 +278,32 @@ Future<void> main() async {
       expect(text.contains(marker.toUpperCase()), isFalse);
       expect(text.contains(openCodeGoKeyVariable), isFalse);
     });
+
+    test(
+      'nor do the helpers that end a child (review 2 I-4)',
+      () async {
+        // A stand-in taskkill that records whether it got the variable,
+        // then fails so the child is killed directly.
+        final probe = File(p.join(tmp.path, 'taskkill.bat'))
+          ..writeAsStringSync(
+            '@if defined $openCodeGoKeyVariable (echo seen>"%~dp0r.txt")'
+            ' else (echo clean>"%~dp0r.txt")\r\n@exit /b 1\r\n',
+          );
+        final r = await Process.run(
+          Platform.resolvedExecutable,
+          [
+            '--packages=${p.join('.dart_tool', 'package_config.json')}',
+            p.join('test', 'support', 'kill_tree_probe.dart'),
+            probe.path,
+          ],
+          environment: {openCodeGoKeyVariable: marker},
+        );
+        expect(r.exitCode, 0, reason: 'probe ran');
+        final seen = File(p.join(tmp.path, 'r.txt')).readAsStringSync();
+        expect(seen.trim(), 'clean');
+      },
+      skip: !Platform.isWindows,
+      timeout: const Timeout(Duration(minutes: 1)),
+    );
   });
 }

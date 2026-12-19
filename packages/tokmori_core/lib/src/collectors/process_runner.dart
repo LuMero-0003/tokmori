@@ -263,6 +263,16 @@ class _Capture {
   }
 }
 
+/// Runs a Windows helper (taskkill, PowerShell) with the child environment
+/// (no app secrets), for at most [_helperTimeout].
+Future<ProcessResult> _runHelper(String executable, List<String> args) =>
+    Process.run(
+      executable,
+      args,
+      environment: childEnvironment(Platform.environment, null),
+      includeParentEnvironment: false,
+    ).timeout(_helperTimeout);
+
 /// Kills [process] and its descendants (`taskkill /T /F` on Windows), then
 /// waits briefly for it to exit. Never throws: when [taskkill] cannot be
 /// run, fails or hangs, the process itself is killed directly.
@@ -273,12 +283,12 @@ Future<void> killProcessTree(
   if (Platform.isWindows) {
     var treeKilled = false;
     try {
-      final r = await Process.run(taskkill, [
+      final r = await _runHelper(taskkill, [
         '/T',
         '/F',
         '/PID',
         '${process.pid}',
-      ]).timeout(_helperTimeout);
+      ]);
       treeKilled = r.exitCode == 0;
     } on TimeoutException {
       treeKilled = false;
@@ -309,12 +319,12 @@ Future<void> _killOrphans(int parentPid, DateTime since) async {
       r"ForEach-Object { $_.ProcessId }";
   final List<int> pids;
   try {
-    final r = await Process.run('powershell', [
+    final r = await _runHelper('powershell', [
       '-NoProfile',
       '-NonInteractive',
       '-Command',
       script,
-    ]).timeout(_helperTimeout);
+    ]);
     if (r.exitCode != 0) return;
     pids = [
       for (final line in r.stdout.toString().split(RegExp(r'\s+')))
@@ -327,12 +337,7 @@ Future<void> _killOrphans(int parentPid, DateTime since) async {
   }
   for (final pid in pids) {
     try {
-      await Process.run('taskkill', [
-        '/T',
-        '/F',
-        '/PID',
-        '$pid',
-      ]).timeout(_helperTimeout);
+      await _runHelper('taskkill', ['/T', '/F', '/PID', '$pid']);
     } on TimeoutException {
       continue; // Try the remaining children.
     } on ProcessException {
