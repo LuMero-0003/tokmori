@@ -48,17 +48,25 @@ String providerIconAsset(ProviderId id, Brightness brightness) => switch (id) {
   ProviderId.opencodeGo => 'assets/providers/opencode.png',
 };
 
-/// The logical size a 16x16 pixel icon is drawn at inside a [box] so each
-/// of its pixels covers a whole number of screen pixels at [dpr] (as large
-/// as fits; at least one screen pixel per icon pixel). 32 at 100 % and
-/// 150 %, 24 at 200 %: 1x, 3x, 4x... never a blurry or uneven 1.5x.
-double pixelIconSize(double box, double dpr) {
-  final k = (box * dpr / 16 + 1e-6).floor();
+/// Target sizes (logical) of the provider icons: card titles and the
+/// DeepSeek strip; compact cards, the strip's small form and settings.
+const providerIconTitle = 21.0;
+const providerIconSmall = 16.0;
+
+/// The logical size a 16x16 pixel icon is drawn at for a [target] size so
+/// each of its pixels covers a whole number of screen pixels at [dpr]: the
+/// whole multiple nearest the target (a tie goes to the smaller one), at
+/// least one screen pixel per icon pixel. Never a blurry or uneven 1.5x.
+/// For [providerIconTitle]: 16 at 100 %, 25.6 at 125 %, 21.3 (2x) at
+/// 150 %, 24 at 200 %.
+double pixelIconSize(double target, double dpr) {
+  final k = (target * dpr / 16 - 0.5 - 1e-9).ceil();
   return (k < 1 ? 1 : k) * 16 / dpr;
 }
 
-/// A provider's pixel icon centred in a [size] box, drawn at
-/// [pixelIconSize] without smoothing; its full name for screen readers.
+/// A provider's pixel icon, drawn at [pixelIconSize] for the target [size]
+/// (so it takes that drawn size in the layout) without smoothing; its full
+/// name for screen readers.
 /// Falls back to the Material [providerIcon] when the picture cannot be
 /// loaded.
 class ProviderIcon extends StatelessWidget {
@@ -66,14 +74,14 @@ class ProviderIcon extends StatelessWidget {
 
   final ProviderId provider;
 
-  /// The square the icon takes in the layout.
+  /// The target size; see [pixelIconSize].
   final double size;
 
   @override
   Widget build(BuildContext context) {
     final drawn = pixelIconSize(size, MediaQuery.devicePixelRatioOf(context));
     return SizedBox.square(
-      dimension: size,
+      dimension: drawn,
       child: Center(
         child: Image.asset(
           providerIconAsset(provider, Theme.of(context).brightness),
@@ -86,7 +94,7 @@ class ProviderIcon extends StatelessWidget {
           semanticLabel: providerFullName(provider),
           errorBuilder: (context, error, stack) => Icon(
             providerIcon(provider),
-            size: size,
+            size: drawn,
             color: TokColors.accent,
             semanticLabel: providerFullName(provider),
           ),

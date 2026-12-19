@@ -492,10 +492,17 @@ class _ProviderCardState extends State<ProviderCard>
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // A 32 box where the row is 28 high: the title row grows
-                // by 4 and the gap under it shrinks by 4, so the card keeps
-                // its geometry. Compact: 24, the row's height.
-                ProviderIcon(widget.provider, size: compact ? 24 : 32),
+                // Centred on the title row (28, compact 24); never taller
+                // than it at the usual scales.
+                SizedBox(
+                  height: compact ? 24 : 28,
+                  child: Center(
+                    child: ProviderIcon(
+                      widget.provider,
+                      size: compact ? providerIconSmall : providerIconTitle,
+                    ),
+                  ),
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Align(

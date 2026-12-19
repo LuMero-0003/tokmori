@@ -30,19 +30,31 @@ void main() {
     }
   });
 
-  test('pixel icons cover whole screen pixels', () {
-    expect(pixelIconSize(32, 1), 32);
-    expect(pixelIconSize(32, 1.5), 32);
-    expect(pixelIconSize(24, 1), 16);
-    expect(pixelIconSize(24, 1.5), closeTo(21.33, 0.01));
-    expect(pixelIconSize(24, 2), 24);
-    expect(pixelIconSize(32, 1.25), closeTo(25.6, 0.01));
-    expect(pixelIconSize(8, 1), 16, reason: 'at least 1:1');
+  test('pixel icons: the whole multiple nearest the target (ties down, '
+      'at least 1x)', () {
+    // Card titles (target 21): 1x at 100 %, 2x at 125 % and 150 %, 3x at
+    // 200 %.
+    final title = {1.0: 16.0, 1.25: 25.6, 1.5: 21.333, 2.0: 24.0, 3.0: 21.333};
+    // Compact cards, the strip's small form and settings (target 16).
+    final small = {1.0: 16.0, 1.25: 12.8, 1.5: 10.667, 2.0: 16.0, 3.0: 16.0};
+    for (final (target, table) in [
+      (providerIconTitle, title),
+      (providerIconSmall, small),
+    ]) {
+      table.forEach((dpr, logical) {
+        expect(
+          pixelIconSize(target, dpr),
+          closeTo(logical, 0.01),
+          reason: '$target@$dpr',
+        );
+      });
+    }
+    expect(pixelIconSize(providerIconTitle, 1.5) * 1.5, 32, reason: '2x');
+    expect(pixelIconSize(4, 1), 16, reason: 'at least 1:1');
     for (final dpr in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]) {
-      for (final box in [24.0, 32.0]) {
-        final px = pixelIconSize(box, dpr) * dpr;
-        expect(px % 16, closeTo(0, 1e-6), reason: '$box@$dpr');
-        expect(pixelIconSize(box, dpr), lessThanOrEqualTo(box + 1e-6));
+      for (final target in [providerIconTitle, providerIconSmall]) {
+        final px = pixelIconSize(target, dpr) * dpr;
+        expect(px % 16, closeTo(0, 1e-6), reason: '$target@$dpr');
       }
     }
   });
@@ -61,9 +73,11 @@ void main() {
   });
 
   for (final b in Brightness.values) {
-    testWidgets('card title: the pixel icon, unsmoothed, 32 px ($b)', (
+    testWidgets('card title: the pixel icon, unsmoothed, 2x at 150 % ($b)', (
       t,
     ) async {
+      t.view.devicePixelRatio = 1.5;
+      addTearDown(t.view.reset);
       await t.pumpWidget(
         MaterialApp(
           theme: tokTheme(b),
@@ -83,10 +97,16 @@ void main() {
       );
       final image = t.widget<Image>(find.byType(Image));
       expect(image.filterQuality, FilterQuality.none);
-      expect(image.width, 32);
-      // Scaled up to the box, not left at 16 px.
+      expect(image.width! * 1.5, closeTo(32, 1e-6), reason: '32 physical');
+      // Scaled up to its size, not left at 16 px.
       expect(image.fit, BoxFit.fill);
-      expect(t.getSize(find.byType(ProviderIcon)), const Size(32, 32));
+      expect(t.getSize(find.byType(Image)).width, closeTo(21.333, 0.01));
+      // Centred on the title text, in a title row of 28.
+      final icon = t.getRect(find.byType(Image));
+      final name = t.getRect(
+        find.textContaining('Codex', findRichText: true).first,
+      );
+      expect(icon.center.dy, closeTo(name.center.dy, 1));
       expect(image.semanticLabel, 'ChatGPT Codex');
       expect(
         (image.image as AssetImage).assetName,
