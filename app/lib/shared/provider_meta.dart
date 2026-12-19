@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+import 'theme.dart';
+
 /// The short name shown everywhere (cards, settings, widget, tray,
 /// notifications, Mori, statistics). Antigravity is shown as "Gemini"; its
 /// id, stored keys and tool names stay `antigravity` / agy.
@@ -31,13 +33,53 @@ String providerInitial(ProviderId id) => switch (id) {
   ProviderId.opencodeGo => 'O',
 };
 
+/// The app's own 16x16 pixel drawing of each provider (no vendor logo
+/// files are bundled; sources in design/providers/make_icons.py). Codex
+/// has light ink for the dark theme. This is the one place to swap them
+/// back: [ProviderIcon] falls back to [providerIcon].
+String providerIconAsset(ProviderId id, Brightness brightness) => switch (id) {
+  ProviderId.claude => 'assets/providers/claude.png',
+  ProviderId.codex =>
+    brightness == Brightness.dark
+        ? 'assets/providers/codex_dark.png'
+        : 'assets/providers/codex.png',
+  ProviderId.antigravity => 'assets/providers/antigravity.png',
+  ProviderId.deepseek => 'assets/providers/deepseek.png',
+  ProviderId.opencodeGo => 'assets/providers/opencode.png',
+};
+
+/// A provider's pixel icon at [size] (16 or 32: whole pixels, no
+/// smoothing), its full name for screen readers. Falls back to the
+/// Material [providerIcon] when the picture cannot be loaded.
+class ProviderIcon extends StatelessWidget {
+  const ProviderIcon(this.provider, {super.key, required this.size});
+
+  final ProviderId provider;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Image.asset(
+    providerIconAsset(provider, Theme.of(context).brightness),
+    width: size,
+    height: size,
+    filterQuality: FilterQuality.none,
+    isAntiAlias: false,
+    semanticLabel: providerFullName(provider),
+    errorBuilder: (context, error, stack) => Icon(
+      providerIcon(provider),
+      size: size,
+      color: TokColors.accent,
+      semanticLabel: providerFullName(provider),
+    ),
+  );
+}
+
+/// The Material fallback of [ProviderIcon].
 IconData providerIcon(ProviderId id) => switch (id) {
   ProviderId.claude => Icons.flare_rounded,
   ProviderId.codex => Icons.code_rounded,
   ProviderId.antigravity => Icons.public_rounded,
-  // A neutral icon: no DeepSeek logo or brand art.
   ProviderId.deepseek => Icons.account_balance_wallet_outlined,
-  // A neutral icon: no OpenCode logo or brand art.
   ProviderId.opencodeGo => Icons.speed_rounded,
 };
 

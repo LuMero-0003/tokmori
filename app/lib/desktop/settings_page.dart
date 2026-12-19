@@ -555,6 +555,8 @@ class _ServiceRow extends ConsumerWidget {
                     children: [
                       Row(
                         children: [
+                          ProviderIcon(provider, size: 16),
+                          const SizedBox(width: 6),
                           Text(
                             providerName(provider),
                             style: const TextStyle(

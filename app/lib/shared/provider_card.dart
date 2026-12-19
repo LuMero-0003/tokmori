@@ -467,13 +467,12 @@ class _ProviderCardState extends State<ProviderCard>
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                // 32 px (two per pixel) where the row is 28 high: the
+                // title row grows by 4 and the gap under it shrinks by 4,
+                // so the card keeps its geometry. Compact: 16 in 24.
                 Padding(
-                  padding: EdgeInsets.only(top: compact ? 1 : 0),
-                  child: Icon(
-                    providerIcon(widget.provider),
-                    color: TokColors.accent,
-                    size: compact ? 22 : 28,
-                  ),
+                  padding: EdgeInsets.only(top: compact ? 4 : 0),
+                  child: ProviderIcon(widget.provider, size: compact ? 16 : 32),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -489,7 +488,7 @@ class _ProviderCardState extends State<ProviderCard>
               ],
             ),
           ),
-          SizedBox(height: compact ? 12 : 16),
+          const SizedBox(height: 12),
           // Free height goes above and below the ring in equal parts.
           Expanded(
             child: Center(

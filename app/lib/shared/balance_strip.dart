@@ -80,11 +80,7 @@ class _BalanceStripState extends State<BalanceStrip> {
     final name = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(
-          providerIcon(widget.provider),
-          color: TokColors.accent,
-          size: widget.compact ? 22 : 24,
-        ),
+        ProviderIcon(widget.provider, size: widget.compact ? 16 : 32),
         const SizedBox(width: 8),
         Tooltip(
           message: providerFullName(widget.provider),
