@@ -6,6 +6,7 @@
 #include <flutter/flutter_view_controller.h>
 #include <flutter/method_channel.h>
 
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -46,6 +47,9 @@ class FlutterWindow : public Win32Window {
   // Starts pat [index] of the petting sound; false when the file is
   // missing or cannot be played.
   bool PlayPetSound(int index);
+
+  // The pat sounds, read on first use and kept while the app runs.
+  std::array<std::vector<char>, 6> pet_sounds_;
 
   // The Flutter view passes resize edges and the caption drag area through
   // to this window (HTTRANSPARENT), so Windows does the moving/sizing.

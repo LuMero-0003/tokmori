@@ -21,6 +21,7 @@
 #include "startup_entry.h"
 #include "uninstall_entry.h"
 #include "utils.h"
+#include "module_path.h"
 #include "widget_hit.h"
 #include "window_state.h"
 
@@ -553,19 +554,43 @@ void FlutterWindow::ApplyFrame(const flutter::EncodableMap& args) {
 }
 
 bool FlutterWindow::PlayPetSound(int index) {
-  if (index < 0 || index > 9) return false;
-  wchar_t exe[MAX_PATH];
-  const DWORD n = ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
-  if (n == 0 || n >= MAX_PATH) return false;
-  std::wstring path(exe, n);
-  path.resize(path.find_last_of(L'\\') + 1);
-  path += L"data\\flutter_assets\\assets\\pet\\pat_" +
-          std::to_wstring(index) + L".wav";
-  if (::GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+  if (index < 0 || index >= static_cast<int>(pet_sounds_.size())) {
     return false;
   }
-  return ::PlaySoundW(path.c_str(), nullptr,
-                      SND_FILENAME | SND_ASYNC | SND_NODEFAULT) != FALSE;
+  std::vector<char>& wav = pet_sounds_[index];
+  if (wav.empty()) {
+    // Read once and kept: an async PlaySound from memory reads the
+    // buffer while it plays. Any install path length works this way
+    // (PlaySound's own file name is limited to MAX_PATH).
+    std::wstring path = GrowingPath([](wchar_t* buf, DWORD size) {
+      return ::GetModuleFileNameW(nullptr, buf, size);
+    });
+    if (path.empty()) return false;
+    path.resize(path.find_last_of(L'\\') + 1);
+    path += L"data\\flutter_assets\\assets\\pet\\pat_" +
+            std::to_wstring(index) + L".wav";
+    HANDLE file = ::CreateFileW(OpenablePath(path).c_str(), GENERIC_READ,
+                                FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    bool ok = ::GetFileSizeEx(file, &size) && size.QuadPart > 0 &&
+              size.QuadPart < (1 << 20);
+    if (ok) {
+      wav.resize(static_cast<size_t>(size.QuadPart));
+      DWORD read = 0;
+      ok = ::ReadFile(file, wav.data(), static_cast<DWORD>(wav.size()), &read,
+                      nullptr) &&
+           read == wav.size();
+    }
+    ::CloseHandle(file);
+    if (!ok) {
+      wav.clear();
+      return false;
+    }
+  }
+  return ::PlaySoundW(reinterpret_cast<LPCWSTR>(wav.data()), nullptr,
+                      SND_MEMORY | SND_ASYNC | SND_NODEFAULT) != FALSE;
 }
 
 RECT FlutterWindow::KeepReachable(RECT r) {

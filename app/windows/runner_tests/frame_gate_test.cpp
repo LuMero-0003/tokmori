@@ -114,6 +114,7 @@ int WidgetHitTests();
 int WidgetMaxTrackTests();
 int WidgetSizingTests();
 int WidgetReachableTests();
+int ModulePathTests();
 
 int main() {
   FrameBeforeShow();
@@ -132,6 +133,7 @@ int main() {
   failures += WidgetMaxTrackTests();
   failures += WidgetSizingTests();
   failures += WidgetReachableTests();
+  failures += ModulePathTests();
   if (failures) {
     std::printf("%d check(s) failed\n", failures);
     return EXIT_FAILURE;
