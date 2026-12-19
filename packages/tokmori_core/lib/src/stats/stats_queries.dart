@@ -154,7 +154,7 @@ class Forecast {
 const _sameReset = Duration(minutes: 5);
 
 /// How long a limit window lasts, from its id ("5h", "24h", "7d",
-/// "7d:<model>"); null when the id does not say.
+/// `7d:<model>`); null when the id does not say.
 Duration? windowLength(String id) {
   final base = id.split(':').first;
   if (base == '7d') return const Duration(days: 7);
