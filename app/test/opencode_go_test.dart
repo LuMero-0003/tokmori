@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -48,8 +48,32 @@ String usageBody() => jsonEncode({
   },
 });
 
+/// The app's Windows fonts, so line wrapping is as on screen (the test
+/// font is much wider). False where they are missing.
+Future<bool> loadWindowsFonts() async {
+  const w = r'C:\Windows\Fonts\';
+  final files = {
+    'Roboto': ['${w}segoeui.ttf', '${w}segoeuib.ttf'],
+    'Segoe UI': ['${w}segoeui.ttf', '${w}segoeuib.ttf'],
+    'Malgun Gothic': ['${w}malgun.ttf', '${w}malgunbd.ttf'],
+  };
+  if (!files.values.expand((f) => f).every((f) => File(f).existsSync())) {
+    return false;
+  }
+  for (final e in files.entries) {
+    final l = FontLoader(e.key);
+    for (final f in e.value) {
+      l.addFont(Future.value(ByteData.sublistView(File(f).readAsBytesSync())));
+    }
+    await l.load();
+  }
+  return true;
+}
+
 void main() {
   late Directory dir;
+  var realFonts = false;
+  setUpAll(() async => realFonts = await loadWindowsFonts());
   setUp(() => dir = Directory.systemTemp.createTempSync('tokmori_oc_'));
   tearDown(() => dir.deleteSync(recursive: true));
 
@@ -316,6 +340,8 @@ void main() {
         const DashboardPage(providers: ProviderId.values),
         size: size,
       );
+      // The ring size follows the values once they are in: let it settle.
+      await t.pump(const Duration(seconds: 2));
       expect(t.takeException(), isNull, reason: 'no overflow');
       expect(find.byType(ProviderCard), findsNWidgets(4));
       final view = Offset.zero & size;
@@ -334,18 +360,26 @@ void main() {
       }
       final columns = cardColumns(size.width, 4);
       expect(columns, size.width >= 880 ? 4 : 2);
-      if (columns == 4) {
+      if (columns == 4 && realFonts) {
+        // One row, all of every card in view: narrow cards (their reset
+        // times wrap under the names) get smaller rings instead.
         for (final r in cards) {
           expect(r.top, closeTo(cards.first.top, 0.5));
-          expect(r.top, greaterThanOrEqualTo(area.top));
-          expect(r.top, lessThan(area.bottom));
+          expect(r.top, greaterThanOrEqualTo(area.top - 0.5));
+          expect(r.bottom, lessThanOrEqualTo(area.bottom + 0.5));
         }
       }
       expect(
         find.textContaining('OpenCode', findRichText: true),
         findsOneWidget,
       );
-      expect(find.text('실험적'), findsNWidgets(2));
+      // A narrow card leaves its "실험적" label to the tooltip.
+      expect(
+        find.text('실험적'),
+        findsNWidgets(
+          cardColumns(size.width, 4) == 4 && size.width < 1100 ? 1 : 2,
+        ),
+      );
     });
   }
 

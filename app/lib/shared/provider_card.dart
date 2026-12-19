@@ -21,6 +21,16 @@ double ringCapFor(Size window) {
   return (byHeight < byWidth ? byHeight : byWidth).clamp(180.0, 280.0);
 }
 
+/// Cards narrower than this (four in a row at 900 wide) wrap each limit
+/// row's reset time under its name, and leave out the "실험적" label.
+const narrowCardWidth = 250.0;
+
+/// The wrapped reset lines of a card narrower than [narrowCardWidth]: the
+/// two main limit rows and [extras] model rows (which may have a reset
+/// time too).
+double legendWrapExtra(double cardWidth, [int extras = 0]) =>
+    cardWidth < narrowCardWidth ? 40 + 18.0 * extras : 0;
+
 /// Ring diameter for a card (motion spec §7 P1): at most [ringCapFor] the
 /// window, the card's inner width, and what the card height [minHeight]
 /// leaves after the title, legend and [extras] rows; at least [minRing]
@@ -32,10 +42,9 @@ double cardRingSize({
   Size window = const Size(900, 560),
   double minRing = 140,
 }) {
-  final fromHeight = (minHeight - 152 - 24 * extras).clamp(
-    minRing,
-    double.infinity,
-  );
+  final fromHeight =
+      (minHeight - 152 - 24 * extras - legendWrapExtra(cardWidth, extras))
+          .clamp(minRing, double.infinity);
   final d = [
     ringCapFor(window),
     cardWidth - 32,
@@ -54,7 +63,9 @@ double cardHeightCap({required double ring, int extras = 0}) =>
 
 /// Legend height for a card with [extras] model rows: two 32 px rows and a
 /// divider, then 24 px per extra row.
-double legendHeightFor(int extras) => 65.0 + 24 * extras;
+/// A card narrower than [narrowCardWidth] adds the wrapped reset lines.
+double legendHeightFor(int extras, {double cardWidth = double.infinity}) =>
+    65.0 + 24 * extras + legendWrapExtra(cardWidth, extras);
 
 /// One provider: title, layered ring, legend rows, extras and status line.
 /// With no [snapshot] yet it shows the loading state in the same frame
@@ -70,6 +81,7 @@ class ProviderCard extends StatefulWidget {
     this.compact = false,
     this.fillDelay = Duration.zero,
     this.legendHeight = 0,
+    this.showExperimental = true,
     this.onTap,
     this.onRefresh,
     this.refreshing = false,
@@ -96,6 +108,10 @@ class ProviderCard extends StatefulWidget {
   /// Height reserved for the legend, so the rings and first legend rows of
   /// cards side by side line up (see [legendHeightFor]).
   final double legendHeight;
+
+  /// The "실험적" label next to the name; off on narrow cards, where it
+  /// would wrap the title (the tooltip says it instead).
+  final bool showExperimental;
 
   /// Clock for countdowns; defaults to the current time.
   final DateTime? now;
@@ -195,7 +211,8 @@ class _ProviderCardState extends State<ProviderCard>
                 fontWeight: FontWeight.w600,
               ),
             ),
-          if (isExperimentalProvider(widget.provider))
+          if (isExperimentalProvider(widget.provider) &&
+              widget.showExperimental)
             WidgetSpan(
               alignment: PlaceholderAlignment.middle,
               child: Padding(
@@ -467,19 +484,20 @@ class _ProviderCardState extends State<ProviderCard>
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // 32 px (two per pixel) where the row is 28 high: the
-                // title row grows by 4 and the gap under it shrinks by 4,
-                // so the card keeps its geometry. Compact: 16 in 24.
-                Padding(
-                  padding: EdgeInsets.only(top: compact ? 4 : 0),
-                  child: ProviderIcon(widget.provider, size: compact ? 16 : 32),
-                ),
+                // A 32 box where the row is 28 high: the title row grows
+                // by 4 and the gap under it shrinks by 4, so the card keeps
+                // its geometry. Compact: 24, the row's height.
+                ProviderIcon(widget.provider, size: compact ? 24 : 32),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: Tooltip(
-                      message: providerFullName(widget.provider),
+                      message:
+                          isExperimentalProvider(widget.provider) &&
+                              !widget.showExperimental
+                          ? '${providerFullName(widget.provider)} · 실험적'
+                          : providerFullName(widget.provider),
                       child: title,
                     ),
                   ),

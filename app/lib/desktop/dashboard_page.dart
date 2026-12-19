@@ -563,7 +563,11 @@ class _CardsState extends ConsumerState<_Cards> {
                           ringSize: ring,
                           compact: compact,
                           fillDelay: Motion.step * (start + i),
-                          legendHeight: legendHeightFor(extras),
+                          legendHeight: legendHeightFor(
+                            extras,
+                            cardWidth: cardW,
+                          ),
+                          showExperimental: cardW >= narrowCardWidth,
                           refreshing: allBusy || busy.contains(ids[i]),
                           failPulse:
                               outcome != null && outcome.failed.contains(ids[i])

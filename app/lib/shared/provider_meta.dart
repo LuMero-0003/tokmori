@@ -48,30 +48,52 @@ String providerIconAsset(ProviderId id, Brightness brightness) => switch (id) {
   ProviderId.opencodeGo => 'assets/providers/opencode.png',
 };
 
-/// A provider's pixel icon at [size] (16 or 32: whole pixels, no
-/// smoothing), its full name for screen readers. Falls back to the
-/// Material [providerIcon] when the picture cannot be loaded.
+/// The logical size a 16x16 pixel icon is drawn at inside a [box] so each
+/// of its pixels covers a whole number of screen pixels at [dpr] (as large
+/// as fits; at least one screen pixel per icon pixel). 32 at 100 % and
+/// 150 %, 24 at 200 %: 1x, 3x, 4x... never a blurry or uneven 1.5x.
+double pixelIconSize(double box, double dpr) {
+  final k = (box * dpr / 16 + 1e-6).floor();
+  return (k < 1 ? 1 : k) * 16 / dpr;
+}
+
+/// A provider's pixel icon centred in a [size] box, drawn at
+/// [pixelIconSize] without smoothing; its full name for screen readers.
+/// Falls back to the Material [providerIcon] when the picture cannot be
+/// loaded.
 class ProviderIcon extends StatelessWidget {
   const ProviderIcon(this.provider, {super.key, required this.size});
 
   final ProviderId provider;
+
+  /// The square the icon takes in the layout.
   final double size;
 
   @override
-  Widget build(BuildContext context) => Image.asset(
-    providerIconAsset(provider, Theme.of(context).brightness),
-    width: size,
-    height: size,
-    filterQuality: FilterQuality.none,
-    isAntiAlias: false,
-    semanticLabel: providerFullName(provider),
-    errorBuilder: (context, error, stack) => Icon(
-      providerIcon(provider),
-      size: size,
-      color: TokColors.accent,
-      semanticLabel: providerFullName(provider),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final drawn = pixelIconSize(size, MediaQuery.devicePixelRatioOf(context));
+    return SizedBox.square(
+      dimension: size,
+      child: Center(
+        child: Image.asset(
+          providerIconAsset(provider, Theme.of(context).brightness),
+          width: drawn,
+          height: drawn,
+          // Without it a 16 px picture is never scaled up.
+          fit: BoxFit.fill,
+          filterQuality: FilterQuality.none,
+          isAntiAlias: false,
+          semanticLabel: providerFullName(provider),
+          errorBuilder: (context, error, stack) => Icon(
+            providerIcon(provider),
+            size: size,
+            color: TokColors.accent,
+            semanticLabel: providerFullName(provider),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// The Material fallback of [ProviderIcon].
