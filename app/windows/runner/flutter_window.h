@@ -7,6 +7,7 @@
 #include <flutter/method_channel.h>
 
 #include <memory>
+#include <vector>
 
 #include "win32_window.h"
 
@@ -46,6 +47,22 @@ class FlutterWindow : public Win32Window {
                                             UINT_PTR id, DWORD_PTR data);
 
   double Scale();
+
+  // Frames. Every "waitForFrame" result waits in frame_waiters_ until the
+  // engine has drawn a frame (kFrameDrawnMessage). A window shown before
+  // any frame was confirmed (Dart's wait timed out, or the fallback timer:
+  // e.g. the app started while the display was off and the engine drew
+  // nothing) is repainted once a frame does arrive, and whenever a display
+  // comes on, so it never stays blank.
+  void RequestFrameCallback();
+  void OnFrameDrawn();
+  void ShowWindowNow();
+  void Repaint();
+  std::vector<std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>>
+      frame_waiters_;
+  bool frame_seen_ = false;
+  bool repaint_on_frame_ = false;
+  HPOWERNOTIFY display_notify_ = nullptr;
 
   FrameMode frame_mode_ = FrameMode::kNone;
   // Dashboard caption: height from the top and the width of the button

@@ -28,6 +28,11 @@ constexpr UINT kNcUahDrawFrame = 0x00AF;
 // Shows the window anyway when Dart never took it over (it failed to start),
 // so the app does not run invisibly.
 constexpr UINT_PTR kShowFallbackTimer = 0x70A1;
+// Posted by the engine's next-frame callback.
+constexpr UINT kFrameDrawnMessage = WM_APP + 0x51;
+// GUID_CONSOLE_DISPLAY_STATE: the display went off (0), on (1) or dim (2).
+constexpr GUID kConsoleDisplayState = {
+    0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
 constexpr UINT kShowFallbackMs = 10000;
 
 // Windows "Animation effects" off (Settings > Accessibility > Visual effects).
@@ -165,14 +170,13 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "waitForFrame") {
           // Answers once the next frame has been drawn, so Dart can show a
           // hidden window without a half laid out first frame.
-          std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>
-              pending(std::move(result));
-          flutter_controller_->engine()->SetNextFrameCallback(
-              [pending]() { pending->Success(); });
+          frame_waiters_.push_back(std::move(result));
+          frame_seen_ = false;
+          RequestFrameCallback();
           flutter_controller_->ForceRedraw();
         } else if (method == "show") {
           ::KillTimer(GetHandle(), kShowFallbackTimer);
-          Show();
+          ShowWindowNow();
           ::SetForegroundWindow(GetHandle());
           result->Success();
         } else if (method == "reduceMotion") {
@@ -293,9 +297,50 @@ bool FlutterWindow::OnCreate() {
   // The window stays hidden until Dart has drawn the saved mode (widget or
   // dashboard) at its final size; see NativeShell.waitForFrame.
   ::SetTimer(GetHandle(), kShowFallbackTimer, kShowFallbackMs, nullptr);
+  RequestFrameCallback();
+  display_notify_ = ::RegisterPowerSettingNotification(
+      GetHandle(), &kConsoleDisplayState, DEVICE_NOTIFY_WINDOW_HANDLE);
   reduce_motion_ = ClientAreaAnimationOff();
 
   return true;
+}
+
+void FlutterWindow::RequestFrameCallback() {
+  if (!flutter_controller_) return;
+  // Posted, so the work happens on this thread whatever thread the engine
+  // calls back on; a window gone meanwhile just drops the message.
+  const HWND hwnd = GetHandle();
+  flutter_controller_->engine()->SetNextFrameCallback(
+      [hwnd]() { ::PostMessageW(hwnd, kFrameDrawnMessage, 0, 0); });
+}
+
+void FlutterWindow::OnFrameDrawn() {
+  frame_seen_ = true;
+  for (auto& waiter : frame_waiters_) {
+    waiter->Success();
+  }
+  frame_waiters_.clear();
+  if (repaint_on_frame_) {
+    repaint_on_frame_ = false;
+    Repaint();
+  }
+}
+
+void FlutterWindow::ShowWindowNow() {
+  Show();
+  if (!frame_seen_) {
+    // Shown before anything was drawn: paint it again once a frame comes.
+    repaint_on_frame_ = true;
+    RequestFrameCallback();
+  }
+}
+
+void FlutterWindow::Repaint() {
+  const HWND hwnd = GetHandle();
+  if (!hwnd || !::IsWindowVisible(hwnd)) return;
+  if (flutter_controller_) flutter_controller_->ForceRedraw();
+  ::RedrawWindow(hwnd, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
 }
 
 void FlutterWindow::AllowCloseAndClose() {
@@ -459,6 +504,15 @@ void FlutterWindow::SetMaxButtonState(ButtonState state) {
 
 void FlutterWindow::OnDestroy() {
   ClosePopupMenu();
+  if (display_notify_) {
+    ::UnregisterPowerSettingNotification(display_notify_);
+    display_notify_ = nullptr;
+  }
+  // Unanswered waits end with the window.
+  for (auto& waiter : frame_waiters_) {
+    waiter->Error("closed", "window closed before a frame was drawn");
+  }
+  frame_waiters_.clear();
   channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -516,9 +570,25 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == WM_TIMER && wparam == kShowFallbackTimer) {
     ::KillTimer(hwnd, kShowFallbackTimer);
     if (!::IsWindowVisible(hwnd)) {
-      Show();
+      ShowWindowNow();
     }
     return 0;
+  }
+  if (message == kFrameDrawnMessage) {
+    OnFrameDrawn();
+    return 0;
+  }
+  if (message == WM_POWERBROADCAST && wparam == PBT_POWERSETTINGCHANGE) {
+    const auto* setting = reinterpret_cast<const POWERBROADCAST_SETTING*>(lparam);
+    if (setting && IsEqualGUID(setting->PowerSetting, kConsoleDisplayState) &&
+        setting->DataLength >= sizeof(DWORD) &&
+        *reinterpret_cast<const DWORD*>(setting->Data) != 0) {
+      Repaint();
+    }
+    return TRUE;
+  }
+  if (message == WM_DISPLAYCHANGE) {
+    Repaint();
   }
   if (message == WM_SETTINGCHANGE && wparam == SPI_SETCLIENTAREAANIMATION &&
       channel_) {

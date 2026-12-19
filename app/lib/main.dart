@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:local_notifier/local_notifier.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -34,7 +35,8 @@ import 'shared/usage_lines.dart';
 import 'stats_state.dart';
 
 Future<void> main(List<String> args) async {
-  WidgetsFlutterBinding.ensureInitialized();
+  final binding = WidgetsFlutterBinding.ensureInitialized();
+  delayFirstFrameForDebug(binding, Platform.environment);
   final prefs = await SharedPreferences.getInstance();
   await MoriSprites.load(rootBundle);
   runApp(
@@ -48,6 +50,24 @@ Future<void> main(List<String> args) async {
       child: TokmoriApp(desktop: true, launchArgs: args),
     ),
   );
+}
+
+/// Debug builds only: `TOKMORI_DEBUG_FIRST_FRAME_DELAY_MS` holds back the
+/// first frame, to try the runner's path for a window shown before
+/// anything was drawn (as when the app starts while the display is off).
+/// Returns the delay applied.
+Duration? delayFirstFrameForDebug(
+  WidgetsBinding binding,
+  Map<String, String> env, {
+  bool debug = kDebugMode,
+}) {
+  if (!debug) return null;
+  final ms = int.tryParse(env['TOKMORI_DEBUG_FIRST_FRAME_DELAY_MS'] ?? '');
+  if (ms == null || ms <= 0) return null;
+  final delay = Duration(milliseconds: ms);
+  binding.deferFirstFrame();
+  Timer(delay, binding.allowFirstFrame);
+  return delay;
 }
 
 /// Root widget. With [desktop] it drives the native window, tray and
