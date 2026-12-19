@@ -110,6 +110,9 @@ final _installerFile = RegExp(
   caseSensitive: false,
 );
 
+/// Whether [name] is one of the installer's own files ([_installerFile]).
+bool isInstallerFileName(String name) => _installerFile.hasMatch(name);
+
 /// Copies the installer's own files ([_installerFile]) from [installDir]
 /// into the staged [stagingDir], so Apps & features can still uninstall
 /// after the folders are swapped. Copies, not moves: the old folder stays

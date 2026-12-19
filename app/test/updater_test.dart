@@ -179,20 +179,32 @@ void main() {
     );
   });
 
+  test('installer file names', () {
+    for (final n in ['unins000.exe', 'UNINS001.DAT', 'unins.msg']) {
+      expect(isInstallerFileName(n), isTrue, reason: n);
+    }
+    for (final n in ['unins.exe.bak', 'xunins000.exe', 'unins000.exe.tmp']) {
+      expect(isInstallerFileName(n), isFalse, reason: n);
+    }
+  });
+
   test('carryOverInstallerFiles keeps payload files and skips others', () {
+    // No .exe is written here: an antivirus scanner holds a fresh .exe in
+    // the temp folder open for a moment, which made this test flaky (the
+    // name filter is tested above without files).
     final root = Directory.systemTemp.createTempSync('tokmori carry ');
     addTearDown(() => root.deleteSync(recursive: true));
     final from = Directory(p.join(root.path, 'old'))..createSync();
     final to = Directory(p.join(root.path, 'new'))..createSync();
-    File(p.join(from.path, 'unins000.exe')).writeAsStringSync('old');
+    File(p.join(from.path, 'unins000.msg')).writeAsStringSync('old');
     File(p.join(from.path, 'unins000.dat')).writeAsStringSync('old dat');
-    File(p.join(from.path, 'unins.exe.bak')).writeAsStringSync('x');
-    File(p.join(from.path, 'xunins000.exe')).writeAsStringSync('x');
-    File(p.join(to.path, 'unins000.exe')).writeAsStringSync('payload');
+    File(p.join(from.path, 'unins.dat.bak')).writeAsStringSync('x');
+    File(p.join(from.path, 'xunins000.dat')).writeAsStringSync('x');
+    File(p.join(to.path, 'unins000.msg')).writeAsStringSync('payload');
     expect(carryOverInstallerFiles(from.path, to.path), ['unins000.dat']);
-    expect(File(p.join(to.path, 'unins000.exe')).readAsStringSync(), 'payload');
+    expect(File(p.join(to.path, 'unins000.msg')).readAsStringSync(), 'payload');
     expect(to.listSync().map((e) => p.basename(e.path)).toSet(), {
-      'unins000.exe',
+      'unins000.msg',
       'unins000.dat',
     });
     expect(
