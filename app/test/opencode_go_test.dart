@@ -287,9 +287,10 @@ void main() {
     Size size = const Size(900, 560),
     Settings settings = const Settings(),
     http.Client? client,
+    double dpr = 1,
   }) async {
-    t.view.physicalSize = size;
-    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = size * dpr;
+    t.view.devicePixelRatio = dpr;
     addTearDown(t.view.reset);
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -430,6 +431,29 @@ void main() {
   });
 
   group('settings', () {
+    testWidgets('provider rows: the icon at the card title size (2x at 150 %), '
+        'centred on the name', (t) async {
+      await pumpIn(
+        t,
+        const SettingsPage(),
+        size: const Size(900, 1800),
+        snaps: allSnaps(),
+        dpr: 1.5,
+      );
+      for (final id in ProviderId.values) {
+        final icon = find.descendant(
+          of: find.byWidgetPredicate(
+            (w) => w is ProviderIcon && w.provider == id,
+          ),
+          matching: find.byType(Image),
+        );
+        final rect = t.getRect(icon);
+        expect(rect.width * 1.5, closeTo(32, 1e-6), reason: '$id');
+        final name = t.getRect(find.text(providerName(id)).last);
+        expect(rect.center.dy, closeTo(name.center.dy, 1), reason: '$id');
+      }
+    });
+
     testWidgets('off: a key hint and [키 입력]; on: the read notice', (t) async {
       final c = await pumpIn(
         t,

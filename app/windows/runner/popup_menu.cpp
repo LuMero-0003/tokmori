@@ -27,6 +27,9 @@ constexpr double kFadeMs = 120.0;  // Motion.fast
 constexpr float kShadow = 12.0f;   // room around the card for the shadow
 constexpr float kPad = kPopupPad;  // card padding (row heights: popup_fit.h)
 constexpr float kDetailSize = 12.0f;  // px
+// The items' weight (Malgun Gothic's regular face draws thin here), in the
+// secondary colour and a little smaller than the items.
+constexpr Gdiplus::FontStyle kDetailStyle = Gdiplus::FontStyleBold;
 constexpr float kHeaderInset = 12.0f;
 constexpr float kIconCol = 34.0f;
 constexpr float kCheckCol = 30.0f;
@@ -104,8 +107,8 @@ void Layout(MenuState& m) {
   float label_w = 0;
   {
     Gdiplus::Graphics g(screen);
-    Gdiplus::Font detail(family.get(), kDetailSize * s,
-                         Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font detail(family.get(), kDetailSize * s, kDetailStyle,
+                         Gdiplus::UnitPixel);
     for (const auto& it : m.items) {
       if (it.separator) continue;
       Gdiplus::RectF box;
@@ -203,7 +206,7 @@ bool Render(MenuState& m) {
     Gdiplus::Font label_font(label_family.get(), kLabelSize * s,
                              Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
     Gdiplus::Font detail_font(label_family.get(), kDetailSize * s,
-                              Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+                              kDetailStyle, Gdiplus::UnitPixel);
     std::unique_ptr<Gdiplus::Font> icon_font;
     if (icon_family) {
       icon_font = std::make_unique<Gdiplus::Font>(

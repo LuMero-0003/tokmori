@@ -48,8 +48,8 @@ String providerIconAsset(ProviderId id, Brightness brightness) => switch (id) {
   ProviderId.opencodeGo => 'assets/providers/opencode.png',
 };
 
-/// Target sizes (logical) of the provider icons: card titles and the
-/// DeepSeek strip; compact cards, the strip's small form and settings.
+/// Target sizes (logical) of the provider icons: card titles, the
+/// DeepSeek strip and settings rows; compact cards and the strip's small form.
 const providerIconTitle = 21.0;
 const providerIconSmall = 16.0;
 

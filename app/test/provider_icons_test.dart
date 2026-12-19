@@ -32,10 +32,10 @@ void main() {
 
   test('pixel icons: the whole multiple nearest the target (ties down, '
       'at least 1x)', () {
-    // Card titles (target 21): 1x at 100 %, 2x at 125 % and 150 %, 3x at
-    // 200 %.
+    // Card titles, the strip and settings rows (target 21): 1x at 100 %,
+    // 2x at 125 % and 150 %, 3x at 200 %.
     final title = {1.0: 16.0, 1.25: 25.6, 1.5: 21.333, 2.0: 24.0, 3.0: 21.333};
-    // Compact cards, the strip's small form and settings (target 16).
+    // Compact cards and the strip's small form (target 16).
     final small = {1.0: 16.0, 1.25: 12.8, 1.5: 10.667, 2.0: 16.0, 3.0: 16.0};
     for (final (target, table) in [
       (providerIconTitle, title),
