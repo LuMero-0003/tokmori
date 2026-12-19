@@ -808,6 +808,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     // before the frame it waited for: repaint when that frame comes.
     frame_gate_.Shown();
   }
+  if (message == WM_WINDOWPOSCHANGED && frame_mode_ == FrameMode::kWidget &&
+      (reinterpret_cast<const WINDOWPOS*>(lparam)->flags & SWP_SHOWWINDOW)) {
+    // Shown again: a monitor may have gone while it was hidden (the
+    // display change check skips a hidden window). Checked here, once
+    // the window is visible, not on WM_SHOWWINDOW, which comes before.
+    ::PostMessageW(hwnd, kKeepReachableMessage, 0, 0);
+  }
   if (message == WM_POWERBROADCAST && wparam == PBT_POWERSETTINGCHANGE) {
     const auto* setting = reinterpret_cast<const POWERBROADCAST_SETTING*>(lparam);
     if (setting && IsEqualGUID(setting->PowerSetting, kConsoleDisplayState) &&
