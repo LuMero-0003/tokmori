@@ -601,6 +601,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       builder: (_) => StatsPage(
         bottom: ref.read(settingsProvider).showMori ? _mori : null,
         captionRightInset: _captionShown ? captionButtonsWidth : 0,
+        onOpenSettings: _openSettings,
       ),
     );
     _statsRoute = route;
@@ -906,29 +907,42 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
               ),
             ),
           )
-        : DashboardPage(
-            providers: providers,
-            showRemaining: settings.showRemaining,
-            bottom: settings.showMori
-                ? (h) => Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 0, 160, 0),
-                    child: Mori(
-                      stage: stage,
-                      summary: summary,
-                      height: math.min(72, h),
-                      lookUpKey: fetched,
-                      reaction: _reaction,
-                      say: _say,
-                      pokeLine: _chatter.pokeLine,
-                    ),
-                  )
-                : null,
-            onCardTap: settings.showMori ? _onCardTap : null,
-            captionRightInset: _captionShown ? captionButtonsWidth : 0,
-            banner: const UpdateBanner(),
-            bannerShown: bannerShown(ref.watch(updateProvider)),
-            onOpenSettings: _openSettings,
-            onOpenStats: settings.statsEnabled ? _openStats : null,
+        // F5 refreshes, Ctrl+, opens the settings (only while the window
+        // has focus; a page pushed over it has its own keys).
+        : CallbackShortcuts(
+            bindings: {
+              const SingleActivator(LogicalKeyboardKey.f5): () =>
+                  unawaited(ref.read(refreshingProvider.notifier).run()),
+              const SingleActivator(LogicalKeyboardKey.comma, control: true):
+                  _openSettings,
+            },
+            child: Focus(
+              autofocus: true,
+              child: DashboardPage(
+                providers: providers,
+                showRemaining: settings.showRemaining,
+                bottom: settings.showMori
+                    ? (h) => Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 0, 160, 0),
+                        child: Mori(
+                          stage: stage,
+                          summary: summary,
+                          height: math.min(72, h),
+                          lookUpKey: fetched,
+                          reaction: _reaction,
+                          say: _say,
+                          pokeLine: _chatter.pokeLine,
+                        ),
+                      )
+                    : null,
+                onCardTap: settings.showMori ? _onCardTap : null,
+                captionRightInset: _captionShown ? captionButtonsWidth : 0,
+                banner: const UpdateBanner(),
+                bannerShown: bannerShown(ref.watch(updateProvider)),
+                onOpenSettings: _openSettings,
+                onOpenStats: settings.statsEnabled ? _openStats : null,
+              ),
+            ),
           );
 
     return TickerMode(

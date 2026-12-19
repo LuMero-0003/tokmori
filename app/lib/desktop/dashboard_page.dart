@@ -256,13 +256,13 @@ class _Header extends ConsumerWidget {
                 icon: Icon(Icons.insights_rounded, color: palette.text),
               ),
             IconButton(
-              tooltip: busy ? '갱신 중' : '새로고침',
+              tooltip: busy ? '갱신 중' : '새로고침 (F5)',
               onPressed: onRefresh,
               icon: RefreshGlyph(busy: busy, color: palette.text),
             ),
             if (onOpenSettings != null)
               IconButton(
-                tooltip: '설정',
+                tooltip: '설정 (Ctrl+,)',
                 onPressed: onOpenSettings,
                 icon: Icon(Icons.settings_outlined, color: palette.text),
               ),

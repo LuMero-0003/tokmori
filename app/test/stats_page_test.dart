@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -405,7 +406,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('한도 여유 추이'), findsOneWidget);
     expect(find.byType(StatsPage), findsOneWidget);
-    await t.pageBack();
+    await t.tap(find.byTooltip('뒤로 (Esc)'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('한도 여유 추이'), findsNothing);
@@ -427,7 +428,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     expect(t.takeException(), isNull);
     expect(find.text('기록을 읽지 못했어요'), findsWidgets);
-    await t.pageBack();
+    await t.tap(find.byTooltip('뒤로 (Esc)'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('토큰모리'), findsOneWidget);
@@ -618,6 +619,18 @@ void main() {
     await mouse.moveTo(heat.bottomRight - const Offset(4, 4));
     await t.pump();
     expect(find.textContaining('일요일 23시'), findsOneWidget);
+  });
+
+  testWidgets('F5 reads the logs again', (t) async {
+    writeLogs(home);
+    final c = await pump(t);
+    await settle(t, c);
+    expect(find.byTooltip('다시 읽기 (F5)'), findsOneWidget);
+    expect(find.byTooltip('뒤로 (Esc)'), findsNothing);
+    final before = c.read(statsProvider).version;
+    await t.sendKeyEvent(LogicalKeyboardKey.f5);
+    await settle(t, c);
+    expect(c.read(statsProvider).version, greaterThan(before));
   });
 
   group('chart helpers', () {

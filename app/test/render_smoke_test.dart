@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -130,16 +131,41 @@ void main() {
     testWidgets('app dashboard and settings ${theme.name}', (t) async {
       await pumpApp(t, const Size(900, 560), Settings(themeMode: theme));
       expect(find.byType(DashboardPage), findsOneWidget);
-      await t.tap(find.byTooltip('설정'));
+      await t.tap(find.byTooltip('설정 (Ctrl+,)'));
       await t.pumpAndSettle();
       expect(find.byType(SettingsPage), findsOneWidget);
       expect(t.takeException(), isNull);
     });
   }
 
+  testWidgets('dashboard shortcuts: F5, Ctrl+, and Esc', (t) async {
+    final collectors = await pumpApp(t, const Size(900, 560), const Settings());
+    final before = [for (final c in collectors) c.calls];
+    await t.sendKeyEvent(LogicalKeyboardKey.f5);
+    await t.pumpAndSettle();
+    for (var i = 0; i < collectors.length; i++) {
+      expect(collectors[i].calls, greaterThan(before[i]));
+    }
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.comma);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pumpAndSettle();
+    expect(find.byType(SettingsPage), findsOneWidget);
+    expect(find.byTooltip('뒤로 (Esc)'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(find.byType(SettingsPage), findsNothing);
+    // Focus is back on the dashboard: the shortcuts still work.
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.comma);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pumpAndSettle();
+    expect(find.byType(SettingsPage), findsOneWidget);
+  });
+
   testWidgets('"위젯으로 실행하기" only shows with auto-start on', (t) async {
     await pumpApp(t, const Size(900, 900), const Settings());
-    await t.tap(find.byTooltip('설정'));
+    await t.tap(find.byTooltip('설정 (Ctrl+,)'));
     await t.pumpAndSettle();
     final sub = find.text('위젯으로 실행하기');
     await t.scrollUntilVisible(
@@ -329,7 +355,7 @@ void main() {
     // Centre and legend count to the same value.
     expect(find.text('42%'), findsNWidgets(2));
 
-    await t.tap(find.byTooltip('설정'));
+    await t.tap(find.byTooltip('설정 (Ctrl+,)'));
     await t.pumpAndSettle();
     await t.tap(find.text('15분'));
     await t.pumpAndSettle();
@@ -400,7 +426,7 @@ class _AvailableUpdate extends UpdateNotifier {
   );
 }
 
-Future<void> pumpApp(
+Future<List<FakeCollector>> pumpApp(
   WidgetTester t,
   Size size,
   Settings settings, {
@@ -414,10 +440,8 @@ Future<void> pumpApp(
   final prefs = await SharedPreferences.getInstance();
   await writeSettings(prefs, settings);
   final snaps = allSnaps();
-  final poller = UsagePoller(
-    collectors: [for (final s in snaps.values) FakeCollector(s)],
-    initial: snaps,
-  );
+  final collectors = [for (final s in snaps.values) FakeCollector(s)];
+  final poller = UsagePoller(collectors: collectors, initial: snaps);
   addTearDown(poller.dispose);
   await t.pumpWidget(
     ProviderScope(
@@ -432,4 +456,5 @@ Future<void> pumpApp(
     ),
   );
   await t.pump();
+  return collectors;
 }

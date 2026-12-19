@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,6 +13,34 @@ import '../shared/theme.dart';
 import '../stats_state.dart';
 
 const thresholdChoices = [50, 60, 70, 80, 90, 95, 100];
+
+/// The app bar's back button, its tooltip naming the Esc shortcut; none
+/// on a page that cannot go back.
+Widget? escBackButton(BuildContext context) =>
+    ModalRoute.of(context)?.impliesAppBarDismissal ?? false
+    ? Localizations.override(
+        context: context,
+        delegates: const [_EscBackDelegate()],
+        child: const BackButton(),
+      )
+    : null;
+
+class _EscBackLocalizations extends DefaultMaterialLocalizations {
+  const _EscBackLocalizations();
+  @override
+  String get backButtonTooltip => '뒤로 (Esc)';
+}
+
+class _EscBackDelegate extends LocalizationsDelegate<MaterialLocalizations> {
+  const _EscBackDelegate();
+  @override
+  bool isSupported(Locale locale) => true;
+  @override
+  Future<MaterialLocalizations> load(Locale locale) =>
+      SynchronousFuture(const _EscBackLocalizations());
+  @override
+  bool shouldReload(_EscBackDelegate old) => false;
+}
 
 /// The settings page slides in 16 px from the right and fades in; on the way
 /// back it moves 12 px right and fades out. The page behind stays still.
@@ -144,6 +173,7 @@ class SettingsPage extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
+        leading: escBackButton(context),
         title: Text(
           '설정',
           style: TextStyle(

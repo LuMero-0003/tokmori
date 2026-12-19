@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
@@ -15,6 +16,7 @@ import '../shared/tok_menu.dart';
 import '../stats_state.dart';
 import 'chart_tip.dart';
 import 'dashboard_page.dart' show isCompact;
+import 'settings_page.dart' show escBackButton;
 
 /// Room the page's own header buttons take at the right (period switch
 /// and refresh), left out of the window's drag area.
@@ -112,7 +114,15 @@ String filterLabel(RankFilter f) => switch (f) {
 /// hour of day pattern. Reads the logs while it is open (see
 /// [StatsController]).
 class StatsPage extends ConsumerStatefulWidget {
-  const StatsPage({super.key, this.bottom, this.captionRightInset = 0});
+  const StatsPage({
+    super.key,
+    this.bottom,
+    this.captionRightInset = 0,
+    this.onOpenSettings,
+  });
+
+  /// Ctrl+, opens the settings over this page.
+  final VoidCallback? onOpenSettings;
 
   /// Mori, as on the dashboard; null when Mori is off.
   final Widget Function(double height)? bottom;
@@ -225,82 +235,98 @@ class _StatsPageState extends ConsumerState<StatsPage> {
       );
     }
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          '통계',
-          style: TextStyle(
-            fontSize: 22,
-            height: 28 / 22,
-            fontWeight: FontWeight.w800,
-            color: palette.text,
+    final rescan = settings.statsEnabled
+        ? () => unawaited(_controller.scan())
+        : null;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.f5): ?rescan,
+        if (widget.onOpenSettings != null)
+          const SingleActivator(LogicalKeyboardKey.comma, control: true):
+              widget.onOpenSettings!,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          appBar: AppBar(
+            leading: escBackButton(context),
+            title: Text(
+              '통계',
+              style: TextStyle(
+                fontSize: 22,
+                height: 28 / 22,
+                fontWeight: FontWeight.w800,
+                color: palette.text,
+              ),
+            ),
+            backgroundColor: palette.background,
+            surfaceTintColor: Colors.transparent,
+            actionsPadding: EdgeInsets.only(right: widget.captionRightInset),
+            actions: [
+              SizedBox(
+                width: statsActionsWidth,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: SegmentedButton<StatsPeriod>(
+                          showSelectedIcon: false,
+                          style: const ButtonStyle(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          segments: const [
+                            ButtonSegment(
+                              value: StatsPeriod.today,
+                              label: Text('오늘'),
+                            ),
+                            ButtonSegment(
+                              value: StatsPeriod.week,
+                              label: Text('7일'),
+                            ),
+                            ButtonSegment(
+                              value: StatsPeriod.month,
+                              label: Text('30일'),
+                            ),
+                          ],
+                          selected: {_period},
+                          onSelectionChanged: (v) =>
+                              setState(() => _period = v.first),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: data.scanning ? '기록 읽는 중' : '다시 읽기 (F5)',
+                      onPressed: rescan,
+                      icon: RefreshGlyph(
+                        busy: data.scanning,
+                        color: palette.text,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          body: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: body),
+              SizedBox(
+                height: bottomHeight,
+                child: widget.bottom == null
+                    ? null
+                    : Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+                        child: RepaintBoundary(
+                          child: widget.bottom!(bottomHeight - 8),
+                        ),
+                      ),
+              ),
+            ],
           ),
         ),
-        backgroundColor: palette.background,
-        surfaceTintColor: Colors.transparent,
-        actionsPadding: EdgeInsets.only(right: widget.captionRightInset),
-        actions: [
-          SizedBox(
-            width: statsActionsWidth,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                Flexible(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: SegmentedButton<StatsPeriod>(
-                      showSelectedIcon: false,
-                      style: const ButtonStyle(
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      segments: const [
-                        ButtonSegment(
-                          value: StatsPeriod.today,
-                          label: Text('오늘'),
-                        ),
-                        ButtonSegment(
-                          value: StatsPeriod.week,
-                          label: Text('7일'),
-                        ),
-                        ButtonSegment(
-                          value: StatsPeriod.month,
-                          label: Text('30일'),
-                        ),
-                      ],
-                      selected: {_period},
-                      onSelectionChanged: (v) =>
-                          setState(() => _period = v.first),
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: data.scanning ? '기록 읽는 중' : '다시 읽기',
-                  onPressed: settings.statsEnabled
-                      ? () => unawaited(_controller.scan())
-                      : null,
-                  icon: RefreshGlyph(busy: data.scanning, color: palette.text),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(child: body),
-          SizedBox(
-            height: bottomHeight,
-            child: widget.bottom == null
-                ? null
-                : Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
-                    child: RepaintBoundary(
-                      child: widget.bottom!(bottomHeight - 8),
-                    ),
-                  ),
-          ),
-        ],
       ),
     );
   }
