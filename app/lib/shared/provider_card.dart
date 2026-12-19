@@ -206,8 +206,10 @@ class _ProviderCardState extends State<ProviderCard>
     // The ring slot keeps its size in every state.
     final Widget ringSlot;
     final String slotKey;
-    if (balances.isNotEmpty) {
-      slotKey = 'balance';
+    // Also while a balance loads: never a ring for it.
+    if (balances.isNotEmpty ||
+        snap == null && isBalanceProvider(widget.provider)) {
+      slotKey = balances.isEmpty ? 'balance-loading' : 'balance';
       ringSlot = SizedBox.square(
         dimension: widget.ringSize,
         child: Column(
@@ -222,6 +224,15 @@ class _ProviderCardState extends State<ProviderCard>
               ),
             ),
             const SizedBox(height: 4),
+            if (balances.isEmpty)
+              Text(
+                '—',
+                style: TextStyle(
+                  fontSize: widget.ringSize / 5,
+                  fontWeight: FontWeight.w800,
+                  color: palette.mutedText,
+                ),
+              ),
             for (final b in balances)
               FittedBox(
                 fit: BoxFit.scaleDown,

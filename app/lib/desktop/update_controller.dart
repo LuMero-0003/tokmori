@@ -31,6 +31,25 @@ const autoSwapRecheck = Duration(minutes: 1);
 /// What the user has on screen.
 enum AppView { hidden, widget, dashboard }
 
+/// The view for the update policy, or null when no decision can be made:
+/// the window is not attached yet, a mode switch runs, or it is hidden
+/// only for that switch (not by the user to the tray, [trayHidden]).
+AppView? appViewOf({
+  required bool visible,
+  required bool trayHidden,
+  required bool switching,
+  required WindowMode? mode,
+}) {
+  if (mode == null || switching) return null;
+  if (!visible) return trayHidden ? AppView.hidden : null;
+  return mode == WindowMode.widget ? AppView.widget : AppView.dashboard;
+}
+
+/// The argument the swap script passes to the new version so it opens in
+/// [mode] ("" for none); see `resumeModeFromArgs`.
+String resumeArgFor(WindowMode? mode) =>
+    mode == null ? '' : '$resumeArgPrefix${mode.name}';
+
 /// Whether the `auto` policy may swap in a ready update now: always while
 /// hidden (tray); in widget mode only when the user has been away for
 /// [autoSwapIdle] and no fullscreen app or presentation runs ([busy]);
@@ -140,9 +159,9 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
   /// [autoSwapAllowed]). Without it: only while hidden.
   late bool Function() autoSwapNow = () => isHidden();
 
-  /// Set by the app: runs right before a swap script may start (remembers
-  /// the window mode for the run after the update).
-  Future<void> Function()? beforeSwap;
+  /// Set by the app: the window mode on screen, read at the moment the
+  /// swap script starts (passed on to the new version, [resumeArgFor]).
+  WindowMode? Function() currentMode = () => null;
 
   /// A ready update is waiting for [autoSwapNow].
   bool get recheckScheduled => _recheck != null;
@@ -221,8 +240,9 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
     }
   }
 
-  /// "At next start": a download verified in an earlier run is installed
-  /// now. Returns true when the swap was started.
+  /// "At next start": a download verified in an earlier run is ready again
+  /// and goes through the same policy ([maybeProceed]). Returns true when
+  /// it was restored (no new check is needed).
   Future<bool> _resumePending(Updater u) async {
     final prefs = ref.read(sharedPrefsProvider);
     final raw = readStringPref(prefs, pendingUpdateKey);
@@ -249,7 +269,10 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
       phase: UpdatePhase.ready,
       readyVersion: pending.version,
     );
-    return _apply(auto: false);
+    // The same rule as a download of this run: swapped only when
+    // [autoSwapNow] allows it, else offered and looked at again.
+    maybeProceed();
+    return true;
   }
 
   Future<void> checkNow() async {
@@ -356,10 +379,10 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
     }
     state = state.copyWith(phase: UpdatePhase.installing, clearError: true);
     try {
-      await beforeSwap?.call();
       final started = await u.apply(
         prepared,
         stillWanted: () => !_stopped && (!auto || _autoPolicy && autoSwapNow()),
+        resumeArg: () => resumeArgFor(currentMode()),
       );
       if (!started) {
         state = state.copyWith(phase: UpdatePhase.ready);

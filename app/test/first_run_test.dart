@@ -184,6 +184,54 @@ void main() {
       });
     });
 
+    test('the check writes settings once', () async {
+      final c = await container([
+        GatedCollector(snap(ProviderId.claude, SnapshotStatus.ok)),
+        GatedCollector(snap(ProviderId.codex, SnapshotStatus.notInstalled)),
+        GatedCollector(snap(ProviderId.antigravity, SnapshotStatus.ok)),
+      ]);
+      var writes = 0;
+      c.listen(settingsProvider, (_, _) => writes++);
+      c.read(firstRunProvider);
+      await settle(c);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(writes, 1);
+    });
+
+    test('a choice the user makes during the check is kept', () async {
+      final codexGate = Completer<void>();
+      final c = await container([
+        GatedCollector(snap(ProviderId.claude, SnapshotStatus.ok)),
+        GatedCollector(
+          snap(ProviderId.codex, SnapshotStatus.needsLogin),
+          codexGate.future,
+        ),
+        // Never answers: turned off by the user, so not waited for.
+        GatedCollector(
+          snap(ProviderId.antigravity, SnapshotStatus.ok),
+          Completer<void>().future,
+        ),
+      ]);
+      expect(c.read(firstRunProvider), isTrue);
+      final n = c.read(settingsProvider.notifier);
+      // Codex off and on again, Antigravity off.
+      await n.update(
+        (s) => s.copyWith(enabled: {ProviderId.claude, ProviderId.antigravity}),
+      );
+      await n.update(
+        (s) => s.copyWith(enabled: {ProviderId.claude, ProviderId.codex}),
+      );
+      codexGate.complete();
+      // Finishes without the 20 s timeout.
+      await settle(c);
+      expect(c.read(firstRunProvider), isFalse);
+      expect(c.read(settingsProvider).enabled, {
+        ProviderId.claude,
+        ProviderId.codex,
+      });
+      expect(c.read(settingsProvider).providersChecked, isTrue);
+    });
+
     test('an existing install is never probed or changed', () async {
       final c = await container(
         [

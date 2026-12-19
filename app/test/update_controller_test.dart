@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori/desktop/update_controller.dart';
 import 'package:tokmori/desktop/updater.dart';
+import 'package:tokmori/desktop/user_idle.dart';
 import 'package:tokmori/settings.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
@@ -31,6 +32,7 @@ class FakeUpdater extends Updater {
   bool swapRunning = false;
   final calls = <String>[];
   bool lastStillWanted = true;
+  String? lastResumeArg;
 
   @override
   Future<ReleaseInfo?> check() async {
@@ -54,10 +56,15 @@ class FakeUpdater extends Updater {
   }
 
   @override
-  Future<bool> apply(PreparedUpdate u, {bool Function()? stillWanted}) async {
+  Future<bool> apply(
+    PreparedUpdate u, {
+    bool Function()? stillWanted,
+    String Function()? resumeArg,
+  }) async {
     // Re-verifying and extracting take a while.
     await applyGate?.future;
     lastStillWanted = stillWanted?.call() ?? true;
+    lastResumeArg = lastStillWanted ? resumeArg?.call() : null;
     if (!lastStillWanted) {
       calls.add('apply declined');
       return false;
@@ -277,15 +284,61 @@ void main() {
     expect(n.offeredVersion, '0.2.0');
   });
 
-  test('the swap remembers the mode to come back in', () async {
+  test('the mode to come back in is taken at the swap itself', () async {
     await setUpWith();
-    var saved = 0;
+    var mode = WindowMode.dashboard;
+    u.applyGate = Completer<void>();
     c.read(updateProvider.notifier)
       ..autoSwapNow = (() => true)
-      ..beforeSwap = () async => saved++;
+      ..currentMode = () => mode;
     await start();
+    // Switched while the download was checked and unpacked.
+    mode = WindowMode.widget;
+    u.applyGate!.complete();
+    await pumpEventQueue();
     expect(u.calls.last, 'apply 0.2.0');
-    expect(saved, 1);
+    expect(u.lastResumeArg, '--resume-widget');
+  });
+
+  test('no mode, no resume argument', () async {
+    await setUpWith();
+    c.read(updateProvider.notifier)
+      ..autoSwapNow = (() => true)
+      ..currentMode = () => null;
+    await start();
+    expect(u.lastResumeArg, '');
+  });
+
+  test('app view: a hide for a mode switch is not the tray', () {
+    AppView? v({
+      bool visible = true,
+      bool tray = false,
+      bool switching = false,
+      WindowMode? mode = WindowMode.widget,
+    }) => appViewOf(
+      visible: visible,
+      trayHidden: tray,
+      switching: switching,
+      mode: mode,
+    );
+    expect(v(), AppView.widget);
+    expect(v(mode: WindowMode.dashboard), AppView.dashboard);
+    expect(v(visible: false, tray: true), AppView.hidden);
+    // Hidden only while switching modes: no decision.
+    expect(v(visible: false), isNull);
+    expect(v(switching: true), isNull);
+    expect(v(visible: false, tray: true, switching: true), isNull);
+    expect(v(mode: null), isNull);
+  });
+
+  test('user idle: any failure counts as present and busy', () {
+    final r = safeUserIdle(() => throw StateError('LocalAlloc failed'));
+    expect(r.busy, isTrue);
+    expect(r.idle, Duration.zero);
+    final ok = safeUserIdle(
+      () => (idle: const Duration(minutes: 11), busy: false),
+    );
+    expect(ok.busy, isFalse);
   });
 
   test('auto: downloads while visible, installs only once hidden', () async {
@@ -415,6 +468,8 @@ void main() {
       prefs: {'flutter.$pendingUpdateKey': jsonEncode(pending.toJson())},
     );
     u.applyGate = Completer<void>();
+    // Started to the tray: the policy lets the earlier download swap.
+    hidden = true;
     final n = c.read(updateProvider.notifier);
     // "At next start": the install of the earlier download is running.
     final started = n.start(u, onReadyToExit: () => exits++);
@@ -458,7 +513,7 @@ void main() {
     expect(c.read(sharedPrefsProvider).getString(pendingUpdateKey), isNotNull);
   });
 
-  test('a download prepared in an earlier run is installed at start', () async {
+  test('a download from an earlier run follows the same rule', () async {
     await setUpWith(
       prefs: {
         'flutter.$pendingUpdateKey': jsonEncode(
@@ -471,7 +526,15 @@ void main() {
       },
     );
     await start();
-    expect(u.calls, ['cleanUp', 'apply 0.2.0']);
+    // Shown (dashboard or an active widget): kept ready, not swapped.
+    expect(u.calls, ['cleanUp']);
+    expect(status().phase, UpdatePhase.ready);
+    expect(exits, 0);
+    expect(c.read(updateProvider.notifier).recheckScheduled, isTrue);
+    hidden = true;
+    c.read(updateProvider.notifier).maybeProceed();
+    await pumpEventQueue();
+    expect(u.calls.last, 'apply 0.2.0');
     expect(exits, 1);
   });
 

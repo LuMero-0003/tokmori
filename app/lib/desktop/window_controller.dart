@@ -205,6 +205,14 @@ class WindowController {
   WindowMode? get mode => _mode;
   bool get isVisible => _window.isVisible;
 
+  /// Hidden by the user to the tray ([hide]); not the short hide of a
+  /// mode switch.
+  bool get trayHidden => _trayHidden && !_window.isVisible;
+  bool _trayHidden = false;
+
+  /// A mode switch is placing the window ([place]) or settling after it.
+  bool get switching => _transitioning;
+
   /// Called when the window is asked to close; the app decides between
   /// widget mode and quitting.
   VoidCallback? onClose;
@@ -306,6 +314,7 @@ class WindowController {
   }
 
   void show() {
+    _trayHidden = false;
     if (_mode == WindowMode.widget) {
       _window.showInactive();
       final pin = readSettings().widgetPin;
@@ -319,6 +328,7 @@ class WindowController {
   }
 
   void hide() {
+    _trayHidden = true;
     _window.hide();
     onVisibilityChanged(false);
   }

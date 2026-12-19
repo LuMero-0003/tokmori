@@ -478,16 +478,19 @@ class _ServiceRow extends ConsumerWidget {
     final palette = TokPalette.of(context);
     final balance = isBalanceProvider(provider);
     final live = ref.watch(snapshotsProvider).value?[provider];
-    // A service that is off is asked once while settings are open
-    // (DeepSeek never: its key is read only with consent).
+    // A service that is off is asked once while settings are open; one
+    // that is on waits for the poller (no second collection). DeepSeek
+    // never: its key is read only with consent.
     final snap =
         live ??
-        (balance ? null : ref.watch(connectionProbeProvider(provider)).value);
+        (on || balance
+            ? null
+            : ref.watch(connectionProbeProvider(provider)).value);
     final label = connectionLabel(
       provider,
       on || !balance ? snap : null,
       on: on,
-      hint: balance && ref.watch(deepSeekHintProvider),
+      hint: balance && (ref.watch(deepSeekHintProvider).value ?? false),
     );
     final small = TextStyle(
       fontSize: 12,

@@ -28,9 +28,11 @@ final deepSeekKeysProvider = Provider<DeepSeekKeySource>(
   (ref) => DeepSeekKeySource(homeDir: ref.watch(homeDirProvider)),
 );
 
-/// A DeepSeek setup exists on this PC (base URL, Codex table or the
-/// variable name); no key is read for this. Invalidate to look again.
-final deepSeekHintProvider = Provider<bool>(
+/// A DeepSeek setup exists on this PC (a DeepSeek base URL in Claude Code
+/// or Codex settings, or the variable name); no key is decoded for this
+/// (see [DeepSeekKeySource.hasHint]). Looked at again whenever nothing
+/// watches it any more (the settings page opens it afresh).
+final deepSeekHintProvider = FutureProvider.autoDispose<bool>(
   (ref) => ref.watch(deepSeekKeysProvider).hasHint(),
 );
 
@@ -105,20 +107,37 @@ class FirstRunCheck extends Notifier<bool> {
   Timer? _timer;
   StreamSubscription<Map<ProviderId, ProviderSnapshot>>? _sub;
 
+  /// Probed services the user switched during the check: their choice
+  /// stands and they are not waited for.
+  final _touched = <ProviderId>{};
+
   @override
   bool build() {
     if (ref.read(settingsProvider).providersChecked) return false;
     final poller = ref.read(pollerProvider);
     _timer = Timer(ref.read(firstRunTimeoutProvider), _finish);
-    _sub = poller.stream.listen((m) {
-      if (firstRunProbed.every(m.containsKey)) _finish();
+    _sub = poller.stream.listen(_check);
+    ref.listen(settingsProvider, (prev, next) {
+      for (final id in firstRunProbed) {
+        if (prev?.enabled.contains(id) != next.enabled.contains(id)) {
+          _touched.add(id);
+        }
+      }
+      _check(poller.current);
     });
     ref.onDispose(_stop);
     // Answers that came before this check started.
-    scheduleMicrotask(() {
-      if (firstRunProbed.every(poller.current.containsKey)) _finish();
-    });
+    scheduleMicrotask(() => _check(poller.current));
     return true;
+  }
+
+  /// Done once every service still decided by the check has answered.
+  void _check(Map<ProviderId, ProviderSnapshot> answers) {
+    if (firstRunProbed
+        .where((id) => !_touched.contains(id))
+        .every(answers.containsKey)) {
+      _finish();
+    }
   }
 
   void _stop() {
@@ -141,10 +160,13 @@ class FirstRunCheck extends Notifier<bool> {
           .read(settingsProvider.notifier)
           .update(
             (s) => s.copyWith(
-              // A choice the user made meanwhile is kept.
               enabled: {
                 for (final id in s.enabled)
-                  if (!firstRunProbed.contains(id) || keep.contains(id)) id,
+                  // A service the user switched keeps the user's choice.
+                  if (!firstRunProbed.contains(id) ||
+                      _touched.contains(id) ||
+                      keep.contains(id))
+                    id,
               },
               providersChecked: true,
             ),

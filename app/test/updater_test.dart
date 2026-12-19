@@ -151,6 +151,7 @@ void main() {
       'TM_VERSION',
       'TM_WORK',
       'TM_TRIES',
+      'TM_RESUME',
     ]) {
       expect(updateScript, contains('%$v%'));
     }
@@ -579,6 +580,22 @@ void main() {
         zipOf({'tokmori.exe': 'evil', 'version.txt': version}),
       );
       await expectLater(u.apply(prepared), throwsA(isA<UpdateException>()));
+    });
+
+    test('the resume argument is taken last and checked', () async {
+      for (final (given, passed) in [
+        ('--resume-widget', '--resume-widget'),
+        ('--resume-dashboard', '--resume-dashboard'),
+        ('--resume-widget & calc', ''),
+        ('', ''),
+      ]) {
+        final launched = <(String, Map<String, String>)>[];
+        final u = updater(serving(newZip), launched: launched);
+        final prepared = await u.prepare(releaseFor(newZip));
+        expect(await u.apply(prepared, resumeArg: () => given), isTrue);
+        expect(launched.single.$2['TM_RESUME'], passed, reason: given);
+        u.discard(prepared);
+      }
     });
 
     test('stillWanted=false: no script, staging removed', () async {

@@ -59,9 +59,9 @@ void main() {
     });
 
     test('amounts, tray line and Mori summary never show a percent', () {
-      expect(balanceAmount('CNY', '110.00'), '¥110.00');
-      expect(balanceAmount('USD', '5.00'), r'$5.00');
-      expect(balanceAmount('EUR', '1.00'), '1.00 EUR');
+      expect(balanceAmount(BalanceCurrency.cny, '110.00'), '¥110.00');
+      expect(balanceAmount(BalanceCurrency.usd, '5.00'), r'$5.00');
+      expect(balanceAmount(BalanceCurrency.cny, '-5.5'), '-¥5.5');
       expect(providerLine(dsSnap()), 'DeepSeek ¥110.00');
       expect(
         providerLine(dsSnap(available: false)),
@@ -78,6 +78,27 @@ void main() {
         }, fixedNow),
         startsWith('Codex'),
       );
+    });
+
+    test('the widget amount is rounded as a decimal, never as a double', () {
+      String w(String total) => compactBalance(
+        Balance(
+          currency: BalanceCurrency.cny,
+          total: total,
+          granted: '0',
+          toppedUp: '0',
+        ),
+      );
+      expect(w('110.00'), '¥110');
+      expect(w('1.005'), '¥1.01');
+      expect(w('2.675'), '¥2.68');
+      expect(w('99.994'), '¥99.99');
+      expect(w('99.995'), '¥100');
+      expect(w('100.5'), '¥101');
+      expect(w('999999999999.9999'), '¥1000000000000');
+      expect(w('-0.001'), '¥0.00');
+      expect(w('-1.005'), '-¥1.01');
+      expect(w('7'), '¥7.00');
     });
 
     test('a balance card does not stop the reset reaction', () {
@@ -121,6 +142,9 @@ void main() {
     });
   });
 
+  var hintChecks = 0;
+  late List<UsageCollector> lastCollectors;
+
   Future<void> pumpIn(
     WidgetTester t,
     Widget child, {
@@ -141,6 +165,7 @@ void main() {
       for (final s in allSnaps().values)
         if (!shown.containsKey(s.provider)) FakeCollector(s),
     ];
+    lastCollectors = collectors;
     final poller = UsagePoller(collectors: collectors, initial: shown);
     addTearDown(poller.dispose);
     await t.pumpWidget(
@@ -151,7 +176,10 @@ void main() {
           collectorsProvider.overrideWithValue(collectors),
           snapshotsProvider.overrideWith((ref) => Stream.value(shown)),
           clockProvider.overrideWithValue(() => fixedNow),
-          deepSeekHintProvider.overrideWithValue(hint),
+          deepSeekHintProvider.overrideWith((ref) async {
+            hintChecks++;
+            return hint;
+          }),
         ],
         child: MaterialApp(theme: tokTheme(Brightness.light), home: child),
       ),
@@ -180,6 +208,40 @@ void main() {
     expect(find.text('잔액이 부족해요'), findsOneWidget);
     expect(find.byType(UsageRing), findsNothing);
     expect(find.textContaining('%'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('loading DeepSeek never shows a ring', (t) async {
+    await pumpIn(
+      t,
+      const Scaffold(
+        body: SizedBox(
+          width: 300,
+          height: 420,
+          child: ProviderCard(
+            provider: ProviderId.deepseek,
+            snapshot: null,
+            now: null,
+            ringSize: 180,
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(UsageRing), findsNothing);
+    expect(find.text('잔액'), findsOneWidget);
+    await pumpIn(
+      t,
+      const WidgetPage(providers: ProviderId.values, mori: SizedBox.expand()),
+      size: const Size(320, 120),
+      snaps: allSnaps(),
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey(ProviderId.deepseek)),
+        matching: find.byType(UsageRing),
+      ),
+      findsNothing,
+    );
     expect(t.takeException(), isNull);
   });
 
@@ -329,5 +391,63 @@ void main() {
       c.read(settingsProvider).enabled,
       isNot(contains(ProviderId.deepseek)),
     );
+  });
+
+  testWidgets('settings: a service that is on is never collected twice', (
+    t,
+  ) async {
+    await pumpIn(
+      t,
+      const SettingsPage(),
+      size: const Size(900, 1400),
+      settings: const Settings(
+        enabled: {ProviderId.claude, ProviderId.antigravity},
+      ),
+      // Antigravity is on but has no snapshot yet; Codex is off.
+      snaps: {ProviderId.claude: claudeSnap()},
+    );
+    await t.pump(const Duration(milliseconds: 100));
+    int calls(ProviderId id) => lastCollectors
+        .whereType<FakeCollector>()
+        .firstWhere((c) => c.id == id)
+        .calls;
+    expect(calls(ProviderId.antigravity), 0);
+    expect(calls(ProviderId.codex), 1);
+    expect(find.text('확인하고 있어요'), findsOneWidget);
+  });
+
+  testWidgets('the DeepSeek offer is looked at again when settings open', (
+    t,
+  ) async {
+    hintChecks = 0;
+    final open = ValueNotifier(true);
+    await pumpIn(
+      t,
+      ValueListenableBuilder<bool>(
+        valueListenable: open,
+        builder: (_, on, _) => on ? const SettingsPage() : const SizedBox(),
+      ),
+      size: const Size(900, 1400),
+    );
+    expect(hintChecks, 1);
+    open.value = false;
+    await t.pump();
+    await t.pump();
+    open.value = true;
+    await t.pump(const Duration(milliseconds: 100));
+    expect(hintChecks, 2);
+  });
+
+  testWidgets('no hint check while the offer cannot show', (t) async {
+    hintChecks = 0;
+    await pumpIn(
+      t,
+      const DashboardPage(
+        providers: [ProviderId.claude],
+        notice: DeepSeekNotice(),
+      ),
+      settings: const Settings(deepseekHintDismissed: true),
+    );
+    expect(hintChecks, 0);
   });
 }

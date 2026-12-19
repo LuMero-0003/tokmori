@@ -64,6 +64,12 @@ const workDirPrefix = 'tokmori-update-';
 /// and the app confirms its start (see [Updater.confirmStarted]).
 const afterUpdateArg = '--after-update';
 
+/// "--resume-widget" / "--resume-dashboard": the mode the swapped-in
+/// version opens in (passed by the swap script with [afterUpdateArg]).
+const resumeArgPrefix = '--resume-';
+
+final _resumeArg = RegExp(r'^--resume-(widget|dashboard)$');
+
 String windowsZipName(String version) => 'tokenmori-$version-windows-x64.zip';
 
 /// True when the exe runs from a Flutter `build\` output (a dev run).
@@ -204,7 +210,8 @@ void deleteWorkDir(String dir, {required String tempRoot}) {
 const updateScript = r"""@echo off
 setlocal EnableExtensions DisableDelayedExpansion
 rem Tokenmori self-update. Inputs: TM_WAIT TM_INSTALL TM_NEW TM_OLD TM_EXE
-rem TM_FAILED TM_OK TM_LOCK TM_VERSION TM_WORK TM_TRIES (see updater.dart).
+rem TM_FAILED TM_OK TM_LOCK TM_VERSION TM_WORK TM_TRIES TM_RESUME
+rem (see updater.dart).
 set "SYS=%SystemRoot%\System32"
 set "APP=%TM_INSTALL%\%TM_EXE%"
 set /a N=0
@@ -242,7 +249,7 @@ move "%TM_NEW%" "%TM_INSTALL%" >NUL 2>&1
 if errorlevel 1 goto restore
 if exist "%TM_OK%" del /f /q "%TM_OK%" >NUL 2>&1
 if not exist "%APP%" goto died
-start "" /d "%TM_INSTALL%" /b "%APP%" --after-update
+start "" /d "%TM_INSTALL%" /b "%APP%" --after-update %TM_RESUME%
 set /a N=0
 :confirm
 if exist "%TM_OK%" goto confirmed
@@ -274,7 +281,7 @@ goto restore_try
 :untouched
 call :abandon
 :relaunch
-if exist "%APP%" start "" /d "%TM_INSTALL%" /b "%APP%" --after-update
+if exist "%APP%" start "" /d "%TM_INSTALL%" /b "%APP%" --after-update %TM_RESUME%
 goto done
 :lost
 rem The previous version could not be put back; it stays in TM_OLD.
@@ -313,6 +320,7 @@ Map<String, String> updateScriptEnvironment({
   required String workDir,
   int renameTries = 20,
   int waitSeconds = 120,
+  String resumeArg = '',
 }) => {
   'TM_WAIT': '$waitSeconds',
   'TM_INSTALL': layout.installDir,
@@ -325,6 +333,8 @@ Map<String, String> updateScriptEnvironment({
   'TM_VERSION': version,
   'TM_WORK': workDir,
   'TM_TRIES': '$renameTries',
+  // Only the two known arguments ever reach cmd's command line.
+  'TM_RESUME': _resumeArg.hasMatch(resumeArg) ? resumeArg : '',
 };
 
 /// Starts the swap script and returns its process id (null when nothing
@@ -683,7 +693,11 @@ class Updater {
   /// removed. While an earlier swap script still runs, or the installer
   /// holds [setupMutexName], nothing is touched (false, kept for later).
   /// Returns whether the script was started (the caller then exits).
-  Future<bool> apply(PreparedUpdate u, {bool Function()? stillWanted}) async {
+  Future<bool> apply(
+    PreparedUpdate u, {
+    bool Function()? stillWanted,
+    String Function()? resumeArg,
+  }) async {
     if (swapInProgress() || _setupRunning()) return false;
     final why = whyCannotInstall();
     if (why != null) throw UpdateException(why);
@@ -727,6 +741,8 @@ class Updater {
       }
       final script = File(p.join(u.workDir, scriptName));
       script.writeAsStringSync(updateScriptText());
+      // Taken last, right before the script starts: the mode on screen now.
+      final resume = resumeArg?.call() ?? '';
       final scriptPid = await _launch(
         script.path,
         updateScriptEnvironment(
@@ -735,6 +751,7 @@ class Updater {
           workDir: u.workDir,
           renameTries: renameTries,
           waitSeconds: waitSeconds,
+          resumeArg: resume,
         ),
         u.workDir,
       );

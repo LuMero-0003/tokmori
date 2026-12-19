@@ -318,13 +318,17 @@ WindowMode startupMode(Settings s, List<String> args, {WindowMode? resume}) =>
         ? WindowMode.widget
         : s.lastMode);
 
-/// The window mode saved right before an update's swap; the run the swap
-/// script starts opens it once (see [startupMode]).
-const resumeModeKey = 'update.resumeMode.v1';
-
-/// [resumeModeKey]'s value as a mode, or null.
-WindowMode? resumeModeFrom(String? raw) =>
-    raw == null ? null : WindowMode.values.asNameMap()[raw];
+/// The mode the swap script asked for ("--resume-widget"), only in the run
+/// it started ("--after-update"); else null.
+WindowMode? resumeModeFromArgs(List<String> args) {
+  if (!args.contains('--after-update')) return null;
+  for (final a in args) {
+    if (a.startsWith('--resume-')) {
+      return WindowMode.values.asNameMap()[a.substring('--resume-'.length)];
+    }
+  }
+  return null;
+}
 
 /// Whether the app at [exePath] may register itself to start with Windows:
 /// not a build output (`build\windows\`), not anywhere under one of the

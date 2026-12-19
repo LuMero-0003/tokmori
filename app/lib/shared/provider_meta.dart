@@ -58,12 +58,16 @@ List<ProviderId> limitProviders(Iterable<ProviderId> ids) => [
     if (!isBalanceProvider(id)) id,
 ];
 
-/// "¥110.00", "\$5.00", "12.00 EUR".
-String balanceAmount(String currency, String amount) => switch (currency) {
-  'CNY' => '¥$amount',
-  'USD' => '\$$amount',
-  _ => '$amount $currency',
-};
+/// "¥110.00", "\$5.00", "-¥1.50".
+String balanceAmount(BalanceCurrency currency, String amount) {
+  final symbol = switch (currency) {
+    BalanceCurrency.cny => '¥',
+    BalanceCurrency.usd => r'$',
+  };
+  return amount.startsWith('-')
+      ? '-$symbol${amount.substring(1)}'
+      : '$symbol$amount';
+}
 
 /// "충전 100.00 · 무료 10.00".
 String balanceParts(Balance b) => '충전 ${b.toppedUp} · 무료 ${b.granted}';

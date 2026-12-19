@@ -107,9 +107,18 @@ void main() {
         ),
         WindowMode.dashboard,
       );
-      expect(resumeModeFrom('widget'), WindowMode.widget);
-      expect(resumeModeFrom('nonsense'), isNull);
-      expect(resumeModeFrom(null), isNull);
+      expect(
+        resumeModeFromArgs(['--after-update', '--resume-widget']),
+        WindowMode.widget,
+      );
+      expect(
+        resumeModeFromArgs(['--resume-dashboard', '--after-update']),
+        WindowMode.dashboard,
+      );
+      // Only for the run the swap script started.
+      expect(resumeModeFromArgs(['--resume-widget']), isNull);
+      expect(resumeModeFromArgs(['--after-update', '--resume-x']), isNull);
+      expect(resumeModeFromArgs(['--after-update']), isNull);
     });
     test('a launch by Windows opens the widget when asked', () {
       expect(startupMode(widgetOnStart, [autostartArg]), WindowMode.widget);

@@ -67,7 +67,12 @@ class DeepSeekNotice extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(settingsProvider);
-    if (!deepSeekNoticeShown(s, hint: ref.watch(deepSeekHintProvider))) {
+    // The files are looked at only while the offer could still show.
+    if (!deepSeekNoticeShown(s, hint: true) ||
+        !deepSeekNoticeShown(
+          s,
+          hint: ref.watch(deepSeekHintProvider).value ?? false,
+        )) {
       return const SizedBox.shrink();
     }
     final palette = TokPalette.of(context);

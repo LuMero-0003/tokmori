@@ -34,14 +34,31 @@ import 'window_controller.dart' show widgetSize;
   return hot ?? any;
 }
 
-/// A balance for the widget's small tile: "¥110" from 100 up, else "¥9.50".
+/// [amount] (a balance amount, see [isBalanceAmount]) rounded half away
+/// from zero to [places] decimals, digit by digit (no doubles); "-0.00"
+/// becomes "0.00".
+String roundDecimal(String amount, int places) {
+  final negative = amount.startsWith('-');
+  final parts = (negative ? amount.substring(1) : amount).split('.');
+  final frac = parts.length > 1 ? parts[1] : '';
+  final digits = parts[0] + frac.padRight(places + 1, '0').substring(0, places);
+  var n = BigInt.parse(digits);
+  final next = frac.length > places ? frac.codeUnitAt(places) - 0x30 : 0;
+  if (next >= 5) n += BigInt.one;
+  var text = n.toString().padLeft(places + 1, '0');
+  if (places > 0) {
+    final cut = text.length - places;
+    text = '${text.substring(0, cut)}.${text.substring(cut)}';
+  }
+  return negative && n != BigInt.zero ? '-$text' : text;
+}
+
+/// A balance for the widget's small tile: whole units from 100 up
+/// ("¥110"), else two decimals ("¥9.50"); rounded like [roundDecimal].
 String compactBalance(Balance b) {
-  final v = double.tryParse(b.total);
-  final text = v == null
-      ? b.total
-      : v.abs() >= 100
-      ? v.toStringAsFixed(0)
-      : v.toStringAsFixed(2);
+  final cents = roundDecimal(b.total, 2);
+  final whole = cents.replaceFirst('-', '').split('.').first;
+  final text = whole.length >= 3 ? roundDecimal(b.total, 0) : cents;
   return balanceAmount(b.currency, text);
 }
 
@@ -412,7 +429,8 @@ class _MiniRing extends StatelessWidget {
     final balance = snap?.balances.firstOrNull;
 
     final Widget slot;
-    if (balance != null) {
+    // Also while a balance loads: never a ring for it.
+    if (balance != null || snap == null && isBalanceProvider(provider)) {
       // A prepaid balance: the amount in a rounded tile, never a ring.
       slot = Container(
         width: size,
@@ -421,7 +439,7 @@ class _MiniRing extends StatelessWidget {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: snap!.balanceAvailable == false
+            color: snap?.balanceAvailable == false
                 ? TokColors.accent
                 : palette.divider,
             width: 2,
@@ -431,9 +449,11 @@ class _MiniRing extends StatelessWidget {
           child: FittedBox(
             fit: BoxFit.scaleDown,
             child: Text(
-              compactBalance(balance),
+              balance == null ? '—' : compactBalance(balance),
               maxLines: 1,
-              style: _valueStyle(stale ? palette.mutedText : palette.text),
+              style: _valueStyle(
+                stale || balance == null ? palette.mutedText : palette.text,
+              ),
             ),
           ),
         ),

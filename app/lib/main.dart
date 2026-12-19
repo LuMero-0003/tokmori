@@ -193,7 +193,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     final updates = ref.read(updateProvider.notifier)
       ..isHidden = _isHidden
       ..autoSwapNow = _autoSwapNow
-      ..beforeSwap = _rememberModeForUpdate
+      ..currentMode = (() => _window?.mode)
       ..notify = _notify;
     await updates.start(
       Updater(
@@ -242,7 +242,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     final start = startupMode(
       settings,
       widget.launchArgs,
-      resume: _takeResumeMode(),
+      resume: resumeModeFromArgs(widget.launchArgs),
     );
     // The widget a sign-in launch opens is not the user's choice: the next
     // manual launch still opens the last mode the user used.
@@ -251,32 +251,18 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     return true;
   }
 
-  /// The mode saved before the update that started this run, once.
-  WindowMode? _takeResumeMode() {
-    if (!widget.launchArgs.contains(afterUpdateArg)) return null;
-    final prefs = ref.read(sharedPrefsProvider);
-    final mode = resumeModeFrom(readStringPref(prefs, resumeModeKey));
-    unawaited(prefs.remove(resumeModeKey));
-    return mode;
-  }
-
-  /// Saved right before a swap: the run after the update opens the same
-  /// mode (an autostart widget is not kept as lastMode).
-  Future<void> _rememberModeForUpdate() async {
-    final mode = _window?.mode;
-    if (mode == null) return;
-    await ref.read(sharedPrefsProvider).setString(resumeModeKey, mode.name);
-  }
-
   /// Whether the `auto` update policy may swap now ([autoSwapAllowed]).
   bool _autoSwapNow() {
     final w = _window;
-    if (w == null) return false;
-    final view = !w.isVisible
-        ? AppView.hidden
-        : w.mode == WindowMode.widget
-        ? AppView.widget
-        : AppView.dashboard;
+    final view = w == null
+        ? null
+        : appViewOf(
+            visible: w.isVisible,
+            trayHidden: w.trayHidden,
+            switching: w.switching || _switching,
+            mode: w.mode,
+          );
+    if (view == null) return false;
     if (view != AppView.widget) {
       return autoSwapAllowed(view, idle: Duration.zero, busy: false);
     }
