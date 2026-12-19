@@ -259,6 +259,40 @@ void main() {
     expect(find.text('Codex 87%'), findsNothing);
   });
 
+  testWidgets('right button let go while the left stays down: the pats '
+      'stop (buttons change on a move, not an up)', (t) async {
+    final sound = FakeSound();
+    await t.pumpWidget(host(mori(sound)));
+    final at = t.getCenter(
+      find
+          .descendant(of: find.byType(Mori), matching: find.byType(Image))
+          .first,
+    );
+    final p = TestPointer(7, PointerDeviceKind.mouse);
+    await t.sendEventToBinding(p.addPointer(location: at));
+    await t.sendEventToBinding(p.down(at, buttons: kSecondaryMouseButton));
+    await t.pump(const Duration(milliseconds: 100));
+    await t.sendEventToBinding(
+      p.move(at, buttons: kSecondaryMouseButton | kPrimaryMouseButton),
+    );
+    await t.pump(const Duration(milliseconds: 100));
+    await t.pump(const Duration(milliseconds: 40));
+    expect(sound.calls, ['play 0', 'play 1'], reason: 'still held');
+    await t.sendEventToBinding(p.move(at, buttons: kPrimaryMouseButton));
+    await t.pump(const Duration(milliseconds: 200));
+    await t.pump(const Duration(milliseconds: 200));
+    expect(sound.calls, ['play 0', 'play 1'], reason: 'right released');
+    // Pressed again while the left is still down: petting again.
+    await t.pump(const Duration(seconds: 2));
+    await t.sendEventToBinding(
+      p.move(at, buttons: kSecondaryMouseButton | kPrimaryMouseButton),
+    );
+    await t.pump();
+    expect(sound.calls.last, 'play 0');
+    await t.sendEventToBinding(p.up());
+    await t.pump(const Duration(seconds: 2));
+  });
+
   testWidgets('reduced motion: the hand and the sound, Mori not squashed', (
     t,
   ) async {

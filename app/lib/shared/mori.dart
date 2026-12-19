@@ -275,9 +275,7 @@ class _MoriState extends State<Mori>
     super.initState();
     _ticker = createTicker(_onTick);
     WidgetsBinding.instance.addObserver(this);
-    _suspended = _hiddenStates.contains(
-      WidgetsBinding.instance.lifecycleState,
-    );
+    _suspended = _hiddenStates.contains(WidgetsBinding.instance.lifecycleState);
     final m = widget.manifest ?? MoriSprites.manifest;
     if (m != null) _motion = _makeMotion(m);
   }
@@ -450,12 +448,31 @@ class _MoriState extends State<Mori>
   /// Right button down on Mori: a pat at once (a pat still running starts
   /// over), and more while it stays down.
   void _petDown(PointerDownEvent e) {
+    _petButtons = e.buttons;
     if (widget.petLine == null || e.buttons & kSecondaryMouseButton == 0) {
       return;
     }
     if (_suspended || !TickerMode.valuesOf(context).enabled) return;
     _petHeld = true;
     _pat();
+  }
+
+  /// The buttons last seen on Mori.
+  int _petButtons = 0;
+
+  /// With another button down, pressing or letting go of the right one
+  /// comes as a move with new buttons, not as a down or an up.
+  void _petMove(PointerMoveEvent e) {
+    final was = _petButtons & kSecondaryMouseButton != 0;
+    final now = e.buttons & kSecondaryMouseButton != 0;
+    _petButtons = e.buttons;
+    if (was && !now) {
+      _petUp();
+    } else if (!was && now && widget.petLine != null) {
+      if (_suspended || !TickerMode.valuesOf(context).enabled) return;
+      _petHeld = true;
+      _pat();
+    }
   }
 
   /// Released (or lost: cancelled, left, window hidden or inactive): the
@@ -912,8 +929,15 @@ class _MoriState extends State<Mori>
                     onExit: (_) => _petUp(),
                     child: Listener(
                       onPointerDown: _petDown,
-                      onPointerUp: (_) => _petUp(),
-                      onPointerCancel: (_) => _petUp(),
+                      onPointerMove: _petMove,
+                      onPointerUp: (_) {
+                        _petButtons = 0;
+                        _petUp();
+                      },
+                      onPointerCancel: (_) {
+                        _petButtons = 0;
+                        _petUp();
+                      },
                       child: sprite,
                     ),
                   ),
