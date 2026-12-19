@@ -779,6 +779,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     // checked once the new layout is in place.
     ::PostMessageW(hwnd, kKeepReachableMessage, 0, 0);
   }
+  if (message == WM_EXITSIZEMOVE && frame_mode_ == FrameMode::kWidget) {
+    // A resize keeps the opposite edge where it was, which may be off the
+    // screen: once it ends, enough of the card is brought back.
+    ::PostMessageW(hwnd, kKeepReachableMessage, 0, 0);
+  }
   if (message == WM_SHOWWINDOW && wparam == FALSE) {
     // Hidden (to the tray, or for a mode switch): a menu it opened goes
     // too, so none is left over a window that is not there.
