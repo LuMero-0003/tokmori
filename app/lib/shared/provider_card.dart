@@ -195,6 +195,22 @@ class _ProviderCardState extends State<ProviderCard>
                 fontWeight: FontWeight.w600,
               ),
             ),
+          if (isExperimentalProvider(widget.provider))
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: ExperimentalChip(
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 16 / 12,
+                    fontWeight: FontWeight.w600,
+                    color: palette.mutedText,
+                  ),
+                  border: palette.divider,
+                ),
+              ),
+            ),
         ],
       ),
       style: TextStyle(

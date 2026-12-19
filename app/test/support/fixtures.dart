@@ -123,3 +123,40 @@ ProviderSnapshot dsSnap({bool available = true}) => ProviderSnapshot(
   ],
   balanceAvailable: available,
 );
+
+/// OpenCode Go with all three documented windows.
+ProviderSnapshot ocSnap({
+  double rolling = 42,
+  double weekly = 18,
+  double monthly = 7,
+  SnapshotStatus status = SnapshotStatus.ok,
+  String? message,
+}) => ProviderSnapshot(
+  provider: ProviderId.opencodeGo,
+  windows: [
+    win(
+      '5h',
+      '5시간',
+      rolling,
+      duration: const Duration(hours: 5),
+      resetIn: const Duration(hours: 3),
+    ),
+    win(
+      '7d',
+      '주간',
+      weekly,
+      duration: const Duration(days: 7),
+      resetIn: const Duration(days: 2, hours: 12),
+    ),
+    win(
+      '30d',
+      '월간',
+      monthly,
+      duration: const Duration(days: 30),
+      resetIn: const Duration(days: 22),
+    ),
+  ],
+  fetchedAt: fixedNow.subtract(const Duration(minutes: 3)),
+  status: status,
+  message: message,
+);

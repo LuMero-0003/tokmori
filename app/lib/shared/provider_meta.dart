@@ -9,6 +9,7 @@ String providerName(ProviderId id) => switch (id) {
   ProviderId.codex => 'Codex',
   ProviderId.antigravity => 'Gemini',
   ProviderId.deepseek => 'DeepSeek',
+  ProviderId.opencodeGo => 'OpenCode',
 };
 
 /// The service's full name, shown when the short name is hovered. New
@@ -18,6 +19,7 @@ String providerFullName(ProviderId id) => switch (id) {
   ProviderId.codex => 'ChatGPT Codex',
   ProviderId.antigravity => 'Gemini Antigravity',
   ProviderId.deepseek => 'DeepSeek',
+  ProviderId.opencodeGo => 'OpenCode Go',
 };
 
 /// One-letter tag used in the desktop widget.
@@ -26,6 +28,7 @@ String providerInitial(ProviderId id) => switch (id) {
   ProviderId.codex => 'X',
   ProviderId.antigravity => 'G',
   ProviderId.deepseek => 'DS',
+  ProviderId.opencodeGo => 'O',
 };
 
 IconData providerIcon(ProviderId id) => switch (id) {
@@ -34,6 +37,8 @@ IconData providerIcon(ProviderId id) => switch (id) {
   ProviderId.antigravity => Icons.public_rounded,
   // A neutral icon: no DeepSeek logo or brand art.
   ProviderId.deepseek => Icons.account_balance_wallet_outlined,
+  // A neutral icon: no OpenCode logo or brand art.
+  ProviderId.opencodeGo => Icons.speed_rounded,
 };
 
 /// Name of the CLI the user has to install or run for [id].
@@ -43,9 +48,39 @@ String providerTool(ProviderId id) => switch (id) {
   // Shown as "Gemini", but the tool to install is Antigravity's.
   ProviderId.antigravity => 'Antigravity CLI(agy)',
   ProviderId.deepseek => 'DeepSeek API 키',
+  ProviderId.opencodeGo => 'OpenCode 개인 키',
 };
 
-/// The services with usage limits (rings), in display order.
+/// Providers still marked "실험적" (checked against the docs only).
+bool isExperimentalProvider(ProviderId id) =>
+    id == ProviderId.deepseek || id == ProviderId.opencodeGo;
+
+/// The small outlined "실험적" label next to a provider's name.
+class ExperimentalChip extends StatelessWidget {
+  const ExperimentalChip({
+    super.key,
+    required this.style,
+    required this.border,
+  });
+
+  final TextStyle style;
+  final Color border;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      border: Border.all(color: border),
+      borderRadius: BorderRadius.circular(6),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 5),
+      child: Text('실험적', style: style),
+    ),
+  );
+}
+
+/// The services with usage limits (rings) that are on by default, in
+/// display order (OpenCode Go has limits too, but is off by default).
 const limitProviderIds = [
   ProviderId.claude,
   ProviderId.codex,
@@ -116,18 +151,28 @@ StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
       ),
     SnapshotStatus.needsLogin when s.provider == ProviderId.deepseek =>
       const StatusCopy('키를 찾지 못했어요', deepSeekKeyPlaces, Icons.key_rounded),
+    SnapshotStatus.needsLogin when s.provider == ProviderId.opencodeGo =>
+      _openCodeCopy(s.message),
     SnapshotStatus.needsLogin => StatusCopy('로그인이 필요해요', switch (s.provider) {
       ProviderId.claude => 'Claude Code를 실행해 주세요',
       ProviderId.codex => 'Codex에 로그인해 주세요',
       ProviderId.antigravity => 'Antigravity CLI(agy)에 로그인해 주세요',
-      ProviderId.deepseek => '',
+      ProviderId.deepseek || ProviderId.opencodeGo => '',
     }, Icons.login_rounded),
+    SnapshotStatus.rejected when s.provider == ProviderId.opencodeGo =>
+      const StatusCopy(
+        openCodeGoRejectedMessage,
+        '설정에서 키를 확인해 주세요',
+        Icons.key_off_rounded,
+      ),
     SnapshotStatus.rejected => const StatusCopy(
       '키가 거절됐어요',
       'API 키를 확인해 주세요',
       Icons.key_off_rounded,
     ),
-    SnapshotStatus.stale when s.provider == ProviderId.deepseek =>
+    SnapshotStatus.stale
+        when s.provider == ProviderId.deepseek ||
+            s.provider == ProviderId.opencodeGo =>
       const StatusCopy('갱신하지 못했어요', '잠시 후 다시 시도해요', Icons.history_rounded),
     SnapshotStatus.notInstalled => StatusCopy(
       // "Gemini · 설치가 필요해요" would send the user to the wrong app.
@@ -147,7 +192,10 @@ StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
   if (!cached) return reason;
   // Last good values stay on the ring (grey); say how old and why.
   final why = s.status == SnapshotStatus.stale
-      ? (s.provider == ProviderId.deepseek ? reason.detail : _runHint(s) ?? '')
+      ? (s.provider == ProviderId.deepseek ||
+                s.provider == ProviderId.opencodeGo
+            ? reason.detail
+            : _runHint(s) ?? '')
       : reason.toString();
   return StatusCopy(
     '이전 값 · ${updatedAgoText(s.fetchedAt, now)}',
@@ -155,6 +203,26 @@ StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
     s.status == SnapshotStatus.stale ? Icons.history_rounded : reason.icon,
   );
 }
+
+/// OpenCode Go without values: no key, a key this PC cannot open, or no
+/// Go subscription. Only the collector's fixed messages are matched.
+StatusCopy _openCodeCopy(String? message) => switch (message) {
+  openCodeGoReenterMessage => const StatusCopy(
+    openCodeGoReenterMessage,
+    '저장된 키를 이 PC에서 열 수 없어요',
+    Icons.key_rounded,
+  ),
+  openCodeGoNotSubscribedMessage => const StatusCopy(
+    openCodeGoNotSubscribedMessage,
+    'OpenCode 콘솔에서 Go를 구독하면 연결돼요',
+    Icons.lock_outline_rounded,
+  ),
+  _ => const StatusCopy(
+    openCodeGoNoKeyMessage,
+    '설정에서 개인 키를 입력해 주세요',
+    Icons.key_rounded,
+  ),
+};
 
 const _lowBalance = StatusCopy(
   '잔액이 부족해요',

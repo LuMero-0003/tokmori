@@ -30,6 +30,14 @@ ProviderSnapshot ds(SnapshotStatus status, {bool cached = false}) =>
       balances: cached ? dsSnap().balances : const [],
     );
 
+/// The three default ring services and DeepSeek (OpenCode Go off).
+const withDeepSeek = [
+  ProviderId.claude,
+  ProviderId.codex,
+  ProviderId.antigravity,
+  ProviderId.deepseek,
+];
+
 void main() {
   test(
     'the consent follows the settings at once; a new grant is new',
@@ -302,7 +310,7 @@ void main() {
     expect(find.text('잔액'), findsOneWidget);
     await pumpIn(
       t,
-      const WidgetPage(providers: ProviderId.values, mori: SizedBox.expand()),
+      const WidgetPage(providers: withDeepSeek, mori: SizedBox.expand()),
       size: const Size(320, 120),
       snaps: allSnaps(),
     );
@@ -319,7 +327,7 @@ void main() {
   testWidgets('widget: four tiles fit; DeepSeek is a balance tile', (t) async {
     await pumpIn(
       t,
-      const WidgetPage(providers: ProviderId.values, mori: SizedBox.expand()),
+      const WidgetPage(providers: withDeepSeek, mori: SizedBox.expand()),
       size: const Size(320, 120),
     );
     expect(t.takeException(), isNull);
@@ -337,7 +345,7 @@ void main() {
     addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
     await pumpIn(
       t,
-      const WidgetPage(providers: ProviderId.values, mori: SizedBox.expand()),
+      const WidgetPage(providers: withDeepSeek, mori: SizedBox.expand()),
       size: const Size(320, 120),
       snaps: {...allSnaps(), ProviderId.deepseek: dsSnap(available: false)},
     );
@@ -367,7 +375,7 @@ void main() {
         await pumpIn(
           t,
           DashboardPage(
-            providers: ProviderId.values,
+            providers: withDeepSeek,
             bannerShown: banner,
             banner: banner ? const SizedBox(height: 56) : null,
           ),
@@ -540,7 +548,8 @@ void main() {
     await t.pump(const Duration(milliseconds: 100));
     expect(find.text('연결됨'), findsWidgets);
     expect(find.text('설치가 필요해요'), findsOneWidget);
-    expect(find.text('실험적'), findsOneWidget);
+    // DeepSeek and OpenCode Go.
+    expect(find.text('실험적'), findsNWidgets(2));
     expect(find.text('연결할 수 있어요'), findsOneWidget);
 
     final c = ProviderScope.containerOf(t.element(find.byType(SettingsPage)));

@@ -35,6 +35,7 @@ import 'shared/motion.dart';
 import 'shared/summary.dart';
 import 'shared/theme.dart';
 import 'shared/usage_lines.dart';
+import 'opencode_state.dart';
 import 'stats_state.dart';
 
 Future<void> main(List<String> args) async {
@@ -42,13 +43,15 @@ Future<void> main(List<String> args) async {
   delayFirstFrameForDebug(binding, Platform.environment);
   final prefs = await SharedPreferences.getInstance();
   await MoriSprites.load(rootBundle);
+  final info = await PackageInfo.fromPlatform();
+  final home = Platform.environment['USERPROFILE'] ?? '';
   runApp(
     ProviderScope(
       overrides: [
         sharedPrefsProvider.overrideWithValue(prefs),
-        statsDirProvider.overrideWithValue(
-          defaultStatsDir(Platform.environment['USERPROFILE'] ?? ''),
-        ),
+        statsDirProvider.overrideWithValue(defaultStatsDir(home)),
+        secretsDirProvider.overrideWithValue(defaultSecretsDir(home)),
+        userAgentProvider.overrideWithValue('tokenmori/${info.version}'),
         if (kDebugMode &&
             Platform.environment['TOKMORI_DEBUG_FAKE_DEEPSEEK'] == '1') ...[
           collectorsProvider.overrideWith(

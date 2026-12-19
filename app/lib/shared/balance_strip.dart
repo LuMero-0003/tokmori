@@ -99,15 +99,9 @@ class _BalanceStripState extends State<BalanceStrip> {
           ),
         ),
         const SizedBox(width: 6),
-        DecoratedBox(
-          decoration: BoxDecoration(
-            border: Border.all(color: palette.divider),
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 5),
-            child: Text('실험적', style: muted.copyWith(fontSize: 12)),
-          ),
+        ExperimentalChip(
+          style: muted.copyWith(fontSize: 12),
+          border: palette.divider,
         ),
       ],
     );

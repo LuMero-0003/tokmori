@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:tokmori_core/tokmori_core.dart';
 
+import 'opencode_state.dart';
 import 'settings.dart';
 
 /// The user's home directory; collectors read CLI files below it.
@@ -70,14 +71,29 @@ List<UsageCollector> buildCollectors(Ref ref) {
       // Off or no consent: no key is read.
       consent: ref.watch(deepSeekConsentProvider),
     ),
+    OpenCodeGoCollector(
+      client: client,
+      keys: AppOpenCodeKeys(
+        file: ref.watch(openCodeKeyFileProvider),
+        env: ref.watch(environmentProvider),
+        onUnreadable: () =>
+            ref.read(openCodeKeyProvider.notifier).markUnreadable(),
+      ),
+      // Off: no key is read, nothing is sent.
+      consent: ref.watch(openCodeGoConsentProvider),
+      userAgent: ref.watch(userAgentProvider),
+    ),
   ];
 }
 
 /// One collection for a service that is off, so settings can say whether
-/// it is connected. Not for DeepSeek (its key needs consent): null.
+/// it is connected. Not for DeepSeek or OpenCode Go (a key is read only
+/// while they are on): null.
 final connectionProbeProvider = FutureProvider.autoDispose
     .family<ProviderSnapshot?, ProviderId>((ref, id) async {
-      if (id == ProviderId.deepseek) return null;
+      if (id == ProviderId.deepseek || id == ProviderId.opencodeGo) {
+        return null;
+      }
       final collector = ref
           .watch(collectorsProvider)
           .where((c) => c.id == id)
@@ -85,8 +101,8 @@ final connectionProbeProvider = FutureProvider.autoDispose
       return collector?.collect();
     });
 
-/// The providers the first-run check asks (DeepSeek never: it needs the
-/// user's consent first).
+/// The providers the first-run check asks (DeepSeek and OpenCode Go never:
+/// they need the user's consent or key first).
 const firstRunProbed = [
   ProviderId.claude,
   ProviderId.codex,

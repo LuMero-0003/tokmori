@@ -34,7 +34,6 @@ import 'window_controller.dart' show widgetSize;
   return hot ?? any;
 }
 
-
 /// "리셋 35분" for [widgetReset]; "" when there is none.
 String widgetCountdown(Iterable<ProviderSnapshot> snaps, DateTime now) {
   final pick = widgetReset(snaps);
@@ -63,6 +62,11 @@ abstract final class WidgetLayout {
   /// clock on the 296 wide card.
   static const ringSlot4 = 40.0;
   static const ring4 = 38.0;
+
+  /// With five services (OpenCode Go and DeepSeek on): 32×5 = 160, the
+  /// most that stays centred between Mori and the clock.
+  static const ringSlot5 = 32.0;
+  static const ring5 = 30.0;
   static const clock = 68.0;
   static const gap = 4.0;
 
@@ -133,8 +137,16 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
     final reset = widgetReset(visible);
     final cached = reset != null && reset.owner.status != SnapshotStatus.ok;
     final n = widget.providers.length;
-    final slotW = n >= 4 ? WidgetLayout.ringSlot4 : WidgetLayout.ringSlot;
-    final ringD = n >= 4 ? WidgetLayout.ring4 : WidgetLayout.ring;
+    final slotW = n >= 5
+        ? WidgetLayout.ringSlot5
+        : n == 4
+        ? WidgetLayout.ringSlot4
+        : WidgetLayout.ringSlot;
+    final ringD = n >= 5
+        ? WidgetLayout.ring5
+        : n == 4
+        ? WidgetLayout.ring4
+        : WidgetLayout.ring;
     final textStyle = TextStyle(
       fontSize: 12,
       height: 16 / 12,

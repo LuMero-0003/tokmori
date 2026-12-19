@@ -9,9 +9,12 @@ import 'package:tokmori_core/tokmori_core.dart';
 import '../app_state.dart';
 import '../settings.dart';
 import 'deepseek_ui.dart';
+import 'opencode_ui.dart';
+import 'secret_store.dart';
 import '../shared/motion.dart';
 import '../shared/provider_meta.dart';
 import '../shared/theme.dart';
+import '../opencode_state.dart';
 import '../stats_state.dart';
 
 const thresholdChoices = [50, 60, 70, 80, 90, 95, 100];
@@ -445,7 +448,9 @@ String connectionLabel(
   ProviderSnapshot? snap, {
   bool on = true,
   DeepSeekHint hint = DeepSeekHint.none,
+  SavedKey saved = SavedKey.none,
 }) {
+  if (id == ProviderId.opencodeGo) return _openCodeLabel(snap, on, saved);
   if (id == ProviderId.deepseek && !on) {
     // Never fetched while off: only whether a setup exists is known.
     return switch (hint) {
@@ -470,6 +475,30 @@ String connectionLabel(
   };
 }
 
+/// OpenCode Go is never asked while off: only whether a key is saved.
+String _openCodeLabel(ProviderSnapshot? snap, bool on, SavedKey saved) {
+  if (!on) {
+    return switch (saved) {
+      SavedKey.none => '개인 키를 입력하면 연결돼요',
+      SavedKey.saved => '키가 저장돼 있어요',
+      SavedKey.unreadable => openCodeGoReenterMessage,
+    };
+  }
+  if (snap == null) return '확인하고 있어요';
+  return switch (snap.status) {
+    SnapshotStatus.ok => '연결됨',
+    SnapshotStatus.stale when snap.hasValues => '연결됨 · 이전 값',
+    SnapshotStatus.needsLogin => switch (snap.message) {
+      openCodeGoReenterMessage => openCodeGoReenterMessage,
+      openCodeGoNotSubscribedMessage => openCodeGoNotSubscribedMessage,
+      _ => openCodeGoNoKeyMessage,
+    },
+    SnapshotStatus.rejected => openCodeGoRejectedMessage,
+    SnapshotStatus.stale => openCodeGoRetryMessage,
+    SnapshotStatus.error || SnapshotStatus.notInstalled => '확인하지 못했어요',
+  };
+}
+
 class _ServiceRow extends ConsumerWidget {
   const _ServiceRow({
     required this.provider,
@@ -485,6 +514,7 @@ class _ServiceRow extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = TokPalette.of(context);
     final balance = isBalanceProvider(provider);
+    final openCode = provider == ProviderId.opencodeGo;
     final live = ref.watch(snapshotsProvider).value?[provider];
     // A service that is off is asked once while settings are open; one
     // that is on waits for the poller (no second collection). DeepSeek
@@ -501,6 +531,7 @@ class _ServiceRow extends ConsumerWidget {
       hint: balance
           ? ref.watch(deepSeekHintProvider).value ?? DeepSeekHint.none
           : DeepSeekHint.none,
+      saved: openCode ? ref.watch(openCodeKeyProvider).saved : SavedKey.none,
     );
     final small = TextStyle(
       fontSize: 12,
@@ -532,19 +563,11 @@ class _ServiceRow extends ConsumerWidget {
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-                          if (balance) ...[
+                          if (isExperimentalProvider(provider)) ...[
                             const SizedBox(width: 6),
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                border: Border.all(color: palette.divider),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 5,
-                                ),
-                                child: Text('실험적', style: small),
-                              ),
+                            ExperimentalChip(
+                              style: small,
+                              border: palette.divider,
                             ),
                           ],
                         ],
@@ -553,6 +576,8 @@ class _ServiceRow extends ConsumerWidget {
                         balance && on ? '$label · 잔액만 보여요' : label,
                         style: small,
                       ),
+                      if (openCode && on) Text(openCodeOnNote, style: small),
+                      if (openCode) const OpenCodeKeyButtons(),
                     ],
                   ),
                 ),

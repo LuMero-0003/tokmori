@@ -233,6 +233,7 @@ class _StatsPageState extends ConsumerState<StatsPage> {
             _Footnotes(
               palette: palette,
               deepseek: settings.enabled.contains(ProviderId.deepseek),
+              openCode: settings.enabled.contains(ProviderId.opencodeGo),
             ),
           ],
         ),
@@ -635,12 +636,15 @@ class _TrendSection extends StatelessWidget {
   }
 }
 
-/// A window's line: the 5 hour line thin, the weekly one thick, per-model
-/// windows dashed. Colour comes from the value, as on the rings.
+/// A window's line: the 5 hour line thin, the weekly one thick, the
+/// monthly one thicker, per-model windows dashed. Colour comes from the
+/// value, as on the rings.
 ({double width, bool dashed}) strokeFor(String window) => window == '5h'
     ? (width: 2.0, dashed: false)
     : window.contains(':')
     ? (width: 2.0, dashed: true)
+    : window == '30d'
+    ? (width: 5.0, dashed: false)
     : (width: 3.5, dashed: false);
 
 class _Legend extends StatelessWidget {
@@ -1457,11 +1461,18 @@ class HeatmapPainter extends CustomPainter {
 // ---------------------------------------------------------------------------
 
 class _Footnotes extends StatelessWidget {
-  const _Footnotes({required this.palette, this.deepseek = false});
+  const _Footnotes({
+    required this.palette,
+    this.deepseek = false,
+    this.openCode = false,
+  });
   final TokPalette palette;
 
   /// DeepSeek is on: say why it is missing.
   final bool deepseek;
+
+  /// OpenCode Go is on: say why it has no token figures.
+  final bool openCode;
 
   @override
   Widget build(BuildContext context) {
@@ -1487,6 +1498,13 @@ class _Footnotes extends StatelessWidget {
           if (deepseek) ...[
             const SizedBox(height: 4),
             Text('DeepSeek은 잔액만 보여 통계에 나오지 않아요.', style: _mutedStyle(palette)),
+          ],
+          if (openCode) ...[
+            const SizedBox(height: 4),
+            Text(
+              'OpenCode Go는 토큰 기록을 읽지 않아 한도 추이에만 나와요.',
+              style: _mutedStyle(palette),
+            ),
           ],
         ],
       ),

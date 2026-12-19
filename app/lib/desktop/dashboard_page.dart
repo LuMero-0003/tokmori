@@ -49,12 +49,17 @@ bool isCompact(Size window) => window.width < 720 || window.height < 480;
 
 /// Columns of cards for a window [width] and [count] cards.
 int cardColumns(double width, int count) {
-  final max = width >= 720
+  final max = width >= 880
+      ? 4
+      : width >= 720
       ? 3
       : width >= 560
       ? 2
       : 1;
-  return math.max(1, math.min(max, count));
+  final columns = math.min(max, count);
+  // Four cards never leave one alone under a row of three: two by two.
+  if (count == 4 && columns == 3) return 2;
+  return math.max(1, columns);
 }
 
 class DashboardPage extends ConsumerWidget {
