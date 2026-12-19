@@ -34,16 +34,6 @@ import 'window_controller.dart' show widgetSize;
   return hot ?? any;
 }
 
-/// A balance for the widget's small tile: whole units from 100 up
-/// ("¥110"), else two decimals ("¥9.50"); rounded by core's
-/// [roundDecimal] to one of [balanceDisplayPlaces] (the forms the DeepSeek
-/// collector checks against the key).
-String compactBalance(Balance b) {
-  final cents = roundDecimal(b.total, 2);
-  final whole = cents.replaceFirst('-', '').split('.').first;
-  final text = whole.length >= 3 ? roundDecimal(b.total, 0) : cents;
-  return balanceAmount(b.currency, text);
-}
 
 /// "리셋 35분" for [widgetReset]; "" when there is none.
 String widgetCountdown(Iterable<ProviderSnapshot> snaps, DateTime now) {

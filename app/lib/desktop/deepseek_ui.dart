@@ -71,7 +71,7 @@ class DeepSeekNotice extends ConsumerWidget {
     if (!deepSeekNoticeShown(s, hint: true) ||
         !deepSeekNoticeShown(
           s,
-          hint: ref.watch(deepSeekHintProvider).value ?? false,
+          hint: ref.watch(deepSeekHintProvider).value == DeepSeekHint.found,
         )) {
       return const SizedBox.shrink();
     }

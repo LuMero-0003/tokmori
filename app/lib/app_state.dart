@@ -32,7 +32,7 @@ final deepSeekKeysProvider = Provider<DeepSeekKeySource>(
 /// or Codex settings, or the variable name); no key is decoded for this
 /// (see [DeepSeekKeySource.hasHint]). Looked at again whenever nothing
 /// watches it any more (the settings page opens it afresh).
-final deepSeekHintProvider = FutureProvider.autoDispose<bool>(
+final deepSeekHintProvider = FutureProvider.autoDispose<DeepSeekHint>(
   (ref) => ref.watch(deepSeekKeysProvider).hasHint(),
 );
 

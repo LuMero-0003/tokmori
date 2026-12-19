@@ -58,19 +58,8 @@ List<ProviderId> limitProviders(Iterable<ProviderId> ids) => [
     if (!isBalanceProvider(id)) id,
 ];
 
-/// "¥110.00", "\$5.00", "-¥1.50".
-String balanceAmount(BalanceCurrency currency, String amount) {
-  final symbol = switch (currency) {
-    BalanceCurrency.cny => '¥',
-    BalanceCurrency.usd => r'$',
-  };
-  return amount.startsWith('-')
-      ? '-$symbol${amount.substring(1)}'
-      : '$symbol$amount';
-}
-
-/// "충전 100.00 · 무료 10.00".
-String balanceParts(Balance b) => '충전 ${b.toppedUp} · 무료 ${b.granted}';
+// balanceAmount, compactBalance and balanceParts live in core
+// (balanceDisplayTexts), so the DeepSeek collector checks what is shown.
 
 /// "방금 갱신", "3분 전 갱신", "2시간 전 갱신", "1일 전 갱신".
 String updatedAgoText(DateTime fetchedAt, DateTime now) {
@@ -113,6 +102,14 @@ StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
           );
   }
   final reason = switch (s.status) {
+    SnapshotStatus.needsLogin
+        when s.provider == ProviderId.deepseek &&
+            s.message == deepSeekDeclinedMessage =>
+      const StatusCopy(
+        deepSeekDeclinedMessage,
+        deepSeekDeclinedHelp,
+        Icons.key_rounded,
+      ),
     SnapshotStatus.needsLogin when s.provider == ProviderId.deepseek =>
       const StatusCopy('키를 찾지 못했어요', deepSeekKeyPlaces, Icons.key_rounded),
     SnapshotStatus.needsLogin => StatusCopy('로그인이 필요해요', switch (s.provider) {

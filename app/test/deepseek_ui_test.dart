@@ -68,6 +68,36 @@ void main() {
   });
 
   group('copy', () {
+    test('a declined config file has its own calm copy', () {
+      final declined = ProviderSnapshot(
+        provider: ProviderId.deepseek,
+        windows: const [],
+        fetchedAt: fixedNow,
+        status: SnapshotStatus.needsLogin,
+        message: deepSeekDeclinedMessage,
+      );
+      final copy = statusCopy(declined, fixedNow)!;
+      expect(copy.title, '설정 파일이 복잡해 키를 읽지 않았어요');
+      expect(copy.detail, contains('DEEPSEEK_API_KEY'));
+      expect(
+        connectionLabel(ProviderId.deepseek, declined),
+        '설정 파일이 복잡해 읽지 않았어요',
+      );
+      expect(
+        connectionLabel(
+          ProviderId.deepseek,
+          null,
+          on: false,
+          hint: DeepSeekHint.declined,
+        ),
+        '설정 파일이 복잡해 읽지 않았어요',
+      );
+      expect(
+        connectionLabel(ProviderId.deepseek, null, on: false),
+        '설정을 찾지 못했어요',
+      );
+    });
+
     test('status copy for every DeepSeek state', () {
       expect(statusCopy(dsSnap(), fixedNow), isNull);
       expect(statusCopy(dsSnap(available: false), fixedNow)!.title, '잔액이 부족해요');
@@ -215,7 +245,7 @@ void main() {
           clockProvider.overrideWithValue(() => fixedNow),
           deepSeekHintProvider.overrideWith((ref) async {
             hintChecks++;
-            return hint;
+            return hint ? DeepSeekHint.found : DeepSeekHint.none;
           }),
         ],
         child: MaterialApp(theme: tokTheme(Brightness.light), home: child),

@@ -444,17 +444,25 @@ String connectionLabel(
   ProviderId id,
   ProviderSnapshot? snap, {
   bool on = true,
-  bool hint = false,
+  DeepSeekHint hint = DeepSeekHint.none,
 }) {
   if (id == ProviderId.deepseek && !on) {
     // Never fetched while off: only whether a setup exists is known.
-    return hint ? '연결할 수 있어요' : '설정을 찾지 못했어요';
+    return switch (hint) {
+      DeepSeekHint.found => '연결할 수 있어요',
+      DeepSeekHint.declined => '설정 파일이 복잡해 읽지 않았어요',
+      DeepSeekHint.none => '설정을 찾지 못했어요',
+    };
   }
   if (snap == null) return '확인하고 있어요';
   return switch (snap.status) {
     SnapshotStatus.ok => '연결됨',
     SnapshotStatus.stale when snap.hasValues => '연결됨 · 이전 값',
     SnapshotStatus.notInstalled => '설치가 필요해요',
+    SnapshotStatus.needsLogin
+        when id == ProviderId.deepseek &&
+            snap.message == deepSeekDeclinedMessage =>
+      '설정 파일이 복잡해 읽지 않았어요',
     SnapshotStatus.needsLogin when id == ProviderId.deepseek => '키를 찾지 못했어요',
     SnapshotStatus.needsLogin => '로그인이 필요해요',
     SnapshotStatus.rejected => '키가 거절됐어요',
@@ -490,7 +498,9 @@ class _ServiceRow extends ConsumerWidget {
       provider,
       on || !balance ? snap : null,
       on: on,
-      hint: balance && (ref.watch(deepSeekHintProvider).value ?? false),
+      hint: balance
+          ? ref.watch(deepSeekHintProvider).value ?? DeepSeekHint.none
+          : DeepSeekHint.none,
     );
     final small = TextStyle(
       fontSize: 12,
