@@ -12,6 +12,7 @@ import 'mori_motion.dart';
 import 'mori_lines.dart';
 import 'mori_reaction.dart';
 import 'mori_sprites.dart';
+import 'bubble_tail.dart';
 import 'mori_typing.dart';
 import 'motion.dart';
 import 'provider_meta.dart';
@@ -769,73 +770,81 @@ class _MoriState extends State<Mori>
     if (m.facing < 0) sprite = Transform.flip(flipX: true, child: sprite);
     sprite = OverlayPortal.overlayChildLayoutBuilder(
       controller: _bubble,
-      overlayChildBuilder: (context, info) => Positioned.fill(
-        // What the user asked for takes the mouse: the wheel scrolls a
-        // long answer in the small widget, and it stays open while
-        // hovered. Other bubbles let every click through.
-        child: IgnorePointer(
-          ignoring: !_userOpened,
-          child: CustomSingleChildLayout(
-            delegate: _BubbleLayout(
-              MatrixUtils.transformRect(
-                info.childPaintTransform,
-                Offset.zero & info.childSize,
-              ),
-              beside: !widget.roam,
-            ),
-            child: AnimatedBuilder(
-              animation: _bubbleAnim,
-              builder: (context, child) {
-                final t = _bubbleAnim.status == AnimationStatus.reverse
-                    ? Motion.exit.transform(_bubbleAnim.value)
-                    : Motion.enter.transform(_bubbleAnim.value);
-                final dy = _bubbleAnim.status == AnimationStatus.reverse
-                    ? 2 * (1 - t)
-                    : 4 * (1 - t);
-                return Opacity(
-                  opacity: t.clamp(0.0, 1.0),
-                  child: Transform.translate(
-                    offset: Offset(0, dy),
-                    child: child,
-                  ),
-                );
-              },
-              child: MouseRegion(
-                onEnter: (_) {
-                  _hovered = true;
-                  _bubbleTimer?.cancel();
+      overlayChildBuilder: (context, info) {
+        final anchor = MatrixUtils.transformRect(
+          info.childPaintTransform,
+          Offset.zero & info.childSize,
+        );
+        // The tail points at Mori's head (global coordinates).
+        final overlay = Overlay.of(context).context.findRenderObject();
+        final origin = overlay is RenderBox && overlay.hasSize
+            ? overlay.localToGlobal(Offset.zero)
+            : Offset.zero;
+        final head =
+            origin + Offset(anchor.center.dx, anchor.top + anchor.height * 0.3);
+        return Positioned.fill(
+          // What the user asked for takes the mouse: the wheel scrolls a
+          // long answer in the small widget, and it stays open while
+          // hovered. Other bubbles let every click through.
+          child: IgnorePointer(
+            ignoring: !_userOpened,
+            child: CustomSingleChildLayout(
+              delegate: _BubbleLayout(anchor, beside: !widget.roam),
+              child: AnimatedBuilder(
+                animation: _bubbleAnim,
+                builder: (context, child) {
+                  final t = _bubbleAnim.status == AnimationStatus.reverse
+                      ? Motion.exit.transform(_bubbleAnim.value)
+                      : Motion.enter.transform(_bubbleAnim.value);
+                  final dy = _bubbleAnim.status == AnimationStatus.reverse
+                      ? 2 * (1 - t)
+                      : 4 * (1 - t);
+                  return Opacity(
+                    opacity: t.clamp(0.0, 1.0),
+                    child: Transform.translate(
+                      offset: Offset(0, dy),
+                      child: child,
+                    ),
+                  );
                 },
-                onExit: (_) {
-                  _hovered = false;
-                  if (!_bubble.isShowing || _typing != null) return;
-                  _bubbleTimer?.cancel();
-                  _bubbleTimer = Timer(_afterHover, () => _closeBubble());
-                },
-                child: TapRegion(
-                  groupId: this,
-                  child: GestureDetector(
-                    // Still typing: the rest at once; else it closes.
-                    onTap: () =>
-                        _typing != null ? _finishTyping() : _closeBubble(),
-                    child: RepaintBoundary(
-                      child: ValueListenableBuilder<int>(
-                        valueListenable: _typedSteps,
-                        builder: (context, done, _) {
-                          final main = _mainText();
-                          return _Bubble(
-                            text: main,
-                            label: _shownText ?? widget.summary,
-                            extra: _extra,
-                            icon: _shownIcon,
-                            compact: !widget.roam,
-                            letters: MoriTyping.shown(
-                              _typedFrom,
-                              _letters(),
-                              done,
-                              _typeSteps,
-                            ),
-                          );
-                        },
+                child: MouseRegion(
+                  onEnter: (_) {
+                    _hovered = true;
+                    _bubbleTimer?.cancel();
+                  },
+                  onExit: (_) {
+                    _hovered = false;
+                    if (!_bubble.isShowing || _typing != null) return;
+                    _bubbleTimer?.cancel();
+                    _bubbleTimer = Timer(_afterHover, () => _closeBubble());
+                  },
+                  child: TapRegion(
+                    groupId: this,
+                    child: GestureDetector(
+                      // Still typing: the rest at once; else it closes.
+                      onTap: () =>
+                          _typing != null ? _finishTyping() : _closeBubble(),
+                      child: RepaintBoundary(
+                        child: ValueListenableBuilder<int>(
+                          valueListenable: _typedSteps,
+                          builder: (context, done, _) {
+                            final main = _mainText();
+                            return _Bubble(
+                              target: head,
+                              text: main,
+                              label: _shownText ?? widget.summary,
+                              extra: _extra,
+                              icon: _shownIcon,
+                              compact: !widget.roam,
+                              letters: MoriTyping.shown(
+                                _typedFrom,
+                                _letters(),
+                                done,
+                                _typeSteps,
+                              ),
+                            );
+                          },
+                        ),
                       ),
                     ),
                   ),
@@ -843,8 +852,8 @@ class _MoriState extends State<Mori>
               ),
             ),
           ),
-        ),
-      ),
+        );
+      },
       child: TapRegion(
         groupId: this,
         onTapOutside: (_) {
@@ -1004,6 +1013,7 @@ class _BubbleLayout extends SingleChildLayoutDelegate {
 
 class _Bubble extends StatelessWidget {
   const _Bubble({
+    required this.target,
     required this.text,
     required this.label,
     required this.letters,
@@ -1011,6 +1021,9 @@ class _Bubble extends StatelessWidget {
     this.icon,
     this.compact = false,
   });
+
+  /// Mori's head, where the tail points (global coordinates).
+  final Offset target;
 
   /// The main text as shown; [label] is what screen readers get, whole
   /// from the start.
@@ -1074,13 +1087,11 @@ class _Bubble extends StatelessWidget {
       liveRegion: true,
       label: more == null ? label : '$label. $more',
       excludeSemantics: true,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: palette.card,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: TokColors.accent.withValues(alpha: 0.6)),
-          boxShadow: [BoxShadow(color: palette.shadow, blurRadius: 4)],
-        ),
+      child: TailedBubble(
+        target: target,
+        color: palette.card,
+        borderColor: TokColors.accent.withValues(alpha: 0.6),
+        shadowColor: palette.shadow,
         child: Padding(
           padding: compact
               ? const EdgeInsets.all(8)

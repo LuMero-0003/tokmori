@@ -13,6 +13,7 @@ import 'package:tokmori/app_state.dart';
 import 'package:tokmori/desktop/widget_page.dart';
 import 'package:tokmori/shared/mori.dart';
 import 'package:tokmori/shared/mori_motion.dart';
+import 'package:tokmori/shared/bubble_tail.dart';
 import 'package:tokmori/shared/mori_typing.dart';
 import 'package:tokmori/shared/mori_reaction.dart';
 import 'package:tokmori/shared/mori_sprites.dart';
@@ -440,6 +441,25 @@ void main() {
     expect(find.text('Codex 87%'), findsNothing);
   });
 
+  testWidgets('the bubble\'s tail points down at Mori and follows it', (
+    t,
+  ) async {
+    await t.pumpWidget(
+      host(mori(stage: MoriStage.asleep, summary: 'Codex 87%')),
+    );
+    await t.tap(find.byType(Image));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    final bubble = t.getRect(find.byType(TailedBubble));
+    final sprite = t.getRect(find.byType(Image));
+    final tail = t
+        .renderObject<RenderTailedBubble>(find.byType(TailedBubble))
+        .lastTail!;
+    expect(tail.side, AxisDirection.down);
+    final want = (sprite.center.dx - bubble.left).clamp(17, bubble.width - 17);
+    expect(tail.at, closeTo(want, 0.5));
+  });
+
   testWidgets('a long line types in 1.2 s at most, timer-driven: no frames '
       'between letters', (t) async {
     const long =
@@ -569,12 +589,13 @@ void main() {
     );
     await t.pump();
     await t.tap(find.byType(Image));
+    await t.pump();
     await t.pump(const Duration(milliseconds: 1000));
     final bubble = t.getRect(
       find
           .ancestor(
             of: find.text('Codex 5시간 87% 사용\n35분 뒤 리셋'),
-            matching: find.byType(DecoratedBox),
+            matching: find.byType(TailedBubble),
           )
           .first,
     );
@@ -585,6 +606,16 @@ void main() {
     // Not covering Mori.
     final sprite = t.getRect(find.byType(Image));
     expect(bubble.overlaps(sprite), isFalse, reason: '$bubble over $sprite');
+    // Its tail on the side toward Mori's head, between the corners (this
+    // test's window does not run the fade-in, so it is not painted here).
+    final tail = bubbleTail(
+      bubble,
+      Offset(sprite.center.dx, sprite.top + sprite.height * 0.3),
+      radius: 12,
+      halfWidth: TailedBubble.tailHalfWidth,
+    );
+    expect(tail.side, AxisDirection.left);
+    expect(tail.at, inInclusiveRange(17, bubble.height - 17));
   });
 
   testWidgets('the bubble fades in and out; reduced motion snaps', (t) async {
