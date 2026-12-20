@@ -326,28 +326,17 @@ class StatsController extends Notifier<StatsData> {
   int _openCount = 0;
   int _version = 0;
 
-  /// While the window is hidden: runs out after [every], when a scan has
-  /// come due ([_due]); it then runs as the window is shown.
-  Timer? _dueTimer;
+  /// A scan came due while the window was hidden; it runs when shown.
   bool _due = false;
 
   @override
   StatsData build() {
     retainFor(ref, retain);
+    // Hiding leaves the deadline as it is (see [_arm]); showing runs a
+    // scan that came due meanwhile.
     ref.listen(appVisibleProvider, (_, visible) {
-      if (_openCount == 0) return;
-      if (!visible) {
-        _timer?.cancel();
-        _timer = null;
-        _due = false;
-        _dueTimer?.cancel();
-        _dueTimer = Timer(every, () => _due = true);
-      } else if (_timer == null) {
-        _dueTimer?.cancel();
-        _dueTimer = null;
-        _startTimer();
-        if (_due) unawaited(scan());
-      }
+      if (_openCount == 0 || !visible || !_due) return;
+      unawaited(scan());
     });
     ref.listen(settingsProvider.select((s) => s.statsEnabled), (_, on) {
       if (!on) {
@@ -358,7 +347,6 @@ class StatsController extends Notifier<StatsData> {
     });
     ref.onDispose(() {
       _timer?.cancel();
-      _dueTimer?.cancel();
       _generation++;
       _stopFlag?.raise();
     });
@@ -369,12 +357,23 @@ class StatsController extends Notifier<StatsData> {
     _openCount++;
     if (_openCount > 1) return;
     unawaited(scan());
-    if (ref.read(appVisibleProvider)) _startTimer();
   }
 
-  void _startTimer() {
+  /// The next scan, [every] after this one: run then if the window is
+  /// shown, else marked due for when it is. One timer, never reset by
+  /// hiding, so hiding and showing cannot push scans back.
+  void _arm() {
     _timer?.cancel();
-    _timer = Timer.periodic(every, (_) => unawaited(scan()));
+    _due = false;
+    if (_openCount == 0) return;
+    _timer = Timer(every, () {
+      _timer = null;
+      if (ref.read(appVisibleProvider)) {
+        unawaited(scan());
+      } else {
+        _due = true;
+      }
+    });
   }
 
   void close() {
@@ -383,8 +382,7 @@ class StatsController extends Notifier<StatsData> {
     if (_openCount > 0) return;
     _timer?.cancel();
     _timer = null;
-    _dueTimer?.cancel();
-    _dueTimer = null;
+    _due = false;
     unawaited(stop());
   }
 
@@ -411,6 +409,7 @@ class StatsController extends Notifier<StatsData> {
   /// ends.
   Future<void> scan() {
     scanRequests++;
+    _arm();
     if (!ref.read(settingsProvider).statsEnabled) return Future.value();
     return _run ??= _scan().whenComplete(() => _run = null);
   }

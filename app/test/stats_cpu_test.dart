@@ -169,4 +169,43 @@ void main() {
     expect(ctl.scanRequests, 4);
     ctl.close();
   });
+
+  testWidgets('review 0.3.5 #6: hiding does not push the next scan back', (
+    t,
+  ) async {
+    final c = await container(now: fixedNow, statsOn: false);
+    addTearDown(c.dispose);
+    c.listen(statsProvider, (_, _) {});
+    final ctl = c.read(statsProvider.notifier);
+    final visible = c.read(appVisibleProvider.notifier);
+    ctl.open();
+    expect(ctl.scanRequests, 1);
+    // Open 4 minutes, hidden 2, shown again: overdue, scans at once.
+    await t.pump(const Duration(minutes: 4));
+    visible.set(false);
+    await t.pump(const Duration(minutes: 2));
+    expect(ctl.scanRequests, 1, reason: 'nothing while hidden');
+    visible.set(true);
+    await t.pump();
+    expect(ctl.scanRequests, 2);
+    // Hidden briefly before it is due: it still comes on time.
+    await t.pump(const Duration(minutes: 3));
+    visible.set(false);
+    await t.pump(const Duration(seconds: 30));
+    visible.set(true);
+    await t.pump();
+    expect(ctl.scanRequests, 2);
+    await t.pump(const Duration(minutes: 1, seconds: 31));
+    expect(ctl.scanRequests, 3, reason: '5 minutes after the last one');
+    // Repeating the pattern cannot stop scans.
+    for (var i = 0; i < 3; i++) {
+      await t.pump(const Duration(minutes: 4));
+      visible.set(false);
+      await t.pump(const Duration(minutes: 2));
+      visible.set(true);
+      await t.pump();
+    }
+    expect(ctl.scanRequests, 6);
+    ctl.close();
+  });
 }
