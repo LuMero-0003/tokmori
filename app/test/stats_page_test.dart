@@ -541,6 +541,34 @@ void main() {
       }
     });
 
+    test('review 0.3.5 #10: a scan that found nothing new keeps the data '
+        'version', () async {
+      final ctl = c.read(statsProvider.notifier);
+      c.listen(statsProvider, (_, _) {});
+      await ctl.scan();
+      final first = c.read(statsProvider);
+      expect(first.loaded, isTrue);
+      expect(first.scannedAt, isNotNull);
+      await ctl.scan();
+      expect(c.read(statsProvider).version, first.version);
+      expect(identical(c.read(statsProvider).buckets, first.buckets), isTrue);
+      File(p.join(home, '.claude', 'projects', 'p1', 'new.jsonl'))
+          .writeAsStringSync(
+            jsonEncode({
+              'type': 'assistant',
+              'timestamp': '2026-12-02T01:00:00Z',
+              'requestId': 'r-new',
+              'message': {
+                'id': 'm-new',
+                'model': 'claude-opus-5-5',
+                'usage': {'input_tokens': 5},
+              },
+            }),
+          );
+      await ctl.scan();
+      expect(c.read(statsProvider).version, greaterThan(first.version));
+    });
+
     test('one scan at a time, however often it is asked for', () async {
       final ctl = c.read(statsProvider.notifier);
       final a = ctl.scan();

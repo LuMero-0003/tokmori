@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
@@ -147,10 +148,20 @@ class StatsData {
     this.samples = const [],
     this.failed = false,
     this.historyFailed = false,
+    this.scannedAt,
+    this.fingerprint,
   });
 
-  /// Changes whenever [buckets], [projects] or [samples] do.
+  /// Changes whenever [buckets], [projects] or [samples] do (not for a
+  /// scan that found nothing new).
   final int version;
+
+  /// When the last scan ended; a summary counts samples up to then even
+  /// when the clock tick is older.
+  final DateTime? scannedAt;
+
+  /// What the last scan read, to tell whether the next one changed it.
+  final String? fingerprint;
 
   /// At least one scan finished.
   final bool loaded;
@@ -174,6 +185,8 @@ class StatsData {
     samples: samples,
     failed: failed ?? this.failed,
     historyFailed: historyFailed,
+    scannedAt: scannedAt,
+    fingerprint: fingerprint,
   );
 }
 
@@ -236,6 +249,7 @@ typedef _ScanResult = (
   Map<BucketKey, TokenCounts>,
   Map<String, ProjectInfo>,
   List<UsageSample>?,
+  String,
 );
 
 /// Runs in a background isolate: reads the logs into the token store,
@@ -281,7 +295,21 @@ void _scanIsolate(_ScanJob job) {
   } on FileSystemException catch (e) {
     stderr.writeln('stats: usage history not read (${e.osError?.message})');
   }
-  final _ScanResult result = (store.merged(), store.projects, samples);
+  // Same store and same history as the last scan: same fingerprint.
+  final last = samples == null || samples.isEmpty ? null : samples.last;
+  final fingerprint = [
+    jsonEncode(store.toJson()).hashCode,
+    samples?.length,
+    samples?.isEmpty ?? true ? null : samples!.first.time.toIso8601String(),
+    last?.time.toIso8601String(),
+    last?.percent,
+  ].join('|');
+  final _ScanResult result = (
+    store.merged(),
+    store.projects,
+    samples,
+    fingerprint,
+  );
   Isolate.exit(job.port, result);
 }
 
@@ -485,6 +513,15 @@ class StatsController extends Notifier<StatsData> {
       return;
     }
     final samples = result.$3;
+    final scannedAt = ref.read(clockProvider)();
+    if (state.loaded &&
+        samples != null &&
+        !state.historyFailed &&
+        state.fingerprint == result.$4) {
+      // Nothing new: the summaries stay as they are.
+      state = state.copyWith(scanning: false, failed: false);
+      return;
+    }
     state = StatsData(
       version: ++_version,
       loaded: true,
@@ -492,6 +529,8 @@ class StatsController extends Notifier<StatsData> {
       projects: result.$2,
       samples: samples ?? state.samples,
       historyFailed: samples == null,
+      scannedAt: scannedAt,
+      fingerprint: result.$4,
     );
   }
 
@@ -582,17 +621,41 @@ final statsSummaryProvider = FutureProvider.autoDispose
       retainFor(ref, const Duration(minutes: 1));
       ref.watch(statsProvider.select((d) => d.version));
       ref.watch(nowProvider.select(localDay));
-      final now = ref.read(nowProvider);
+      final tick = ref.read(nowProvider);
       final data = ref.read(statsProvider);
+      // A scan that ended after the last tick read samples newer than it.
+      final scanned = data.scannedAt;
+      final now = scanned != null && scanned.isAfter(tick) ? scanned : tick;
       return ref.read(statsSummarizerProvider)(SummaryInput(data, view, now));
     });
+
+/// What a forecast can use: samples from the last [recentSpan] before
+/// the scan ended (`limitForecast` looks 30 minutes back from now; scans
+/// come every 5 minutes).
+const recentSpan = Duration(hours: 1);
+
+List<UsageSample> recentSamples(StatsData data) {
+  final end = data.scannedAt;
+  if (end == null) return data.samples;
+  final from = end.toUtc().subtract(recentSpan);
+  return [
+    for (final x in data.samples)
+      if (!x.time.isBefore(from)) x,
+  ];
+}
+
+/// [recentSamples], worked out once per data version.
+final _recentSamplesProvider = Provider.autoDispose<List<UsageSample>>((ref) {
+  ref.watch(statsProvider.select((d) => d.version));
+  return recentSamples(ref.read(statsProvider));
+});
 
 /// When [provider]'s limit would run out at its current pace (see
 /// `limitForecast`), worked out on each clock tick: it depends on the
 /// time, but only reads the recent samples, which is cheap.
 final statsForecastProvider = Provider.autoDispose
     .family<Forecast?, ProviderId>((ref, provider) {
-      final samples = ref.watch(statsProvider.select((d) => d.samples));
+      final samples = ref.watch(_recentSamplesProvider);
       final now = ref.watch(nowProvider);
       return limitForecast(samples, provider, now);
     });

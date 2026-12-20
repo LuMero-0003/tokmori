@@ -98,6 +98,41 @@ void main() {
     expect(runs, hasLength(3));
   });
 
+  test('review 0.3.5 #10: a scan that ended after the clock tick still '
+      'counts its newest samples', () async {
+    final now = DateTime(2026, 12, 18, 12);
+    final runs = <SummaryInput>[];
+    final scannedAt = now.add(const Duration(seconds: 25));
+    final c = await container(
+      now: now,
+      runs: runs,
+      data: StatsData(loaded: true, scannedAt: scannedAt),
+    );
+    addTearDown(c.dispose);
+    c.listen(statsSummaryProvider(view), (_, _) {});
+    await c.read(statsSummaryProvider(view).future);
+    expect(runs.single.now, scannedAt);
+  });
+
+  test('review 0.3.5 #10: the forecast reads only recent samples', () {
+    final t0 = fixedNow;
+    final old = [
+      for (var i = 0; i < 500; i++)
+        UsageSample(
+          time: t0.subtract(Duration(hours: 3, minutes: i)),
+          provider: ProviderId.claude,
+          window: '5h',
+          label: '5시간',
+          percent: 1,
+          resetAt: t0,
+        ),
+    ];
+    final recent = recentSamples(
+      StatsData(loaded: true, samples: old, scannedAt: t0),
+    );
+    expect(recent, isEmpty);
+  });
+
   test('the forecast follows the clock', () async {
     final t0 = fixedNow;
     UsageSample at(int min, double v) => UsageSample(
