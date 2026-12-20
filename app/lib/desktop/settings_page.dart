@@ -11,6 +11,7 @@ import '../settings.dart';
 import 'deepseek_ui.dart';
 import 'opencode_ui.dart';
 import 'secret_store.dart';
+import '../shared/choice_bar.dart';
 import '../shared/motion.dart';
 import '../shared/provider_meta.dart';
 import '../shared/theme.dart';
@@ -200,26 +201,18 @@ class SettingsPage extends ConsumerWidget {
           section('갱신', [
             row(
               '갱신 주기',
-              SegmentedButton<int>(
-                segments: [
-                  for (final m in allowedPollMinutes)
-                    ButtonSegment(value: m, label: Text('$m분')),
-                ],
-                selected: {s.pollMinutes},
-                onSelectionChanged: (v) =>
-                    change((s) => s.copyWith(pollMinutes: v.first)),
+              ChoiceBar<int>(
+                choices: [for (final m in allowedPollMinutes) (m, '$m분')],
+                value: s.pollMinutes,
+                onChanged: (v) => change((s) => s.copyWith(pollMinutes: v)),
               ),
             ),
             row(
               '표시 방식',
-              SegmentedButton<bool>(
-                segments: const [
-                  ButtonSegment(value: false, label: Text('사용한 양')),
-                  ButtonSegment(value: true, label: Text('남은 양')),
-                ],
-                selected: {s.showRemaining},
-                onSelectionChanged: (v) =>
-                    change((s) => s.copyWith(showRemaining: v.first)),
+              ChoiceBar<bool>(
+                choices: const [(false, '사용한 양'), (true, '남은 양')],
+                value: s.showRemaining,
+                onChanged: (v) => change((s) => s.copyWith(showRemaining: v)),
               ),
             ),
           ]),
@@ -275,15 +268,14 @@ class SettingsPage extends ConsumerWidget {
           section('화면', [
             row(
               '테마',
-              SegmentedButton<ThemeMode>(
-                segments: const [
-                  ButtonSegment(value: ThemeMode.system, label: Text('시스템')),
-                  ButtonSegment(value: ThemeMode.light, label: Text('라이트')),
-                  ButtonSegment(value: ThemeMode.dark, label: Text('다크')),
+              ChoiceBar<ThemeMode>(
+                choices: const [
+                  (ThemeMode.system, '시스템'),
+                  (ThemeMode.light, '라이트'),
+                  (ThemeMode.dark, '다크'),
                 ],
-                selected: {s.themeMode},
-                onSelectionChanged: (v) =>
-                    change((s) => s.copyWith(themeMode: v.first)),
+                value: s.themeMode,
+                onChanged: (v) => change((s) => s.copyWith(themeMode: v)),
               ),
             ),
             toggle(
@@ -300,20 +292,13 @@ class SettingsPage extends ConsumerWidget {
           section('위젯', [
             row(
               '고정 방식',
-              SegmentedButton<WidgetPin>(
-                segments: const [
-                  ButtonSegment(
-                    value: WidgetPin.desktop,
-                    label: Text('바탕화면에 붙이기'),
-                  ),
-                  ButtonSegment(
-                    value: WidgetPin.alwaysOnTop,
-                    label: Text('항상 위'),
-                  ),
+              ChoiceBar<WidgetPin>(
+                choices: const [
+                  (WidgetPin.desktop, '바탕화면에 붙이기'),
+                  (WidgetPin.alwaysOnTop, '항상 위'),
                 ],
-                selected: {s.widgetPin},
-                onSelectionChanged: (v) =>
-                    change((s) => s.copyWith(widgetPin: v.first)),
+                value: s.widgetPin,
+                onChanged: (v) => change((s) => s.copyWith(widgetPin: v)),
               ),
             ),
             Padding(
@@ -385,17 +370,13 @@ class SettingsPage extends ConsumerWidget {
             ),
             row(
               '업데이트',
-              SegmentedButton<UpdatePolicy>(
-                segments: const [
-                  ButtonSegment(value: UpdatePolicy.auto, label: Text('자동 설치')),
-                  ButtonSegment(
-                    value: UpdatePolicy.notifyOnly,
-                    label: Text('알림만'),
-                  ),
+              ChoiceBar<UpdatePolicy>(
+                choices: const [
+                  (UpdatePolicy.auto, '자동 설치'),
+                  (UpdatePolicy.notifyOnly, '알림만'),
                 ],
-                selected: {s.updatePolicy},
-                onSelectionChanged: (v) =>
-                    change((s) => s.copyWith(updatePolicy: v.first)),
+                value: s.updatePolicy,
+                onChanged: (v) => change((s) => s.copyWith(updatePolicy: v)),
               ),
             ),
             ?extra,
