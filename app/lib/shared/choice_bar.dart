@@ -1,3 +1,5 @@
+import 'dart:ui' show SemanticsRole;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -9,9 +11,15 @@ import 'theme.dart';
 /// that slides to it.
 ///
 /// Every bar has the same size, so bars in a column line up. A label too
-/// long for its segment is scaled down, never wrapped or cut. Each
-/// segment is focusable: arrows move to the next one and choose it, Enter
-/// and Space choose the focused one. Screen readers get a radio group.
+/// long for its segment is scaled down, never wrapped or cut.
+///
+/// Keyboard as a radio group: one Tab stop, landing on the chosen option;
+/// the arrows move and choose (wrapping at the ends), Enter and Space
+/// choose the focused option. A click moves focus there too, without the
+/// ring. Screen readers get a radio group of options.
+///
+/// [choices] must not be empty and each value must appear once. A
+/// [value] that is none of them shows no thumb and nothing chosen.
 class ChoiceBar<T> extends StatefulWidget {
   const ChoiceBar({
     super.key,
@@ -20,7 +28,7 @@ class ChoiceBar<T> extends StatefulWidget {
     required this.onChanged,
   });
 
-  /// Values and their labels, in order.
+  /// Values and their labels, in reading order.
   final List<(T, String)> choices;
   final T value;
 
@@ -46,44 +54,77 @@ class _ChoiceBarState<T> extends State<ChoiceBar<T>>
     vsync: this,
     duration: ChoiceBar.slide,
   );
+  final _node = FocusNode(debugLabel: 'ChoiceBar');
 
-  /// Where the thumb starts and ends, in segments.
-  late double _from = _index.toDouble();
-  late double _to = _from;
+  /// Where the thumb starts and ends, in segments; no end: no thumb (the
+  /// value is not one of the choices).
+  double? _from;
+  double? _to;
 
-  int get _index {
-    final i = widget.choices.indexWhere((c) => c.$1 == widget.value);
-    return i < 0 ? 0 : i;
-  }
+  /// The option keyboard focus is on, while the bar has it.
+  int _cursor = 0;
+  bool _focused = false;
 
-  late List<FocusNode> _nodes = _makeNodes();
-  int? _focused;
+  /// The focus ring shows when focus came from the keyboard; a click
+  /// moves focus silently.
+  bool _ring = false;
+
+  /// Focus asked for on one option (a click or a screen reader), not by
+  /// Tab: where it lands, and whether to show the ring.
+  ({int index, bool click})? _asked;
   int? _hovered;
   int? _pressed;
 
-  List<FocusNode> _makeNodes() => [
-    for (var i = 0; i < widget.choices.length; i++)
-      FocusNode(debugLabel: 'choice $i'),
-  ];
+  /// The chosen option, or -1.
+  int get _index => widget.choices.indexWhere((c) => c.$1 == widget.value);
 
-  double get _position =>
-      _from + (_to - _from) * Motion.enter.transform(_anim.value);
+  bool get _valid {
+    final c = widget.choices;
+    return c.isNotEmpty && {for (final x in c) x.$1}.length == c.length;
+  }
+
+  double? get _position {
+    final to = _to;
+    if (to == null) return null;
+    final from = _from ?? to;
+    return from + (to - from) * Motion.enter.transform(_anim.value);
+  }
+
+  void _snap() {
+    _anim.stop();
+    final i = _index;
+    _from = _to = i < 0 ? null : i.toDouble();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    assert(_valid, 'ChoiceBar: options needed, each value once');
+    _snap();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Less motion asked for during a slide: it lands now.
+    if (_anim.isAnimating && Motion.reduced(context)) _snap();
+  }
 
   @override
   void didUpdateWidget(ChoiceBar<T> old) {
     super.didUpdateWidget(old);
-    if (widget.choices.length != old.choices.length) {
-      for (final n in _nodes) {
-        n.dispose();
-      }
-      _nodes = _makeNodes();
-      _focused = null;
+    assert(_valid, 'ChoiceBar: options needed, each value once');
+    final n = widget.choices.length;
+    if (n != old.choices.length) {
+      _cursor = _cursor.clamp(0, n == 0 ? 0 : n - 1);
+      _snap();
+      return;
     }
-    final to = _index.toDouble();
+    final i = _index;
+    final to = i < 0 ? null : i.toDouble();
     if (to == _to) return;
-    if (Motion.reduced(context)) {
-      _anim.value = 1;
-      _from = _to = to;
+    if (to == null || _to == null || Motion.reduced(context)) {
+      _snap();
       return;
     }
     // From wherever the thumb is now, also in the middle of a slide.
@@ -95,9 +136,7 @@ class _ChoiceBarState<T> extends State<ChoiceBar<T>>
   @override
   void dispose() {
     _anim.dispose();
-    for (final n in _nodes) {
-      n.dispose();
-    }
+    _node.dispose();
     super.dispose();
   }
 
@@ -106,27 +145,64 @@ class _ChoiceBarState<T> extends State<ChoiceBar<T>>
     if (v != widget.value) widget.onChanged(v);
   }
 
-  KeyEventResult _onKey(int i, KeyEvent e) {
+  void _onFocus(bool f) {
+    setState(() {
+      _focused = f;
+      final asked = _asked;
+      _asked = null;
+      if (!f) return;
+      if (asked != null) {
+        _cursor = asked.index;
+        _ring = !asked.click;
+      } else {
+        // By Tab: on the chosen option.
+        final i = _index;
+        _cursor = i < 0 ? 0 : i;
+        _ring = true;
+      }
+    });
+  }
+
+  /// Focus to option [i]: from a click (no ring) or a screen reader.
+  void _focusOn(int i, {required bool click}) {
+    if (_node.hasFocus) {
+      setState(() {
+        _cursor = i;
+        _ring = !click;
+      });
+      return;
+    }
+    _asked = (index: i, click: click);
+    _node.requestFocus();
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent e) {
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
+    final n = widget.choices.length;
     final k = e.logicalKey;
     final rtl = Directionality.of(context) == TextDirection.rtl;
-    int? to;
-    if (k == LogicalKeyboardKey.arrowRight) to = rtl ? i - 1 : i + 1;
-    if (k == LogicalKeyboardKey.arrowLeft) to = rtl ? i + 1 : i - 1;
-    if (to != null) {
-      if (to >= 0 && to < _nodes.length) {
-        _nodes[to].requestFocus();
-        _choose(to);
-      }
+    int? step;
+    if (k == LogicalKeyboardKey.arrowRight) step = rtl ? -1 : 1;
+    if (k == LogicalKeyboardKey.arrowLeft) step = rtl ? 1 : -1;
+    if (k == LogicalKeyboardKey.arrowDown) step = 1;
+    if (k == LogicalKeyboardKey.arrowUp) step = -1;
+    if (step != null) {
+      final to = (_cursor + step) % n;
+      setState(() {
+        _cursor = to;
+        _ring = true;
+      });
+      _choose(to);
       return KeyEventResult.handled;
     }
     if (e is KeyDownEvent &&
         (k == LogicalKeyboardKey.enter ||
             k == LogicalKeyboardKey.numpadEnter ||
             k == LogicalKeyboardKey.space)) {
-      _choose(i);
+      setState(() => _ring = true);
+      _choose(_cursor);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -134,6 +210,10 @@ class _ChoiceBarState<T> extends State<ChoiceBar<T>>
 
   @override
   Widget build(BuildContext context) {
+    if (!_valid) {
+      // Release builds: an empty or ambiguous list draws nothing.
+      return const SizedBox(width: ChoiceBar.width, height: ChoiceBar.height);
+    }
     final palette = TokPalette.of(context);
     final n = widget.choices.length;
     final seg = ChoiceBar.width / n;
@@ -141,44 +221,56 @@ class _ChoiceBarState<T> extends State<ChoiceBar<T>>
     const thumbRadius = Radius.circular(ChoiceBar.height / 2 - ChoiceBar.inset);
     final fade = Motion.of(context, ChoiceBar.slide);
     final selected = _index;
-    return SizedBox(
-      width: ChoiceBar.width,
-      height: ChoiceBar.height,
-      child: DecoratedBox(
-        key: const ValueKey('choice-frame'),
-        decoration: BoxDecoration(
-          borderRadius: const BorderRadius.all(radius),
-          border: Border.all(color: palette.divider),
-        ),
-        child: Stack(
-          children: [
-            // The thumb: only this rebuilds while it slides.
-            AnimatedBuilder(
-              animation: _anim,
-              builder: (context, child) => Positioned(
-                left: ChoiceBar.inset + _position * seg,
-                top: ChoiceBar.inset,
-                width: seg - 2 * ChoiceBar.inset,
-                height: ChoiceBar.height - 2 * ChoiceBar.inset,
-                child: child!,
-              ),
-              child: KeyedSubtree(
-                key: const ValueKey('choice-thumb'),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: TokColors.accent.withValues(alpha: 0.20),
-                    borderRadius: const BorderRadius.all(thumbRadius),
-                  ),
-                ),
-              ),
+    return Semantics(
+      role: SemanticsRole.radioGroup,
+      container: true,
+      explicitChildNodes: true,
+      child: Focus(
+        focusNode: _node,
+        includeSemantics: false,
+        onFocusChange: _onFocus,
+        onKeyEvent: _onKey,
+        child: SizedBox(
+          width: ChoiceBar.width,
+          height: ChoiceBar.height,
+          child: DecoratedBox(
+            key: const ValueKey('choice-frame'),
+            decoration: BoxDecoration(
+              borderRadius: const BorderRadius.all(radius),
+              border: Border.all(color: palette.divider),
             ),
-            Row(
+            child: Stack(
               children: [
-                for (var i = 0; i < n; i++)
-                  _segment(context, palette, i, i == selected, seg, fade),
+                // The thumb: only this rebuilds while it slides.
+                if (_to != null)
+                  AnimatedBuilder(
+                    animation: _anim,
+                    builder: (context, child) => PositionedDirectional(
+                      start: ChoiceBar.inset + _position! * seg,
+                      top: ChoiceBar.inset,
+                      width: seg - 2 * ChoiceBar.inset,
+                      height: ChoiceBar.height - 2 * ChoiceBar.inset,
+                      child: child!,
+                    ),
+                    child: KeyedSubtree(
+                      key: const ValueKey('choice-thumb'),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: TokColors.accent.withValues(alpha: 0.20),
+                          borderRadius: const BorderRadius.all(thumbRadius),
+                        ),
+                      ),
+                    ),
+                  ),
+                Row(
+                  children: [
+                    for (var i = 0; i < n; i++)
+                      _segment(context, palette, i, i == selected, seg, fade),
+                  ],
+                ),
               ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -210,22 +302,18 @@ class _ChoiceBarState<T> extends State<ChoiceBar<T>>
         inMutuallyExclusiveGroup: true,
         checked: selected,
         label: label,
-        onTap: () => _choose(i),
         container: true,
+        excludeSemantics: true,
         focusable: true,
-        focused: _focused == i,
-        child: Focus(
-          focusNode: _nodes[i],
-          includeSemantics: false,
-          onFocusChange: (f) => setState(() {
-            if (f) {
-              _focused = i;
-            } else if (_focused == i) {
-              _focused = null;
-            }
-          }),
-          onKeyEvent: (_, e) => _onKey(i, e),
-          child: MouseRegion(
+        focused: _focused && _cursor == i,
+        onTap: () {
+          _focusOn(i, click: true);
+          _choose(i);
+        },
+        onFocus: () => _focusOn(i, click: false),
+        child: Builder(
+          // The text style below reads the page's DefaultTextStyle.
+          builder: (context) => MouseRegion(
             cursor: SystemMouseCursors.click,
             onEnter: (_) => setState(() => _hovered = i),
             onExit: (_) => setState(() {
@@ -234,7 +322,11 @@ class _ChoiceBarState<T> extends State<ChoiceBar<T>>
             }),
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTapDown: (_) => setState(() => _pressed = i),
+              onTapDown: (_) {
+                setState(() => _pressed = i);
+                // Keyboard focus follows the click (no ring).
+                _focusOn(i, click: true);
+              },
               onTapCancel: () => setState(() => _pressed = null),
               onTap: () {
                 setState(() => _pressed = null);
@@ -279,7 +371,7 @@ class _ChoiceBarState<T> extends State<ChoiceBar<T>>
                           ),
                         ),
                       ),
-                      if (_focused == i)
+                      if (_focused && _ring && _cursor == i)
                         DecoratedBox(
                           key: const ValueKey('choice-focus'),
                           decoration: BoxDecoration(

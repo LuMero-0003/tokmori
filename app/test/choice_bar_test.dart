@@ -1,3 +1,12 @@
+import 'dart:ui'
+    show
+        CheckedState,
+        SemanticsAction,
+        SemanticsActionEvent,
+        SemanticsRole,
+        Tristate;
+
+import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +18,7 @@ class Host extends StatefulWidget {
   const Host({super.key, required this.choices, this.start = 0, this.log});
   final List<(int, String)> choices;
   final int start;
+
   final List<int>? log;
   @override
   State<Host> createState() => HostState();
@@ -35,11 +45,15 @@ Widget app(
   Widget child, {
   Brightness brightness = Brightness.light,
   bool reduced = false,
+  TextDirection direction = TextDirection.ltr,
 }) => MaterialApp(
   theme: tokTheme(brightness),
   home: MediaQuery(
     data: MediaQueryData(disableAnimations: reduced),
-    child: Scaffold(body: Center(child: child)),
+    child: Directionality(
+      textDirection: direction,
+      child: Scaffold(body: Center(child: child)),
+    ),
   ),
 );
 
@@ -119,52 +133,117 @@ void main() {
     expect(t.binding.hasScheduledFrame, isFalse);
   });
 
-  testWidgets('keyboard: Tab focuses with a ring, arrows move the choice, '
-      'Enter and Space select the focused segment', (t) async {
+  testWidgets('keyboard: one Tab stop entering on the chosen option, with '
+      'a ring; arrows (all four) move and choose, wrapping', (t) async {
     final log = <int>[];
-    await t.pumpWidget(app(Host(choices: three, log: log)));
+    final other = <int>[];
+    await t.pumpWidget(
+      app(
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Host(choices: three, start: 1, log: log),
+            Host(choices: two, log: other),
+          ],
+        ),
+      ),
+    );
     final ring = find.byKey(const ValueKey('choice-focus'));
     expect(ring, findsNothing);
     await t.sendKeyEvent(LogicalKeyboardKey.tab);
     await t.pumpAndSettle();
     expect(ring, findsOneWidget);
+    expect(
+      find.descendant(of: seg(1).first, matching: ring),
+      findsOneWidget,
+      reason: 'on the chosen option',
+    );
     final box = t.widget<DecoratedBox>(ring).decoration as BoxDecoration;
     expect((box.border! as Border).top.width, 2);
     expect((box.border! as Border).top.color, TokPalette.light.link);
+    for (final k in [
+      LogicalKeyboardKey.arrowRight, // 2
+      LogicalKeyboardKey.arrowRight, // wraps to 0
+      LogicalKeyboardKey.arrowLeft, // wraps to 2
+      LogicalKeyboardKey.arrowDown, // 0
+      LogicalKeyboardKey.arrowUp, // 2
+    ]) {
+      await t.sendKeyEvent(k);
+      await t.pumpAndSettle();
+    }
+    expect(log, [2, 0, 2, 0, 2]);
+    // Enter or Space on the chosen one: nothing new.
+    await t.sendKeyEvent(LogicalKeyboardKey.space);
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(log, [2, 0, 2, 0, 2]);
+    // The next Tab leaves the bar for the next bar's chosen option.
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pumpAndSettle();
+    expect(find.descendant(of: seg(0).last, matching: ring), findsOneWidget);
     await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await t.pumpAndSettle();
-    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-    await t.pumpAndSettle();
-    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-    await t.pumpAndSettle();
-    expect(log, [1, 2], reason: 'stops at the last');
-    await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
-    await t.pumpAndSettle();
-    expect(log, [1, 2, 1]);
-    // Tab to the next segment (focus only), then Enter / Space selects.
+    expect(other, [1]);
+    expect(log, hasLength(5));
+  });
+
+  testWidgets('Enter and Space choose the focused option (none chosen yet)', (
+    t,
+  ) async {
+    final log = <int>[];
+    await t.pumpWidget(
+      app(ChoiceBar<int>(choices: three, value: 9, onChanged: log.add)),
+    );
     await t.sendKeyEvent(LogicalKeyboardKey.tab);
     await t.pumpAndSettle();
     await t.sendKeyEvent(LogicalKeyboardKey.enter);
-    await t.pumpAndSettle();
-    expect(log, [1, 2, 1, 2]);
-    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-    await t.sendKeyEvent(LogicalKeyboardKey.tab);
-    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
-    await t.pumpAndSettle();
     await t.sendKeyEvent(LogicalKeyboardKey.space);
-    await t.pumpAndSettle();
-    expect(log, [1, 2, 1, 2, 1]);
+    expect(log, [0, 0]);
   });
 
-  testWidgets('semantics: a radio group, each with its label and state', (
-    t,
-  ) async {
+  testWidgets('a click moves keyboard focus to the clicked option, without '
+      'the keyboard ring', (t) async {
+    final log = <int>[];
+    await t.pumpWidget(app(Host(choices: three, log: log)));
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pumpAndSettle();
+    await t.tap(seg(2));
+    await t.pumpAndSettle();
+    expect(log, [2]);
+    expect(find.byKey(const ValueKey('choice-focus')), findsNothing);
+    // Space chooses the clicked option, not the one focused before.
+    await t.sendKeyEvent(LogicalKeyboardKey.space);
+    await t.pumpAndSettle();
+    expect(log, [2]);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await t.pumpAndSettle();
+    expect(log, [2, 0], reason: 'from the clicked option, wrapping');
+    expect(find.byKey(const ValueKey('choice-focus')), findsOneWidget);
+  });
+
+  testWidgets('semantics: one radio group, one node per option (label, '
+      'state, tap and focus actions), nothing duplicated', (t) async {
     final handle = t.ensureSemantics();
-    await t.pumpWidget(app(const Host(choices: two)));
+    final log = <int>[];
+    await t.pumpWidget(app(Host(choices: two, log: log)));
+    final group = t.getSemantics(bar);
+    expect(group.getSemanticsData().role, SemanticsRole.radioGroup);
+    final options = <SemanticsNode>[];
+    group.visitChildren((n) {
+      options.add(n);
+      return true;
+    });
+    expect(options, hasLength(2));
+    for (final o in options) {
+      var children = 0;
+      o.visitChildren((_) {
+        children++;
+        return true;
+      });
+      expect(children, 0, reason: 'no second tappable or label node');
+    }
     expect(
-      t.getSemantics(
-        find.descendant(of: seg(0), matching: find.byType(Focus)).first,
-      ),
+      options[0],
       isSemantics(
         label: '바탕화면에 붙이기',
         isInMutuallyExclusiveGroup: true,
@@ -172,20 +251,40 @@ void main() {
         isChecked: true,
         isFocusable: true,
         hasTapAction: true,
+        hasFocusAction: true,
       ),
     );
     expect(
-      t.getSemantics(
-        find.descendant(of: seg(1), matching: find.byType(Focus)).first,
-      ),
+      options[1],
       isSemantics(
         label: '항상 위',
         isInMutuallyExclusiveGroup: true,
         hasCheckedState: true,
         isChecked: false,
+        isFocusable: true,
         hasTapAction: true,
+        hasFocusAction: true,
       ),
     );
+    void act(SemanticsNode n, SemanticsAction a) =>
+        t.binding.performSemanticsAction(
+          SemanticsActionEvent(type: a, viewId: t.view.viewId, nodeId: n.id),
+        );
+    act(options[1], SemanticsAction.focus);
+    await t.pumpAndSettle();
+    final after = <SemanticsNode>[];
+    t.getSemantics(bar).visitChildren((n) {
+      after.add(n);
+      return true;
+    });
+    expect(
+      after[1].getSemanticsData().flagsCollection.isFocused,
+      Tristate.isTrue,
+      reason: 'the focus action puts keyboard focus on that option',
+    );
+    act(options[1], SemanticsAction.tap);
+    await t.pumpAndSettle();
+    expect(log, [1]);
     handle.dispose();
   });
 
@@ -235,5 +334,134 @@ void main() {
           .merge(selected.style);
       expect(style.color, palette.text);
     }
+  });
+
+  testWidgets('right to left: the thumb sits under the chosen label, arrows '
+      'follow the reading direction', (t) async {
+    final log = <int>[];
+    await t.pumpWidget(
+      app(
+        Host(choices: three, log: log),
+        direction: TextDirection.rtl,
+      ),
+    );
+    final b = t.getRect(bar);
+    expect(t.getRect(seg(0)).right, closeTo(b.right, 0.01));
+    expect(t.getRect(thumb).right, closeTo(b.right - ChoiceBar.inset, 0.01));
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await t.pumpAndSettle();
+    expect(log, [1]);
+    final r = t.getRect(thumb);
+    expect(r.center.dx, closeTo(t.getRect(seg(1)).center.dx, 0.01));
+  });
+
+  testWidgets('a value that is not an option: no thumb, nothing checked; '
+      'choosing one shows the thumb there at once', (t) async {
+    final handle = t.ensureSemantics();
+    var value = 7;
+    late StateSetter set;
+    await t.pumpWidget(
+      app(
+        StatefulBuilder(
+          builder: (context, s) {
+            set = s;
+            return ChoiceBar<int>(
+              choices: three,
+              value: value,
+              onChanged: (v) => set(() => value = v),
+            );
+          },
+        ),
+      ),
+    );
+    expect(thumb, findsNothing);
+    final group = t.getSemantics(bar);
+    group.visitChildren((n) {
+      expect(
+        n.getSemanticsData().flagsCollection.isChecked,
+        isNot(CheckedState.isTrue),
+      );
+      return true;
+    });
+    await t.tap(seg(0));
+    await t.pump();
+    expect(value, 0);
+    expect(thumbLeft(t), closeTo(ChoiceBar.inset, 0.01));
+    handle.dispose();
+  });
+
+  testWidgets('the contract: options, each value once', (t) async {
+    await t.pumpWidget(
+      app(ChoiceBar<int>(choices: const [], value: 0, onChanged: (_) {})),
+    );
+    expect(t.takeException(), isAssertionError);
+    await t.pumpWidget(
+      app(
+        ChoiceBar<int>(
+          choices: const [(0, 'a'), (0, 'b')],
+          value: 0,
+          onChanged: (_) {},
+        ),
+      ),
+    );
+    expect(t.takeException(), isAssertionError);
+  });
+
+  testWidgets('reduced motion turned on during a slide: it lands at once', (
+    t,
+  ) async {
+    await t.pumpWidget(app(const Host(choices: three)));
+    await t.tap(seg(2));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
+    final host = t.state<HostState>(find.byType(Host));
+    await t.pumpWidget(
+      app(Host(key: host.widget.key, choices: three), reduced: true),
+    );
+    await t.pump();
+    expect(thumbLeft(t), closeTo(ChoiceBar.inset + 2 * segW(3), 0.01));
+  });
+
+  testWidgets('a new choice during a slide carries on from where the thumb '
+      'is; just before 190 ms it has not arrived', (t) async {
+    await t.pumpWidget(app(const Host(choices: three)));
+    await t.tap(seg(2));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 185));
+    final end = ChoiceBar.inset + 2 * segW(3);
+    final late = thumbLeft(t);
+    expect(late, lessThan(end - 0.01));
+    expect(late, greaterThan(end - 2));
+    // Back to 0 from wherever it is.
+    t.state<HostState>(find.byType(Host)).set(0);
+    await t.pump();
+    expect(thumbLeft(t), closeTo(late, 0.5), reason: 'no jump');
+    await t.pump(const Duration(milliseconds: 95));
+    expect(thumbLeft(t), inExclusiveRange(ChoiceBar.inset, late));
+    await t.pumpAndSettle();
+    expect(thumbLeft(t), closeTo(ChoiceBar.inset, 0.01));
+  });
+
+  testWidgets('taps right beside each boundary and at the frame edges', (
+    t,
+  ) async {
+    final log = <int>[];
+    await t.pumpWidget(app(Host(choices: three, start: 1, log: log)));
+    final b = t.getRect(bar);
+    final w = segW(3);
+    Future<void> at(double x) async {
+      await t.tapAt(Offset(b.left + x, b.center.dy));
+      await t.pumpAndSettle();
+    }
+
+    await at(0.5);
+    await at(w - 0.5);
+    await at(w + 0.5);
+    await at(2 * w - 0.5);
+    await at(2 * w + 0.5);
+    await at(ChoiceBar.width - 0.5);
+    await at(1.5 * w);
+    expect(log, [0, 1, 2, 1]);
   });
 }
