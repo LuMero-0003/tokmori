@@ -372,7 +372,20 @@ void main() {
       expect(s.status, SnapshotStatus.needsLogin);
       expect(s.message, 'Codex를 한 번 실행해 주세요');
       expect(s.windows, previous.windows);
+      expect(s.failure, FailureReason.auth);
       expect(jsonEncode(s.toJson()), isNot(contains(secret)));
+    });
+
+    test('wham 429 -> rateLimited with Retry-After (review A1)', () async {
+      writeAuth();
+      final client = MockClient(
+        (_) async => http.Response('', 429, headers: {'retry-after': '40'}),
+      );
+      final run = fakeRunner([], (c) async => out('', exitCode: 1));
+      final s = await collector(client, run).collect(previous: previous);
+      expect(s.status, SnapshotStatus.stale);
+      expect(s.failure, FailureReason.rateLimited);
+      expect(s.retryAfter, const Duration(seconds: 40));
     });
 
     test('garbage stdout and wham 500 -> stale keeping previous', () async {
@@ -384,6 +397,7 @@ void main() {
       expect(s.windows, previous.windows);
       expect(s.fetchedAt, previous.fetchedAt);
       expect(s.plan, 'plus');
+      expect(s.failure, FailureReason.serverError);
     });
 
     test('CLI present but failing, auth file unreadable -> stale', () async {
@@ -402,6 +416,7 @@ void main() {
       final s = await collector(client, run).collect(previous: previous);
       expect(s.status, SnapshotStatus.error);
       expect(s.windows, previous.windows);
+      expect(s.failure, FailureReason.badResponse);
     });
 
     test('review #1: wham redirects are not followed; 302 -> stale', () async {

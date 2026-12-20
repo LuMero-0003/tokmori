@@ -187,4 +187,17 @@ void main() {
       '주간 · Fable',
     });
   });
+
+  test('review A1: a failed cycle writes no sample, also in grace', () {
+    final kept = staleFrom(
+      ProviderId.claude,
+      snap(5),
+      SnapshotStatus.stale,
+      'x',
+      t0,
+      failure: FailureReason.rateLimited,
+    ).copyWith(graceUntil: t0.add(const Duration(minutes: 5)));
+    expect(h.record(kept, t0), 0);
+    expect(Directory(h.dir).existsSync(), isFalse);
+  });
 }

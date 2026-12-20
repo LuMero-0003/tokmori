@@ -329,7 +329,10 @@ class DeepSeekCollector implements UsageCollector {
               ? null
               : parseDeepSeekBalance(res.body!);
           if (parsed == null || parsed.available && parsed.balances.isEmpty) {
-            return fail(SnapshotStatus.error, _msgUnreadable);
+            return fail(
+              SnapshotStatus.error,
+              _msgUnreadable,
+            ).copyWith(failure: FailureReason.badResponse);
           }
           return ProviderSnapshot(
             provider: id,
@@ -342,7 +345,10 @@ class DeepSeekCollector implements UsageCollector {
             balanceAvailable: parsed.available,
           );
         case 401:
-          return fail(SnapshotStatus.rejected, _msgRejected);
+          return fail(
+            SnapshotStatus.rejected,
+            _msgRejected,
+          ).copyWith(failure: FailureReason.auth);
         case 402:
           return ProviderSnapshot(
             provider: id,
@@ -353,7 +359,13 @@ class DeepSeekCollector implements UsageCollector {
             balanceAvailable: false,
           );
         default:
-          return fail(SnapshotStatus.stale, _msgRetry);
+          final failure = failureOfHttp(res.statusCode, res.failure);
+          return fail(SnapshotStatus.stale, _msgRetry).copyWith(
+            failure: failure,
+            retryAfter: failure == FailureReason.rateLimited
+                ? res.retryAfter
+                : null,
+          );
       }
     } on Object {
       // Never throw, never pass on an error text (it could hold anything).

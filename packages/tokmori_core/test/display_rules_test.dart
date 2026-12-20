@@ -117,6 +117,37 @@ void main() {
     });
   });
 
+  group('inGrace / showsStale (review A1)', () {
+    final t = DateTime.utc(2026, 12, 18, 12);
+    final failed =
+        snap(ProviderId.claude, [
+          w('5h', 10, d: h5),
+        ], status: SnapshotStatus.stale).copyWith(
+          failure: FailureReason.rateLimited,
+          graceUntil: t.add(const Duration(minutes: 5)),
+        );
+
+    test('recent values after a passing failure show as current', () {
+      expect(inGrace(failed, t), isTrue);
+      expect(showsStale(failed, t), isFalse);
+    });
+
+    test('past the grace they show as old', () {
+      final later = t.add(const Duration(minutes: 5));
+      expect(inGrace(failed, later), isFalse);
+      expect(showsStale(failed, later), isTrue);
+    });
+
+    test('no grace without values, without graceUntil, or when ok', () {
+      expect(inGrace(failed.copyWith(windows: const []), t), isFalse);
+      expect(inGrace(failed.copyWith(graceUntil: null), t), isFalse);
+      expect(showsStale(failed.copyWith(graceUntil: null), t), isTrue);
+      final ok = failed.copyWith(status: SnapshotStatus.ok);
+      expect(inGrace(ok, t), isFalse);
+      expect(showsStale(ok, t), isFalse);
+    });
+  });
+
   group('moriStageFor', () {
     MoriStage stageAt(double pct) => moriStageFor([
       snap(ProviderId.claude, [w('5h', pct, d: h5)]),

@@ -251,6 +251,7 @@ void main() {
       final s = await collector(run, candidates: ['agy', 'b']).collect();
       expect(s.status, SnapshotStatus.notInstalled);
       expect(s.message, 'Antigravity CLI(agy)를 설치해 주세요');
+      expect(s.failure, FailureReason.cliMissing);
     });
 
     test(
@@ -334,6 +335,7 @@ void main() {
       expect(s.status, SnapshotStatus.stale);
       expect(s.windows, previous.windows);
       expect(s.fetchedAt, previous.fetchedAt);
+      expect(s.failure, FailureReason.cliTimeout);
     });
 
     test('login hint and no groups -> needsLogin', () async {

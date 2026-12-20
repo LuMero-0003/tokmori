@@ -677,6 +677,130 @@ void main() {
       expect(s.status, isNot(SnapshotStatus.ok));
     });
   });
+
+  group('failure reasons (review A1)', () {
+    Future<ProviderSnapshot> answering(
+      http.Response Function() r, {
+      ProviderSnapshot? prev,
+    }) {
+      writeCreds(token1);
+      return collector(
+        MockClient((_) async => r()),
+        neverRun,
+      ).collect(previous: prev);
+    }
+
+    test('429 with Retry-After: rateLimited, values kept', () async {
+      final s = await answering(
+        () => http.Response('', 429, headers: {'retry-after': '30'}),
+        prev: previous,
+      );
+      expect(s.status, SnapshotStatus.stale);
+      expect(s.failure, FailureReason.rateLimited);
+      expect(s.retryAfter, const Duration(seconds: 30));
+      expect(s.windows, previous.windows);
+      expect(s.fetchedAt, previous.fetchedAt);
+    });
+
+    test('429 with Retry-After 0: rateLimited without a delay', () async {
+      final s = await answering(
+        () => http.Response('', 429, headers: {'retry-after': '0'}),
+      );
+      expect(s.failure, FailureReason.rateLimited);
+      expect(s.retryAfter, isNull);
+    });
+
+    test('5xx: serverError', () async {
+      for (final code in [500, 502, 503]) {
+        final s = await answering(() => http.Response('', code));
+        expect(s.failure, FailureReason.serverError, reason: '$code');
+      }
+    });
+
+    test('bad JSON or no readable window: badResponse', () async {
+      expect(
+        (await answering(() => http.Response('not json', 200))).failure,
+        FailureReason.badResponse,
+      );
+      expect(
+        (await answering(() => http.Response('{"five_hour":null}', 200)))
+            .failure,
+        FailureReason.badResponse,
+      );
+    });
+
+    test('another 4xx or a redirect: unknown', () async {
+      expect(
+        (await answering(() => http.Response('', 404))).failure,
+        FailureReason.unknown,
+      );
+    });
+
+    test('connection error: network; hanging request: timeout', () async {
+      writeCreds(token1);
+      final net = await collector(
+        MockClient((_) async => throw http.ClientException('x')),
+        neverRun,
+      ).collect();
+      expect(net.failure, FailureReason.network);
+      final slow = await collector(
+        HangingClient(),
+        neverRun,
+        httpTimeout: const Duration(milliseconds: 50),
+      ).collect();
+      expect(slow.failure, FailureReason.timeout);
+    });
+
+    test('no credentials: auth', () async {
+      final s = await collector(noHttp(), neverRun).collect();
+      expect(s.failure, FailureReason.auth);
+    });
+
+    test('401 and no CLI: cliMissing', () async {
+      writeCreds(token1);
+      final s = await collector(
+        MockClient((_) async => http.Response('', 401)),
+        fakeRunner([], (c) async => throw ExecutableNotFound('claude')),
+      ).collect(previous: previous);
+      expect(s.failure, FailureReason.cliMissing);
+    });
+
+    test('401 and the CLI timed out: cliTimeout', () async {
+      writeCreds(token1);
+      final s = await collector(
+        MockClient((_) async => http.Response('', 401)),
+        fakeRunner([], (c) async => out('', exitCode: -1, timedOut: true)),
+      ).collect(previous: previous);
+      expect(s.failure, FailureReason.cliTimeout);
+    });
+
+    test('401 again after the CLI ran: auth', () async {
+      final s = await refreshFlow(
+        () => MockClient((_) async => http.Response('', 401)),
+        cli: out('', exitCode: 1),
+      );
+      expect(s.failure, FailureReason.auth);
+    });
+
+    test('401, CLI ok, retry 429: rateLimited', () async {
+      final s = await refreshFlow(
+        () => MockClient(
+          (_) async => http.Response('', 429, headers: {'retry-after': '12'}),
+        ),
+        cli: out('{"result":"nothing useful"}'),
+      );
+      expect(s.failure, FailureReason.rateLimited);
+      expect(s.retryAfter, const Duration(seconds: 12));
+    });
+
+    test('success clears the reason', () async {
+      final s = await answering(
+        () => http.Response(fixture('claude_usage.json'), 200),
+      );
+      expect(s.status, SnapshotStatus.ok);
+      expect(s.failure, isNull);
+    });
+  });
 }
 
 /// Routes each request to a client chosen per request and records the

@@ -199,9 +199,74 @@ class StatusCopy {
   String toString() => detail.isEmpty ? title : '$title · $detail';
 }
 
-/// Null for a fresh snapshot with limits (or a balance that suffices).
+/// What went wrong for [reason] (title) and what happens next or what to
+/// do (detail). The only place failure wording comes from.
+StatusCopy failureCopy(FailureReason reason, ProviderId p) {
+  final tool = providerTool(p);
+  return switch (reason) {
+    FailureReason.rateLimited => const StatusCopy(
+      '요청이 잠시 제한됐어요',
+      '잠시 후 자동으로 다시 시도해요',
+      Icons.hourglass_top_rounded,
+    ),
+    FailureReason.network => const StatusCopy(
+      '인터넷에 연결할 수 없어요',
+      '연결되면 자동으로 다시 시도해요',
+      Icons.wifi_off_rounded,
+    ),
+    FailureReason.timeout => const StatusCopy(
+      '응답이 너무 늦어요',
+      '잠시 후 자동으로 다시 시도해요',
+      Icons.timer_outlined,
+    ),
+    FailureReason.serverError => StatusCopy(
+      '${providerName(p)} 서버에 문제가 있어요',
+      '잠시 후 자동으로 다시 시도해요',
+      Icons.cloud_off_rounded,
+    ),
+    FailureReason.badResponse => const StatusCopy(
+      '응답을 읽지 못했어요',
+      '토큰모리 업데이트를 확인해 주세요',
+      Icons.error_outline_rounded,
+    ),
+    FailureReason.auth => StatusCopy('로그인이 만료됐어요', switch (p) {
+      ProviderId.claude => 'Claude Code를 한 번 실행해 주세요',
+      ProviderId.codex => 'Codex를 한 번 실행해 주세요',
+      ProviderId.antigravity => 'agy를 실행해 로그인해 주세요',
+      ProviderId.deepseek || ProviderId.opencodeGo => '설정에서 키를 확인해 주세요',
+    }, Icons.login_rounded),
+    FailureReason.cliMissing => StatusCopy(
+      '$tool를 찾지 못했어요',
+      '$tool를 설치해 주세요',
+      Icons.download_rounded,
+    ),
+    FailureReason.cliTimeout => StatusCopy(
+      '$tool가 응답하지 않아요',
+      '$tool를 한 번 실행해 확인해 주세요',
+      Icons.timer_outlined,
+    ),
+    FailureReason.unknown => const StatusCopy(
+      '갱신하지 못했어요',
+      '새로고침해 주세요',
+      Icons.history_rounded,
+    ),
+  };
+}
+
+/// The quiet line a card shows while [s]'s values are kept through a
+/// passing failure (see `inGrace`): what happens next. Null otherwise.
+String? graceHint(ProviderSnapshot s, DateTime now) {
+  final f = s.failure;
+  if (f == null || !inGrace(s, now)) return null;
+  return failureCopy(f, s.provider).detail;
+}
+
+/// Null for a fresh snapshot with limits (or a balance that suffices), and
+/// for values kept through a passing failure while they are recent.
 StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
   final cached = s.hasValues;
+  if (inGrace(s, now)) return null;
+  final failure = s.failure;
   if (s.status == SnapshotStatus.ok) {
     if (s.balanceAvailable == false) return _lowBalance;
     return cached
@@ -242,6 +307,9 @@ StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
       'API 키를 확인해 주세요',
       Icons.key_off_rounded,
     ),
+    SnapshotStatus.stale || SnapshotStatus.error
+        when failure != null && failure != FailureReason.unknown =>
+      failureCopy(failure, s.provider),
     SnapshotStatus.stale
         when s.provider == ProviderId.deepseek ||
             s.provider == ProviderId.opencodeGo =>
@@ -259,16 +327,16 @@ StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
       '새로고침해 주세요',
       Icons.error_outline_rounded,
     ),
-    _ => StatusCopy('갱신하지 못했어요', _runHint(s) ?? '', Icons.history_rounded),
+    _ => const StatusCopy('갱신하지 못했어요', '', Icons.history_rounded),
   };
   if (!cached) return reason;
   // Last good values stay on the ring (grey); say how old and why.
-  final why = s.status == SnapshotStatus.stale
-      ? (s.provider == ProviderId.deepseek ||
-                s.provider == ProviderId.opencodeGo
-            ? reason.detail
-            : _runHint(s) ?? '')
-      : reason.toString();
+  final known = failure != null && failure != FailureReason.unknown;
+  final why = s.status != SnapshotStatus.stale || known
+      ? reason.toString()
+      : s.provider == ProviderId.deepseek || s.provider == ProviderId.opencodeGo
+      ? reason.detail
+      : '';
   return StatusCopy(
     '이전 값 · ${updatedAgoText(s.fetchedAt, now)}',
     why,
@@ -301,13 +369,6 @@ const _lowBalance = StatusCopy(
   '충전하면 다시 쓸 수 있어요',
   Icons.savings_outlined,
 );
-
-/// The collector's "run the CLI once" hint, the one message worth keeping.
-String? _runHint(ProviderSnapshot s) {
-  final m = s.message;
-  if (m == null || !m.contains('실행해')) return null;
-  return m;
-}
 
 /// One line for a snapshot without fresh values (tray tooltip).
 String statusText(ProviderSnapshot s) =>

@@ -4,14 +4,16 @@ import 'provider_meta.dart';
 import 'usage_ring.dart';
 
 /// One tray tooltip line: "Claude 5시간 42% · 주간 55%", shortest window
-/// first.
-String providerLine(ProviderSnapshot s) {
+/// first; "(오래된 값)" when the values show as old at [now] (default: the
+/// current time).
+String providerLine(ProviderSnapshot s, {DateTime? now}) {
+  final at = now ?? DateTime.now().toUtc();
+  final stale = showsStale(s, at) ? ' (오래된 값)' : '';
   if (s.balances.isNotEmpty) {
     final parts = [
       for (final b in s.balances) balanceAmount(b.currency, b.total),
     ].join(' · ');
     final low = s.balanceAvailable == false ? ' · 잔액 부족' : '';
-    final stale = s.status == SnapshotStatus.ok ? '' : ' (오래된 값)';
     return '${providerName(s.provider)} $parts$low$stale';
   }
   final sel = selectRings(s.windows);
@@ -25,7 +27,6 @@ String providerLine(ProviderSnapshot s) {
   ];
   final name = providerName(s.provider);
   if (parts.isEmpty) return '$name: ${statusText(s)}';
-  final stale = s.status == SnapshotStatus.ok ? '' : ' (오래된 값)';
   return '$name ${parts.join(' · ')}$stale';
 }
 
@@ -56,8 +57,9 @@ String _shortLine(ProviderSnapshot s) {
 /// its first window, or left out ("외 N개" says how many).
 String trayTooltip(
   Map<ProviderId, ProviderSnapshot> snaps,
-  List<ProviderId> visible,
-) {
+  List<ProviderId> visible, {
+  DateTime? now,
+}) {
   final shown = [for (final id in visible) ?snaps[id]];
   final order = [for (var i = 0; i < shown.length; i++) i]
     ..sort((a, b) {
@@ -74,7 +76,7 @@ String trayTooltip(
     // Room for "외 N개" when more lines may follow.
     final reserve = left > 0 ? 6 : 0;
     String? line;
-    for (final candidate in [providerLine(s), _shortLine(s)]) {
+    for (final candidate in [providerLine(s, now: now), _shortLine(s)]) {
       if (fits(candidate, reserve: reserve)) {
         line = candidate;
         break;

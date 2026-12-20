@@ -47,7 +47,7 @@ String moriSummary(
   final parts = [
     '${providerName(best.provider)} ${top.label} $pct '
         '${showRemaining ? '남음' : '사용'}',
-    if (best.status != SnapshotStatus.ok) '이전 값',
+    if (showsStale(best, now)) '이전 값',
   ];
   final left = formatCountdown(top.resetAt, now);
   if (left == resetSoonText) {

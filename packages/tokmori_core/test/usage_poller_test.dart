@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:test/test.dart';
 import 'package:tokmori_core/tokmori_core.dart';
@@ -485,4 +486,193 @@ void main() {
       poller.stop();
     });
   });
+
+  group('transient failures (review A1)', () {
+    ProviderSnapshot limited(
+      ProviderSnapshot? prev, {
+      Duration? retryAfter,
+      FailureReason failure = FailureReason.rateLimited,
+    }) => staleFrom(
+      ProviderId.claude,
+      prev,
+      SnapshotStatus.stale,
+      'x',
+      DateTime.utc(2026, 12, 18, 12, 5),
+      failure: failure,
+      retryAfter: retryAfter,
+    );
+
+    test('transientRetryDelay: 20-40 s, growing, capped at the interval', () {
+      const i = Duration(minutes: 5);
+      Duration d(int n, double r, {Duration? after, Duration? interval}) =>
+          transientRetryDelay(
+            attempt: n,
+            interval: interval ?? i,
+            retryAfter: after,
+            random: _FixedRandom(r),
+          );
+      expect(d(1, 0), const Duration(seconds: 20));
+      expect(d(1, 0.999), lessThanOrEqualTo(const Duration(seconds: 40)));
+      expect(d(2, 0), const Duration(seconds: 40));
+      expect(d(3, 0.5), const Duration(seconds: 120));
+      expect(d(9, 0.5), i);
+      // Never tighter than the floor, even with a short interval.
+      expect(
+        d(3, 0, interval: const Duration(seconds: 10)),
+        const Duration(seconds: 20),
+      );
+      // Retry-After is honoured, also past the interval.
+      expect(
+        d(1, 0, after: const Duration(seconds: 90)),
+        const Duration(seconds: 90),
+      );
+      expect(
+        d(1, 0, after: const Duration(minutes: 9)),
+        const Duration(minutes: 9),
+      );
+      expect(
+        d(1, 0, after: const Duration(seconds: 3)),
+        const Duration(seconds: 20),
+      );
+    });
+
+    test('graceFor: 3 x the interval, at least 5 minutes', () {
+      expect(graceFor(const Duration(minutes: 1)), const Duration(minutes: 5));
+      expect(graceFor(const Duration(minutes: 5)), const Duration(minutes: 15));
+    });
+
+    test('200 -> 429 -> 200: retried soon, values kept in grace, then '
+        'cleared', () async {
+      final good = okSnap(ProviderId.claude, 30);
+      var n = 0;
+      final c = FakeCollector(ProviderId.claude, (prev) async {
+        n++;
+        return n == 2 ? limited(prev) : good;
+      });
+      final poller = UsagePoller(
+        collectors: [c],
+        interval: const Duration(seconds: 5),
+        retryFloor: const Duration(milliseconds: 30),
+        random: _FixedRandom(0),
+      );
+      final seen = <ProviderSnapshot>[];
+      final sub = poller.stream.listen((m) => seen.add(m[ProviderId.claude]!));
+      await poller.refreshNow();
+      poller.start();
+      await poller.refreshNow();
+      // Not the 10 s exponential backoff: the retry comes after ~30 ms.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      poller.stop();
+      expect(n, greaterThanOrEqualTo(3));
+      final failed = seen.firstWhere((s) => s.failure != null);
+      expect(failed.failure, FailureReason.rateLimited);
+      expect(failed.windows, good.windows);
+      expect(failed.graceUntil, good.fetchedAt.add(const Duration(minutes: 5)));
+      final last = poller.current[ProviderId.claude]!;
+      expect(last.status, SnapshotStatus.ok);
+      expect(last.failure, isNull);
+      expect(last.graceUntil, isNull);
+      await sub.cancel();
+    });
+
+    test('Retry-After is honoured', () async {
+      final c = FakeCollector(
+        ProviderId.claude,
+        (prev) async =>
+            limited(prev, retryAfter: const Duration(milliseconds: 250)),
+      );
+      final poller = UsagePoller(
+        collectors: [c],
+        interval: const Duration(seconds: 5),
+        retryFloor: const Duration(milliseconds: 10),
+      );
+      poller.start();
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(c.calls, 1);
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      poller.stop();
+      expect(c.calls, 2);
+    });
+
+    test(
+      'a manual refresh during a rate-limit cooldown sends nothing',
+      () async {
+        final c = FakeCollector(
+          ProviderId.claude,
+          (prev) async =>
+              limited(prev, retryAfter: const Duration(milliseconds: 200)),
+        );
+        final poller = UsagePoller(
+          collectors: [c],
+          interval: const Duration(seconds: 5),
+          retryFloor: const Duration(milliseconds: 10),
+        );
+        await poller.refreshNow();
+        expect(c.calls, 1);
+        expect(poller.coolingDown(ProviderId.claude), isTrue);
+        await poller.refreshOne(ProviderId.claude);
+        await poller.refreshNow();
+        expect(c.calls, 1);
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        expect(poller.coolingDown(ProviderId.claude), isFalse);
+        await poller.refreshOne(ProviderId.claude);
+        expect(c.calls, 2);
+      },
+    );
+
+    test('network failures are retried soon but a manual refresh goes '
+        'through', () async {
+      final c = FakeCollector(
+        ProviderId.claude,
+        (prev) async => limited(prev, failure: FailureReason.network),
+      );
+      final poller = UsagePoller(collectors: [c]);
+      await poller.refreshNow();
+      expect(poller.coolingDown(ProviderId.claude), isFalse);
+      await poller.refreshOne(ProviderId.claude);
+      expect(c.calls, 2);
+    });
+
+    test('no grace without values or for a lasting failure', () async {
+      var failure = FailureReason.rateLimited;
+      final c = FakeCollector(
+        ProviderId.claude,
+        (prev) async => limited(prev, failure: failure),
+      );
+      final poller = UsagePoller(collectors: [c]);
+      await poller.refreshNow();
+      expect(poller.current[ProviderId.claude]!.graceUntil, isNull);
+      final withValues = UsagePoller(
+        collectors: [c],
+        initial: {ProviderId.claude: okSnap(ProviderId.claude, 1)},
+      );
+      failure = FailureReason.badResponse;
+      await withValues.refreshNow();
+      expect(withValues.current[ProviderId.claude]!.graceUntil, isNull);
+    });
+
+    test('a collection timeout counts as a timeout', () async {
+      final c = FakeCollector(
+        ProviderId.claude,
+        (_) => Completer<ProviderSnapshot>().future,
+      );
+      final poller = UsagePoller(
+        collectors: [c],
+        collectTimeout: const Duration(milliseconds: 20),
+      );
+      await poller.refreshNow();
+      expect(poller.current[ProviderId.claude]!.failure, FailureReason.timeout);
+    });
+  });
+}
+
+class _FixedRandom implements math.Random {
+  _FixedRandom(this.value);
+  final double value;
+  @override
+  double nextDouble() => value;
+  @override
+  int nextInt(int max) => (value * max).floor();
+  @override
+  bool nextBool() => value >= 0.5;
 }

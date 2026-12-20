@@ -59,8 +59,11 @@ class AntigravityCollector implements UsageCollector {
     ProviderSnapshot? previous,
     DateTime now,
   ) async {
-    ProviderSnapshot fail(SnapshotStatus status, String message) =>
-        staleFrom(id, previous, status, message, now);
+    ProviderSnapshot fail(
+      SnapshotStatus status,
+      String message,
+      FailureReason failure,
+    ) => staleFrom(id, previous, status, message, now, failure: failure);
 
     final candidates = executableCandidates ?? defaultAgyCandidates();
     String? exe;
@@ -81,9 +84,15 @@ class AntigravityCollector implements UsageCollector {
       }
     }
     if (exe == null || first == null) {
-      return fail(SnapshotStatus.notInstalled, _msgNotInstalled);
+      return fail(
+        SnapshotStatus.notInstalled,
+        _msgNotInstalled,
+        FailureReason.cliMissing,
+      );
     }
-    if (first.timedOut) return fail(SnapshotStatus.stale, _msgFailed);
+    if (first.timedOut) {
+      return fail(SnapshotStatus.stale, _msgFailed, FailureReason.cliTimeout);
+    }
 
     var output = first;
     var json = first.exitCode == 0 ? _decode(first.stdout) : null;
@@ -95,7 +104,9 @@ class AntigravityCollector implements UsageCollector {
         environment: _env,
         workingDirectory: Directory.systemTemp.path,
       );
-      if (output.timedOut) return fail(SnapshotStatus.stale, _msgFailed);
+      if (output.timedOut) {
+        return fail(SnapshotStatus.stale, _msgFailed, FailureReason.cliTimeout);
+      }
       // A failed run's output is only used for the login hint below.
       json = output.exitCode == 0 ? _decode(output.stdout) : null;
     }
@@ -105,11 +116,13 @@ class AntigravityCollector implements UsageCollector {
           '${first.stdout}\n${first.stderr}\n'
           '${output.stdout}\n${output.stderr}';
       return _loginHint.hasMatch(text)
-          ? fail(SnapshotStatus.needsLogin, _msgLogin)
-          : fail(SnapshotStatus.stale, _msgFailed);
+          ? fail(SnapshotStatus.needsLogin, _msgLogin, FailureReason.auth)
+          : fail(SnapshotStatus.stale, _msgFailed, FailureReason.unknown);
     }
     final windows = parseAgyUsage(json);
-    if (windows.isEmpty) return fail(SnapshotStatus.error, _msgFailed);
+    if (windows.isEmpty) {
+      return fail(SnapshotStatus.error, _msgFailed, FailureReason.badResponse);
+    }
     return ProviderSnapshot(
       provider: id,
       windows: windows,

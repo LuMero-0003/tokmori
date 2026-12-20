@@ -4,6 +4,45 @@ enum ProviderId { claude, codex, antigravity, deepseek, opencodeGo }
 /// with 401).
 enum SnapshotStatus { ok, stale, needsLogin, notInstalled, error, rejected }
 
+/// Why the latest collection failed, kept apart from [SnapshotStatus]
+/// (which says what the values are worth). Set by the collectors; the
+/// app decides retries and wording from it, never from message text.
+enum FailureReason {
+  /// The provider answered 429.
+  rateLimited,
+
+  /// No connection (DNS, refused, reset).
+  network,
+
+  /// The request or the collection ran out of time.
+  timeout,
+
+  /// The provider answered 5xx.
+  serverError,
+
+  /// An answer that could not be read (bad JSON, no known window).
+  badResponse,
+
+  /// The sign-in or key was refused or is missing.
+  auth,
+
+  /// The provider's CLI is not installed.
+  cliMissing,
+
+  /// The provider's CLI did not answer in time.
+  cliTimeout,
+
+  unknown;
+
+  /// Failures that usually pass by themselves: retried soon, and recent
+  /// values stay on screen as current meanwhile.
+  bool get transient =>
+      this == rateLimited ||
+      this == network ||
+      this == timeout ||
+      this == serverError;
+}
+
 enum MoriStage { calm, puffed, bursting, asleep }
 
 enum UsageLevel { low, mid, high, stale }
@@ -241,6 +280,18 @@ class ProviderSnapshot {
   /// a balance-type provider.
   final bool? balanceAvailable;
 
+  /// Why the latest collection failed; null after a success.
+  final FailureReason? failure;
+
+  /// The provider's Retry-After with a [FailureReason.rateLimited]
+  /// failure, when it gave a positive one.
+  final Duration? retryAfter;
+
+  /// UTC. Set by the poller on a [FailureReason.transient] failure that
+  /// kept values: until then the values still show as current (see
+  /// `inGrace`).
+  final DateTime? graceUntil;
+
   ProviderSnapshot({
     required this.provider,
     this.plan,
@@ -250,14 +301,19 @@ class ProviderSnapshot {
     this.message,
     List<Balance> balances = const [],
     this.balanceAvailable,
+    this.failure,
+    this.retryAfter,
+    DateTime? graceUntil,
   }) : windows = List.unmodifiable(windows),
        balances = List.unmodifiable(balances),
-       fetchedAt = fetchedAt.toUtc();
+       fetchedAt = fetchedAt.toUtc(),
+       graceUntil = graceUntil?.toUtc();
 
   /// Something to show: limits or a balance.
   bool get hasValues => windows.isNotEmpty || balances.isNotEmpty;
 
-  /// Pass `null` explicitly to clear [plan] or [message].
+  /// Pass `null` explicitly to clear [plan], [message], [failure],
+  /// [retryAfter] or [graceUntil].
   ProviderSnapshot copyWith({
     ProviderId? provider,
     Object? plan = _unset,
@@ -267,6 +323,9 @@ class ProviderSnapshot {
     Object? message = _unset,
     List<Balance>? balances,
     Object? balanceAvailable = _unset,
+    Object? failure = _unset,
+    Object? retryAfter = _unset,
+    Object? graceUntil = _unset,
   }) => ProviderSnapshot(
     provider: provider ?? this.provider,
     plan: identical(plan, _unset) ? this.plan : plan as String?,
@@ -278,6 +337,15 @@ class ProviderSnapshot {
     balanceAvailable: identical(balanceAvailable, _unset)
         ? this.balanceAvailable
         : balanceAvailable as bool?,
+    failure: identical(failure, _unset)
+        ? this.failure
+        : failure as FailureReason?,
+    retryAfter: identical(retryAfter, _unset)
+        ? this.retryAfter
+        : retryAfter as Duration?,
+    graceUntil: identical(graceUntil, _unset)
+        ? this.graceUntil
+        : graceUntil as DateTime?,
   );
 
   Map<String, dynamic> toJson() => {
@@ -289,6 +357,7 @@ class ProviderSnapshot {
     if (message != null) 'message': message,
     if (balances.isNotEmpty) 'balances': [for (final b in balances) b.toJson()],
     if (balanceAvailable != null) 'balanceAvailable': balanceAvailable,
+    if (failure != null) 'failure': failure!.name,
   };
 
   /// Throws [FormatException] when required keys are missing or mistyped.
@@ -301,6 +370,7 @@ class ProviderSnapshot {
     final message = json['message'];
     final balances = json['balances'];
     final available = json['balanceAvailable'];
+    final failure = FailureReason.values.asNameMap()[json['failure']];
     if (provider == null ||
         status == null ||
         windows is! List ||
@@ -329,6 +399,7 @@ class ProviderSnapshot {
               throw const FormatException('Invalid Balance JSON'),
       ],
       balanceAvailable: available is bool ? available : null,
+      failure: failure,
     );
   }
 
@@ -342,7 +413,10 @@ class ProviderSnapshot {
       other.status == status &&
       other.message == message &&
       _listEquals(other.balances, balances) &&
-      other.balanceAvailable == balanceAvailable;
+      other.balanceAvailable == balanceAvailable &&
+      other.failure == failure &&
+      other.retryAfter == retryAfter &&
+      other.graceUntil == graceUntil;
 
   @override
   int get hashCode => Object.hash(
@@ -354,12 +428,16 @@ class ProviderSnapshot {
     message,
     Object.hashAll(balances),
     balanceAvailable,
+    failure,
+    retryAfter,
+    graceUntil,
   );
 
   @override
   String toString() =>
       'ProviderSnapshot(${provider.name}, ${status.name}, plan: $plan, '
-      'windows: $windows, balances: $balances, fetchedAt: $fetchedAt)';
+      'windows: $windows, balances: $balances, fetchedAt: $fetchedAt'
+      '${failure == null ? '' : ', failure: ${failure!.name}'})';
 }
 
 bool _listEquals<T>(List<T> a, List<T> b) {

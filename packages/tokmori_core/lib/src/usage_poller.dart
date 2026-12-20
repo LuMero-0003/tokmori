@@ -15,6 +15,39 @@ Duration backoffDelay(Duration interval, int failures) {
   return d > cap ? cap : d;
 }
 
+/// The shortest retry after a transient failure (see
+/// [transientRetryDelay]).
+const transientRetryFloor = Duration(seconds: 20);
+
+/// How long values stay "current" after a transient failure:
+/// `max(3 x interval, 5 min)` from their own `fetchedAt`.
+Duration graceFor(Duration interval) {
+  final three = interval * 3;
+  const least = Duration(minutes: 5);
+  return three > least ? three : least;
+}
+
+/// The wait before retrying after the [attempt]th transient failure in a
+/// row (1 = the first): a positive [retryAfter] as given (never under
+/// [floor]); otherwise `floor x 2^(attempt-1)` plus up to as much again at
+/// random (20-40 s, 40-80 s, ...), capped at [interval] but never under
+/// [floor].
+Duration transientRetryDelay({
+  required int attempt,
+  required Duration interval,
+  Duration? retryAfter,
+  required math.Random random,
+  Duration floor = transientRetryFloor,
+}) {
+  if (retryAfter != null && retryAfter > Duration.zero) {
+    return retryAfter > floor ? retryAfter : floor;
+  }
+  final base = floor * math.pow(2, math.min(math.max(attempt, 1) - 1, 20));
+  final d = base + base * random.nextDouble();
+  final capped = d > interval ? interval : d;
+  return capped < floor ? floor : capped;
+}
+
 /// Runs the collectors on an interval and publishes their snapshots.
 class UsagePoller {
   final Map<ProviderId, UsageCollector> _collectors;
@@ -33,6 +66,17 @@ class UsagePoller {
   final Map<ProviderId, int> _failures = {};
   final Map<ProviderId, Duration> _lastDone = {};
 
+  /// Transient failures in a row, and when (monotonic) such a provider is
+  /// tried again; [_cooldownUntil] only for a rate limit, which a manual
+  /// refresh also waits for.
+  final Map<ProviderId, int> _transient = {};
+  final Map<ProviderId, Duration> _retryAt = {};
+  final Map<ProviderId, Duration> _cooldownUntil = {};
+  final math.Random _random;
+
+  /// The least wait after a transient failure (tests shorten it).
+  final Duration retryFloor;
+
   /// Bumped when a provider is disabled, so a fetch started before that is
   /// never adopted after it is enabled again.
   final Map<ProviderId, int> _generation = {};
@@ -50,8 +94,11 @@ class UsagePoller {
     Map<ProviderId, ProviderSnapshot>? initial,
     this.collectTimeout = const Duration(minutes: 3),
     DateTime Function()? clock,
+    math.Random? random,
+    this.retryFloor = transientRetryFloor,
   }) : _collectors = {for (final c in collectors) c.id: c},
        _clock = clock ?? DateTime.now,
+       _random = random ?? math.Random(),
        _current = {...?initial},
        _enabled = {for (final c in collectors) c.id};
 
@@ -71,15 +118,41 @@ class UsagePoller {
   }
 
   /// Collects every enabled provider now. A provider already being collected
-  /// is not started again; concurrent calls share the in-flight work.
-  Future<void> refreshNow() =>
-      Future.wait([for (final id in _enabledIds()) _collectOne(id)]);
+  /// is not started again; concurrent calls share the in-flight work. A
+  /// provider cooling down after a rate limit ([coolingDown]) is skipped:
+  /// it is asked when the cooldown ends.
+  Future<void> refreshNow() => Future.wait([
+    for (final id in _enabledIds())
+      if (!coolingDown(id)) _collectOne(id),
+  ]);
 
-  /// Collects [id] now (a manual retry: its backoff does not apply). Shares
-  /// a collection of [id] already in flight, also one a [refreshNow]
-  /// started; does nothing for a provider that is not enabled.
+  /// Collects [id] now (a manual retry: its backoff does not apply, a rate
+  /// limit cooldown does). Shares a collection of [id] already in flight,
+  /// also one a [refreshNow] started; does nothing for a provider that is
+  /// not enabled.
   Future<void> refreshOne(ProviderId id) =>
-      _enabled.contains(id) ? _collectOne(id) : Future<void>.value();
+      _enabled.contains(id) && !coolingDown(id)
+      ? _collectOne(id)
+      : Future<void>.value();
+
+  /// True while [id] waits out a rate limit: no request is sent before
+  /// [nextAttemptIn] has passed, not even for a manual refresh.
+  bool coolingDown(ProviderId id) {
+    final until = _cooldownUntil[id];
+    return until != null && _mono.elapsed < until;
+  }
+
+  /// How long until [id] is collected again; null while it is being
+  /// collected, before its first result, or when polling is stopped.
+  Duration? nextAttemptIn(ProviderId id) {
+    if (!_running || _inFlight.containsKey(id) || !_enabled.contains(id)) {
+      return null;
+    }
+    final due = _nextDue(id);
+    if (due == null) return null;
+    final left = due - _mono.elapsed;
+    return left.isNegative ? Duration.zero : left;
+  }
 
   /// Collects immediately, then on the interval (with per-provider backoff).
   void start() {
@@ -107,11 +180,18 @@ class UsagePoller {
       // enable starts a new one instead of sharing it.
       _inFlight.remove(id);
       _current.remove(id);
-      _failures.remove(id);
-      _lastDone.remove(id);
+      _forgetTiming(id);
       _emit();
       _schedule();
     }
+  }
+
+  void _forgetTiming(ProviderId id) {
+    _failures.remove(id);
+    _lastDone.remove(id);
+    _transient.remove(id);
+    _retryAt.remove(id);
+    _cooldownUntil.remove(id);
   }
 
   /// Forgets everything of [id] (its value, failures and backoff; a fetch
@@ -123,8 +203,7 @@ class UsagePoller {
     _generation[id] = (_generation[id] ?? 0) + 1;
     _inFlight.remove(id);
     _current.remove(id);
-    _failures.remove(id);
-    _lastDone.remove(id);
+    _forgetTiming(id);
     _emit();
     if (_running && _enabled.contains(id)) {
       unawaited(_collectOne(id));
@@ -173,6 +252,7 @@ class UsagePoller {
               SnapshotStatus.stale,
               _msgFailed,
               _clock().toUtc(),
+              failure: FailureReason.timeout,
             ),
           );
     } on Object {
@@ -188,18 +268,49 @@ class UsagePoller {
     if (!_enabled.contains(id) || (_generation[id] ?? 0) != generation) {
       return;
     }
-    _current[id] = snap;
-    _lastDone[id] = _mono.elapsed;
+    final done = _mono.elapsed;
+    _lastDone[id] = done;
+    _retryAt.remove(id);
+    _cooldownUntil.remove(id);
+    final failure = snap.failure;
     if (snap.status == SnapshotStatus.ok) {
       _failures[id] = 0;
+      _transient.remove(id);
     } else {
       _failures[id] = (_failures[id] ?? 0) + 1;
+      if (failure != null && failure.transient) {
+        final n = (_transient[id] ?? 0) + 1;
+        _transient[id] = n;
+        final wait = transientRetryDelay(
+          attempt: n,
+          interval: _interval,
+          retryAfter: snap.retryAfter,
+          random: _random,
+          floor: retryFloor,
+        );
+        _retryAt[id] = done + wait;
+        if (failure == FailureReason.rateLimited) {
+          _cooldownUntil[id] = done + wait;
+        }
+        if (snap.hasValues) {
+          snap = snap.copyWith(
+            graceUntil: snap.fetchedAt.add(graceFor(_interval)),
+          );
+        }
+      } else {
+        _transient.remove(id);
+      }
     }
+    _current[id] = snap;
     _emit();
   }
 
   /// Monotonic time at which [id] is due; null when it never finished.
+  /// After a transient failure its own short retry, else the interval with
+  /// the backoff of [backoffDelay].
   Duration? _nextDue(ProviderId id) {
+    final retry = _retryAt[id];
+    if (retry != null) return retry;
     final last = _lastDone[id];
     if (last == null) return null;
     return last + backoffDelay(_interval, _failures[id] ?? 0);

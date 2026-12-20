@@ -93,6 +93,7 @@ class CodexCollector implements UsageCollector {
               SnapshotStatus.notInstalled,
               _msgNotInstalled,
               now,
+              failure: FailureReason.cliMissing,
             )
           : staleFrom(id, previous, SnapshotStatus.stale, _msgFailed, now);
     }
@@ -109,25 +110,38 @@ class CodexCollector implements UsageCollector {
         SnapshotStatus.needsLogin,
         _msgRunCli,
         now,
+        failure: FailureReason.auth,
       );
     }
     // Anything but 200 (including an unfollowed 3xx) is a failed fetch.
     if (res.statusCode != 200 || res.body == null) {
-      return staleFrom(id, previous, SnapshotStatus.stale, _msgFailed, now);
+      return staleFrom(
+        id,
+        previous,
+        SnapshotStatus.stale,
+        _msgFailed,
+        now,
+        failure: failureOfHttp(res.statusCode, res.failure),
+        retryAfter: res.retryAfter,
+      );
     }
+    ProviderSnapshot unreadable(SnapshotStatus status) => staleFrom(
+      id,
+      previous,
+      status,
+      _msgFailed,
+      now,
+      failure: FailureReason.badResponse,
+    );
     final Map<String, dynamic>? json;
     try {
       json = asMap(jsonDecode(res.body!));
     } on FormatException {
-      return staleFrom(id, previous, SnapshotStatus.stale, _msgFailed, now);
+      return unreadable(SnapshotStatus.stale);
     }
-    if (json == null) {
-      return staleFrom(id, previous, SnapshotStatus.stale, _msgFailed, now);
-    }
+    if (json == null) return unreadable(SnapshotStatus.stale);
     final windows = parseCodexWham(json);
-    if (windows.isEmpty) {
-      return staleFrom(id, previous, SnapshotStatus.error, _msgFailed, now);
-    }
+    if (windows.isEmpty) return unreadable(SnapshotStatus.error);
     return ProviderSnapshot(
       provider: id,
       plan: codexPlanFromWham(json),

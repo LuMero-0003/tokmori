@@ -67,7 +67,14 @@ class ClaudeCollector implements UsageCollector {
       return await _collect(previous, now);
     } on Object {
       // Last line of defence: never throw, never leak details.
-      return staleFrom(id, previous, SnapshotStatus.stale, _msgFailed, now);
+      return staleFrom(
+        id,
+        previous,
+        SnapshotStatus.stale,
+        _msgFailed,
+        now,
+        failure: FailureReason.unknown,
+      );
     }
   }
 
@@ -87,18 +94,34 @@ class ClaudeCollector implements UsageCollector {
       fetchedAt: now,
       status: SnapshotStatus.ok,
     );
-    ProviderSnapshot fail(SnapshotStatus status, String message) =>
-        staleFrom(id, previous, status, message, now);
+    ProviderSnapshot fail(
+      SnapshotStatus status,
+      String message,
+      FailureReason failure, {
+      Duration? retryAfter,
+    }) => staleFrom(
+      id,
+      previous,
+      status,
+      message,
+      now,
+      failure: failure,
+      retryAfter: retryAfter,
+    );
+    ProviderSnapshot failed(_UsageResult r) =>
+        fail(r.failStatus, _msgFailed, r.failure, retryAfter: r.retryAfter);
 
     final creds = await _readCredentials();
-    if (creds == null) return fail(SnapshotStatus.needsLogin, _msgLogin);
+    if (creds == null) {
+      return fail(SnapshotStatus.needsLogin, _msgLogin, FailureReason.auth);
+    }
 
-    final first = await _fetchUsage(creds.token);
+    final first = await _fetchUsage(creds.token, now);
     if (first.windows != null) {
       await _refreshProfile(creds.token, now);
       return ok(creds.token, creds.plan, first.windows!);
     }
-    if (first.statusCode != 401) return fail(first.failStatus, _msgFailed);
+    if (first.statusCode != 401) return failed(first);
 
     // 401: let the CLI refresh its own token, then retry once.
     final cli = await _runCli();
@@ -106,13 +129,14 @@ class ClaudeCollector implements UsageCollector {
       return fail(
         previous == null ? SnapshotStatus.needsLogin : SnapshotStatus.stale,
         _msgRunCli,
+        FailureReason.cliMissing,
       );
     }
     final refreshed = await _readCredentials();
     final plan = refreshed?.plan ?? creds.plan;
     _UsageResult? retry;
     if (refreshed != null) {
-      retry = await _fetchUsage(refreshed.token);
+      retry = await _fetchUsage(refreshed.token, now);
       if (retry.windows != null) {
         await _refreshProfile(refreshed.token, now);
         return ok(refreshed.token, plan, retry.windows!);
@@ -126,20 +150,31 @@ class ClaudeCollector implements UsageCollector {
       return ok(refreshed?.token ?? creds.token, plan, fromCli);
     }
     if (retry == null || retry.statusCode == 401) {
-      return fail(SnapshotStatus.stale, _msgRunCli);
+      return fail(
+        SnapshotStatus.stale,
+        _msgRunCli,
+        cli.timedOut ? FailureReason.cliTimeout : FailureReason.auth,
+      );
     }
-    return fail(retry.failStatus, _msgFailed);
+    return failed(retry);
   }
 
   /// GET the usage endpoint and parse it. [_UsageResult.windows] is set only
   /// when at least one window was readable.
-  Future<_UsageResult> _fetchUsage(String token) async {
-    final res = await boundedGet(client, Uri.parse(_usageUrl), {
-      'Authorization': 'Bearer $token',
-      'anthropic-beta': 'oauth-2025-04-20',
-    }, httpTimeout);
+  Future<_UsageResult> _fetchUsage(String token, DateTime now) async {
+    final res = await boundedGet(
+      client,
+      Uri.parse(_usageUrl),
+      {'Authorization': 'Bearer $token', 'anthropic-beta': 'oauth-2025-04-20'},
+      httpTimeout,
+      now: now,
+    );
     if (res.statusCode != 200 || res.body == null) {
-      return _UsageResult(res.statusCode);
+      return _UsageResult(
+        res.statusCode,
+        httpFailure: res.failure,
+        retryAfter: res.retryAfter,
+      );
     }
     final Map<String, dynamic>? map;
     try {
@@ -245,7 +280,8 @@ class ClaudeCollector implements UsageCollector {
       }
       // A failed run still may have refreshed the token, but its output is
       // never taken as usage.
-      if (out.timedOut || out.exitCode != 0) return const _CliResult();
+      if (out.timedOut) return const _CliResult(timedOut: true);
+      if (out.exitCode != 0) return const _CliResult();
       return _CliResult(resultText: _resultText(out.stdout));
     }
     return const _CliResult(notFound: true);
@@ -271,7 +307,7 @@ class _Credentials {
 }
 
 class _UsageResult {
-  /// Null when the request failed or timed out.
+  /// Null when the request failed or timed out ([httpFailure] says which).
   final int? statusCode;
 
   /// Non-empty when usable.
@@ -279,17 +315,32 @@ class _UsageResult {
 
   /// 200 and valid JSON, but no readable window.
   final bool noWindows;
+  final HttpFailure? httpFailure;
+  final Duration? retryAfter;
 
-  const _UsageResult(this.statusCode, {this.windows, this.noWindows = false});
+  const _UsageResult(
+    this.statusCode, {
+    this.windows,
+    this.noWindows = false,
+    this.httpFailure,
+    this.retryAfter,
+  });
 
   SnapshotStatus get failStatus =>
       noWindows ? SnapshotStatus.error : SnapshotStatus.stale;
+
+  FailureReason get failure => failureOfHttp(statusCode, httpFailure);
 }
 
 class _CliResult {
   final bool notFound;
+  final bool timedOut;
   final String? resultText;
-  const _CliResult({this.notFound = false, this.resultText});
+  const _CliResult({
+    this.notFound = false,
+    this.timedOut = false,
+    this.resultText,
+  });
 }
 
 /// Parses the body of `GET /api/oauth/usage`. Skips anything it cannot read.

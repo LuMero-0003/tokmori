@@ -84,4 +84,73 @@ void main() {
       expect(r.body, hasLength(100 * 1024));
     });
   });
+
+  group('failure kinds and Retry-After (review A1)', () {
+    Future<HttpGetResult> answer(int code, Map<String, String> headers) =>
+        boundedGet(
+          MockClient((_) async => http.Response('', code, headers: headers)),
+          url,
+          const {},
+          timeout,
+          now: DateTime.utc(2026, 12, 20, 12),
+        );
+
+    test('429 with seconds', () async {
+      final r = await answer(429, {'retry-after': '30'});
+      expect(r.statusCode, 429);
+      expect(r.failure, isNull);
+      expect(r.retryAfter, const Duration(seconds: 30));
+    });
+
+    test('429 with an HTTP date', () async {
+      final r = await answer(429, {
+        'retry-after': 'Sun, 20 Dec 2026 12:01:30 GMT',
+      });
+      expect(r.retryAfter, const Duration(seconds: 90));
+    });
+
+    test('a missing, zero, past or invalid Retry-After is null', () async {
+      for (final h in [
+        <String, String>{},
+        {'retry-after': '0'},
+        {'retry-after': '-5'},
+        {'retry-after': 'soon'},
+        {'retry-after': 'Sun, 20 Dec 2026 11:00:00 GMT'},
+      ]) {
+        expect((await answer(429, h)).retryAfter, isNull, reason: '$h');
+      }
+    });
+
+    test('an absurd Retry-After is capped at an hour', () async {
+      final r = await answer(429, {'retry-after': '999999'});
+      expect(r.retryAfter, const Duration(hours: 1));
+    });
+
+    test('a timeout says timeout', () async {
+      final r = await boundedGet(
+        MockClient(
+          (_) => Future.delayed(
+            const Duration(seconds: 5),
+            () => http.Response('', 200),
+          ),
+        ),
+        url,
+        const {},
+        const Duration(milliseconds: 20),
+      );
+      expect(r.statusCode, isNull);
+      expect(r.failure, HttpFailure.timeout);
+    });
+
+    test('a connection error says network', () async {
+      final r = await boundedGet(
+        MockClient((_) async => throw http.ClientException('refused')),
+        url,
+        const {},
+        timeout,
+      );
+      expect(r.statusCode, isNull);
+      expect(r.failure, HttpFailure.network);
+    });
+  });
 }

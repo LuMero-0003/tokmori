@@ -8,15 +8,18 @@ abstract class UsageCollector {
 }
 
 /// A failed fetch: keeps the last good plan (and plan change), windows and `fetchedAt` from
-/// [previous] (never shows 0%) and sets [status] and [message]. Without a
-/// previous snapshot the windows are empty and `fetchedAt` is [now].
+/// [previous] (never shows 0%) and sets [status], [message] and [failure]
+/// ([retryAfter] only with a rate limit). Without a previous snapshot the
+/// windows are empty and `fetchedAt` is [now].
 ProviderSnapshot staleFrom(
   ProviderId id,
   ProviderSnapshot? previous,
   SnapshotStatus status,
   String message,
-  DateTime now,
-) {
+  DateTime now, {
+  FailureReason failure = FailureReason.unknown,
+  Duration? retryAfter,
+}) {
   return ProviderSnapshot(
     provider: id,
     plan: previous?.plan,
@@ -26,5 +29,7 @@ ProviderSnapshot staleFrom(
     message: message,
     balances: previous?.balances ?? const [],
     balanceAvailable: previous?.balanceAvailable,
+    failure: failure,
+    retryAfter: failure == FailureReason.rateLimited ? retryAfter : null,
   );
 }

@@ -25,7 +25,7 @@ String providerSummary(
     return [
       '$name 잔액 $amounts',
       if (snap.balanceAvailable == false) '잔액이 부족해요',
-      if (snap.status != SnapshotStatus.ok) '이전 값',
+      if (showsStale(snap, now)) '이전 값',
     ].join(' · ');
   }
   if (_readable(snap) && snap.windows.isNotEmpty) {
@@ -118,7 +118,11 @@ String resetSummary(
         : clock.contains('/')
         ? '$name $left 뒤'
         : '$name $left 뒤 · $clock';
-    out.add(s.status == SnapshotStatus.stale ? '$line (이전 값)' : line);
+    out.add(
+      s.status == SnapshotStatus.stale && showsStale(s, now)
+          ? '$line (이전 값)'
+          : line,
+    );
   }
   return out.isEmpty ? '켜진 서비스가 없어요' : out.join('\n');
 }

@@ -66,7 +66,7 @@ class _BalanceStripState extends State<BalanceStrip> {
     final snap = widget.snapshot;
     final now = widget.now ?? DateTime.now().toUtc();
     final balances = snap?.balances ?? const <Balance>[];
-    final stale = snap != null && snap.status != SnapshotStatus.ok;
+    final stale = snap != null && showsStale(snap, now);
     final copy = snap == null
         ? const StatusCopy('불러오는 중…', '', Icons.hourglass_empty_rounded)
         : statusCopy(snap, now);

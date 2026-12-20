@@ -191,9 +191,10 @@ class _ProviderCardState extends State<ProviderCard>
     final snap = widget.snapshot;
     final now = widget.now ?? DateTime.now().toUtc();
     final compact = widget.compact;
-    final stale = snap != null && snap.status != SnapshotStatus.ok;
+    final stale = snap != null && showsStale(snap, now);
     final sel = selectRings(snap?.windows ?? const []);
     final copy = snap == null ? null : statusCopy(snap, now);
+    final hint = snap == null ? null : graceHint(snap, now);
     final hasValues = sel.outer != null;
     // A prepaid balance (DeepSeek): amounts instead of a ring.
     final balances = snap?.balances ?? const <Balance>[];
@@ -454,13 +455,28 @@ class _ProviderCardState extends State<ProviderCard>
             ),
           ),
         );
+      } else if (hint != null) {
+        // Values kept through a passing failure: they stay as they are,
+        // with one quiet line about the automatic retry.
+        rows.add(
+          _pulsed(
+            _StatusLine(
+              key: const ValueKey('grace-hint'),
+              icon: Icons.schedule_rounded,
+              title: hint,
+              detail: '',
+            ),
+          ),
+        );
       }
     }
 
     final canRetry =
         widget.onRefresh != null &&
-        (snap?.status == SnapshotStatus.error ||
-            snap?.status == SnapshotStatus.stale);
+        snap != null &&
+        (snap.status == SnapshotStatus.error ||
+            snap.status == SnapshotStatus.stale) &&
+        !inGrace(snap, now);
     final retry = !canRetry
         ? null
         : SizedBox.square(
@@ -744,6 +760,7 @@ String resetText(UsageWindow w, DateTime now) {
 /// A 16 px icon with a line or two of muted text (loading, old values).
 class _StatusLine extends StatelessWidget {
   const _StatusLine({
+    super.key,
     required this.icon,
     required this.title,
     required this.detail,

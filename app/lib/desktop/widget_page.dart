@@ -424,7 +424,7 @@ class _MiniRing extends StatelessWidget {
     final palette = TokPalette.of(context);
     final snap = snapshot;
     final outer = snap == null ? null : selectRings(snap.windows).outer;
-    final stale = snap != null && snap.status != SnapshotStatus.ok;
+    final stale = snap != null && showsStale(snap, now);
     final copy = snap == null ? null : statusCopy(snap, now);
     final balance = snap?.balances.firstOrNull;
 

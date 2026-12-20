@@ -63,6 +63,21 @@ RingSelection selectRings(List<UsageWindow> windows) {
   );
 }
 
+/// [s] failed its latest collection for a passing reason but its values
+/// are recent enough to show as current at [now] (until its `graceUntil`,
+/// which the poller sets).
+bool inGrace(ProviderSnapshot s, DateTime now) {
+  final until = s.graceUntil;
+  return s.status != SnapshotStatus.ok &&
+      s.hasValues &&
+      until != null &&
+      now.isBefore(until);
+}
+
+/// [s]'s values show as old (grey, "이전 값") at [now].
+bool showsStale(ProviderSnapshot s, DateTime now) =>
+    s.status != SnapshotStatus.ok && !inGrace(s, now);
+
 /// Mori's stage from the highest `usedPercent` across readable snapshots
 /// (status ok or stale). Nothing readable -> calm.
 MoriStage moriStageFor(Iterable<ProviderSnapshot> visible) {

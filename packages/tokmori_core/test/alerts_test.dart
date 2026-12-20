@@ -278,4 +278,24 @@ void main() {
       expect(ev.state, isNot(AlertState()));
     });
   });
+
+  test('review A1: a failed cycle in grace fires nothing; recovery does not '
+      'fire again', () {
+    final e = AlertEvaluator();
+    expect(e.evaluate(snaps(85, resetAt: reset1), now), hasLength(1));
+    final failed = {
+      for (final x in snaps(85, resetAt: reset1).entries)
+        x.key: staleFrom(
+          x.key,
+          x.value,
+          SnapshotStatus.stale,
+          'x',
+          now,
+          failure: FailureReason.rateLimited,
+        ).copyWith(graceUntil: now.add(const Duration(minutes: 5))),
+    };
+    expect(e.evaluate(failed, now), isEmpty);
+    expect(e.evaluate(snaps(85, resetAt: reset1), now), isEmpty);
+    expect(e.evaluate(snaps(86, resetAt: reset1), now), isEmpty);
+  });
 }
