@@ -45,11 +45,31 @@ double _urgency(ProviderSnapshot s) {
   return top >= 0 ? top : selectRings(s.windows).outer?.usedPercent ?? -1;
 }
 
-/// "Claude 5시간 42%": the name and the shortest window only.
-String _shortLine(ProviderSnapshot s) {
+/// "Claude 5시간 42%": the name and the shortest window only (and the
+/// stale marker of [providerLine]).
+String _shortLine(ProviderSnapshot s, DateTime now) {
   final w = s.balances.isEmpty ? selectRings(s.windows).outer : null;
   final name = providerName(s.provider);
-  return w == null ? name : '$name ${w.label} ${percentText(w.usedPercent)}';
+  final stale = showsStale(s, now) ? ' (오래된 값)' : '';
+  return w == null
+      ? name
+      : '$name ${w.label} ${percentText(w.usedPercent)}$stale';
+}
+
+/// How long until [trayTooltip] for [snaps] changes on its own (a value
+/// kept through a passing failure turns old); null when nothing will.
+Duration? nextTooltipChange(
+  Map<ProviderId, ProviderSnapshot> snaps,
+  DateTime now,
+) {
+  Duration? next;
+  for (final s in snaps.values) {
+    final until = s.graceUntil;
+    if (until == null || !inGrace(s, now)) continue;
+    final d = until.difference(now);
+    if (next == null || d < next) next = d;
+  }
+  return next;
 }
 
 /// Tray tooltip: app name, then one line per visible provider, the most
@@ -60,6 +80,7 @@ String trayTooltip(
   List<ProviderId> visible, {
   DateTime? now,
 }) {
+  final at = now ?? DateTime.now().toUtc();
   final shown = [for (final id in visible) ?snaps[id]];
   final order = [for (var i = 0; i < shown.length; i++) i]
     ..sort((a, b) {
@@ -76,7 +97,7 @@ String trayTooltip(
     // Room for "외 N개" when more lines may follow.
     final reserve = left > 0 ? 6 : 0;
     String? line;
-    for (final candidate in [providerLine(s, now: now), _shortLine(s)]) {
+    for (final candidate in [providerLine(s, now: at), _shortLine(s, at)]) {
       if (fits(candidate, reserve: reserve)) {
         line = candidate;
         break;

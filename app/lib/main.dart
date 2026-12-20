@@ -164,6 +164,9 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
   MoriSay? _say;
   int _sayIds = 0;
   Timer? _idleTimer;
+
+  /// Refreshes the tray tooltip when a grace period runs out.
+  Timer? _trayRefresh;
   bool _settingsOpen = false;
   Route<void>? _statsRoute;
   bool _statsOpen = false;
@@ -459,6 +462,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       stderr.writeln('quit: saving failed (${e.runtimeType})');
     }
     _idleTimer?.cancel();
+    _trayRefresh?.cancel();
     _tray?.dispose();
     _tray = null;
     _window?.dispose();
@@ -833,11 +837,20 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
   }
 
   void _updateTray() {
+    _trayRefresh?.cancel();
+    _trayRefresh = null;
     final t = _tray;
     if (t == null) return;
     final settings = ref.read(settingsProvider);
     final snaps = ref.read(snapshotsProvider).value ?? const {};
-    t.setTooltip(trayTooltip(snaps, settings.visibleProviders));
+    final now = ref.read(clockProvider)().toUtc();
+    t.setTooltip(trayTooltip(snaps, settings.visibleProviders, now: now));
+    // A value kept through a passing failure turns old without a new
+    // snapshot: refresh then, also while the window is hidden.
+    final next = nextTooltipChange(snaps, now);
+    if (next != null) {
+      _trayRefresh = Timer(next + const Duration(seconds: 1), _updateTray);
+    }
   }
 
   /// What the widget's and the tray's menus are built from (see
@@ -916,6 +929,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     WidgetsBinding.instance.removeObserver(this);
     _windowRetry?.cancel();
     _idleTimer?.cancel();
+    _trayRefresh?.cancel();
     _tray?.dispose();
     _window?.dispose();
     super.dispose();

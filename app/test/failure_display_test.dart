@@ -133,4 +133,40 @@ void main() {
       isNot(contains('이전 값')),
     );
   });
+
+  test('review 0.3.5 #9: shortened tray lines keep the stale marker', () {
+    final later = fixedNow.add(const Duration(minutes: 3));
+    final s = failed(FailureReason.network);
+    // Five providers' worth of long lines: the tooltip falls back to short
+    // lines, which must still say the values are old.
+    final snaps = {
+      for (final id in [
+        ProviderId.claude,
+        ProviderId.codex,
+        ProviderId.antigravity,
+        ProviderId.opencodeGo,
+      ])
+        id: s.copyWith(provider: id),
+    };
+    final tip = trayTooltip(snaps, snaps.keys.toList(), now: later);
+    for (final line in tip.split('\n').skip(1)) {
+      if (line.startsWith('외 ')) continue;
+      expect(line, endsWith('(오래된 값)'), reason: line);
+    }
+    expect(tip.length, lessThanOrEqualTo(trayTooltipMax));
+  });
+
+  test('review 0.3.5 #9: the tooltip knows when grace runs out', () {
+    final s = failed(FailureReason.network);
+    final snaps = {ProviderId.claude: s};
+    expect(
+      nextTooltipChange(snaps, fixedNow),
+      s.graceUntil!.difference(fixedNow),
+    );
+    expect(nextTooltipChange(snaps, s.graceUntil!), isNull);
+    expect(
+      nextTooltipChange({ProviderId.claude: claudeSnap()}, fixedNow),
+      isNull,
+    );
+  });
 }

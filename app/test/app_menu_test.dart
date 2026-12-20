@@ -444,7 +444,9 @@ Set<String> allowedTooltipLines(Iterable<ProviderSnapshot> snaps) => {
     providerLine(s),
     switch (s.balances.isEmpty ? selectRings(s.windows).outer : null) {
       final w? =>
-        '${providerName(s.provider)} ${w.label} ${percentText(w.usedPercent)}',
+        '${providerName(s.provider)} ${w.label} ${percentText(w.usedPercent)}'
+            // Short lines keep the stale marker too (0.3.5 review #9).
+            '${showsStale(s, DateTime.now().toUtc()) ? ' (오래된 값)' : ''}',
       null => providerName(s.provider),
     },
   ],
