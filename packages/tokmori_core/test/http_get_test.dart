@@ -153,4 +153,44 @@ void main() {
       expect(r.failure, HttpFailure.network);
     });
   });
+
+  group('review 0.3.5 #5: a received 429 survives its body', () {
+    MockClient limited(Stream<List<int>> Function() body) =>
+        MockClient.streaming(
+          (_, _) async => http.StreamedResponse(
+            body(),
+            429,
+            headers: {'retry-after': '3600'},
+          ),
+        );
+
+    test('the body stalls past the timeout', () async {
+      final r = await boundedGet(
+        limited(() async* {
+          yield [0x61];
+          await Future<void>.delayed(const Duration(seconds: 5));
+        }),
+        url,
+        const {},
+        const Duration(milliseconds: 200),
+      );
+      expect(r.statusCode, 429);
+      expect(r.failure, isNull);
+      expect(r.retryAfter, const Duration(hours: 1));
+    });
+
+    test('the connection drops in the body', () async {
+      final r = await boundedGet(
+        limited(() async* {
+          yield [0x61];
+          throw http.ClientException('connection closed');
+        }),
+        url,
+        const {},
+        timeout,
+      );
+      expect(r.statusCode, 429);
+      expect(r.retryAfter, const Duration(hours: 1));
+    });
+  });
 }
