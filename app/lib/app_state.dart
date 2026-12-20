@@ -237,17 +237,32 @@ final snapshotCacheFileProvider = Provider<String?>((ref) => null);
 /// dropped when its provider is turned off or its key changes. A failure
 /// never replaces a saved value. Writes run one after another.
 class SnapshotCacheWriter {
+  /// [seed]: the values read at start (marked cached, status stale); they
+  /// are written again as they were until a newer answer replaces them,
+  /// so dropping one provider does not lose the others.
   SnapshotCacheWriter(this.path, Map<ProviderId, ProviderSnapshot> seed)
-    : _good = {...seed};
+    : _good = {
+        for (final e in seed.entries)
+          e.key: e.value.copyWith(status: SnapshotStatus.ok, cached: false),
+      };
 
   final String path;
   final Map<ProviderId, ProviderSnapshot> _good;
   Future<void> _queue = Future.value();
+  bool _closed = false;
 
   /// Done when every write asked for so far has finished.
   Future<void> get flushed => _queue;
 
+  /// For quitting: takes no more answers (a drop still counts) and
+  /// completes once every queued write, a drop's too, is on disk.
+  Future<void> close() {
+    _closed = true;
+    return _queue;
+  }
+
   void onSnapshots(Map<ProviderId, ProviderSnapshot> snaps) {
+    if (_closed) return;
     var changed = false;
     for (final e in snaps.entries) {
       final s = e.value;
@@ -287,21 +302,32 @@ Map<ProviderId, ProviderSnapshot> _savedSnapshots(Ref ref, Settings s) {
   };
 }
 
+/// The values saved by the last run for the providers enabled at start.
+final _savedAtStartProvider = Provider<Map<ProviderId, ProviderSnapshot>>(
+  (ref) => _savedSnapshots(ref, ref.read(settingsProvider)),
+);
+
+/// Keeps the last good values on disk (null without a cache file). The
+/// app closes it when quitting, so a pending drop is not lost.
+final snapshotCacheWriterProvider = Provider<SnapshotCacheWriter?>((ref) {
+  final path = ref.read(snapshotCacheFileProvider);
+  return path == null
+      ? null
+      : SnapshotCacheWriter(path, ref.read(_savedAtStartProvider));
+});
+
 /// The running poller. Starts collecting as soon as it is first read and
 /// follows the poll interval and enabled providers in the settings. It
 /// starts with the values saved by the last run, marked cached.
 final pollerProvider = Provider<UsagePoller>((ref) {
   final initial = ref.read(settingsProvider);
-  final saved = _savedSnapshots(ref, initial);
+  final saved = ref.read(_savedAtStartProvider);
   final poller = UsagePoller(
     collectors: ref.watch(collectorsProvider),
     interval: Duration(minutes: initial.pollMinutes),
     initial: saved,
   );
-  final cachePath = ref.read(snapshotCacheFileProvider);
-  final cache = cachePath == null
-      ? null
-      : SnapshotCacheWriter(cachePath, saved);
+  final cache = ref.read(snapshotCacheWriterProvider);
   for (final id in ProviderId.values) {
     poller.setEnabled(id, initial.enabled.contains(id));
   }

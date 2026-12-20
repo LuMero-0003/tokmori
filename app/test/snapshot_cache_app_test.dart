@@ -184,6 +184,26 @@ void main() {
     expect(events, isEmpty);
   });
 
+  test('review 0.3.5 #7: closing waits for a queued drop and takes no '
+      'more answers', () async {
+    await writeSnapshotCache(file, [claudeSnap(), codexSnap()]);
+    final c = await start([
+      GatedCollector(claudeSnap()),
+      GatedCollector(codexSnap()),
+    ]);
+    c.read(pollerProvider);
+    final w = c.read(snapshotCacheWriterProvider)!;
+    // Turned off, then the app quits at once.
+    await c
+        .read(settingsProvider.notifier)
+        .update((s) => s.copyWith(enabled: {ProviderId.claude}));
+    await w.close();
+    expect(readSnapshotCache(file).keys, [ProviderId.claude]);
+    w.onSnapshots({ProviderId.codex: codexSnap()});
+    await w.flushed;
+    expect(readSnapshotCache(file).keys, [ProviderId.claude]);
+  });
+
   test('the writer drops a service on request (OpenCode key change)', () async {
     final w = SnapshotCacheWriter(file, const {});
     w.onSnapshots({

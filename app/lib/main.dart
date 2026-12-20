@@ -440,6 +440,13 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     // collectors bound their own child processes with deadlines).
     ref.read(pollerProvider).stop();
     try {
+      // A drop queued just before (service off, OpenCode key changed) must
+      // be on disk, or old values would come back at the next start.
+      await ref.read(snapshotCacheWriterProvider)?.close();
+    } on Object catch (e) {
+      stderr.writeln('quit: last usage not flushed (${e.runtimeType})');
+    }
+    try {
       await ref.read(statsProvider.notifier).stop();
     } on Object catch (e) {
       stderr.writeln('quit: statistics not stopped (${e.runtimeType})');
