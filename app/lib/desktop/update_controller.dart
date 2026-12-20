@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show kDebugMode;
 
@@ -8,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+import '../app_state.dart';
 import '../settings.dart';
 import '../shared/motion.dart';
 import '../shared/theme.dart';
@@ -18,6 +20,19 @@ const pendingUpdateKey = 'update.pending.v1';
 
 /// Last version whose install failed; never installed automatically again.
 const failedUpdateKey = 'update.failed.v1';
+
+/// When GitHub last answered a check (UTC, ISO 8601).
+const lastUpdateCheckKey = 'update.lastCheck.v1';
+
+/// What the settings page says about a check that failed (A14): never
+/// "up to date", never the address or the answer.
+String releaseCheckMessage(ReleaseCheckException e) => switch (e.kind) {
+  ReleaseCheckFailure.network => '인터넷에 연결할 수 없어 확인하지 못했어요',
+  ReleaseCheckFailure.timeout => '응답이 늦어 확인하지 못했어요',
+  ReleaseCheckFailure.rateLimited => '확인 요청이 잠시 제한돼 확인하지 못했어요',
+  ReleaseCheckFailure.server => '업데이트 서버에 문제가 있어 확인하지 못했어요',
+  ReleaseCheckFailure.badResponse => '응답을 읽지 못해 확인하지 못했어요',
+};
 
 enum UpdatePhase { idle, checking, downloading, ready, installing }
 
@@ -98,7 +113,19 @@ class UpdateStatus {
 
   /// Version of the prepared download while [phase] is ready.
   final String? readyVersion;
+
+  /// A download or install that failed (also shown by the banner).
   final String? error;
+
+  /// Why the last check failed (settings only; [releaseCheckMessage]).
+  final String? checkFailure;
+
+  /// When GitHub last answered a check, also from an earlier run.
+  final DateTime? lastCheckedAt;
+
+  /// Share of the update file downloaded (0..1) while [phase] is
+  /// downloading, when known.
+  final double? progress;
 
   const UpdateStatus({
     this.currentVersion,
@@ -107,6 +134,9 @@ class UpdateStatus {
     this.phase = UpdatePhase.idle,
     this.readyVersion,
     this.error,
+    this.checkFailure,
+    this.lastCheckedAt,
+    this.progress,
   });
 
   bool get checking => phase == UpdatePhase.checking;
@@ -123,6 +153,11 @@ class UpdateStatus {
     bool clearReady = false,
     String? error,
     bool clearError = false,
+    String? checkFailure,
+    bool clearCheckFailure = false,
+    DateTime? lastCheckedAt,
+    double? progress,
+    bool clearProgress = false,
   }) => UpdateStatus(
     currentVersion: currentVersion ?? this.currentVersion,
     available: clearAvailable ? null : (available ?? this.available),
@@ -130,6 +165,11 @@ class UpdateStatus {
     phase: phase ?? this.phase,
     readyVersion: clearReady ? null : (readyVersion ?? this.readyVersion),
     error: clearError ? null : (error ?? this.error),
+    checkFailure: clearCheckFailure
+        ? null
+        : (checkFailure ?? this.checkFailure),
+    lastCheckedAt: lastCheckedAt ?? this.lastCheckedAt,
+    progress: clearProgress ? null : (progress ?? this.progress),
   );
 }
 
@@ -181,7 +221,13 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
       _daily?.cancel();
       _stopRecheck();
     });
-    return const UpdateStatus();
+    final last = readStringPref(
+      ref.read(sharedPrefsProvider),
+      lastUpdateCheckKey,
+    );
+    return UpdateStatus(
+      lastCheckedAt: last == null ? null : DateTime.tryParse(last)?.toLocal(),
+    );
   }
 
   bool get _autoPolicy =>
@@ -283,11 +329,30 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
     // An error (also "the last swap failed") stays until a new download or
     // install starts, so a background check does not hide it.
     state = state.copyWith(phase: UpdatePhase.checking);
-    final r = await u.check();
+    final ReleaseInfo? r;
+    try {
+      r = await u.check();
+    } on ReleaseCheckException catch (e) {
+      // What was found before stays offered; only the settings say so.
+      state = state.copyWith(
+        phase: UpdatePhase.idle,
+        checkFailure: releaseCheckMessage(e),
+      );
+      maybeProceed();
+      return;
+    }
+    final at = ref.read(clockProvider)();
     state = state.copyWith(
       phase: UpdatePhase.idle,
       available: r,
       clearAvailable: r == null,
+      clearCheckFailure: true,
+      lastCheckedAt: at,
+    );
+    unawaited(
+      ref
+          .read(sharedPrefsProvider)
+          .setString(lastUpdateCheckKey, at.toUtc().toIso8601String()),
     );
     maybeProceed();
   }
@@ -353,9 +418,13 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
   Future<bool> _prepare(ReleaseInfo r, {required bool auto}) async {
     final u = _updater;
     if (u == null) return false;
-    state = state.copyWith(phase: UpdatePhase.downloading, clearError: true);
+    state = state.copyWith(
+      phase: UpdatePhase.downloading,
+      clearError: true,
+      clearProgress: true,
+    );
     try {
-      final prepared = await u.prepare(r);
+      final prepared = await u.prepare(r, progress: _onProgress);
       _prepared = prepared;
       await ref
           .read(sharedPrefsProvider)
@@ -363,6 +432,7 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
       state = state.copyWith(
         phase: UpdatePhase.ready,
         readyVersion: prepared.version,
+        clearProgress: true,
       );
     } on Exception catch (e) {
       _fail(r.version, UpdateException.from(e));
@@ -420,11 +490,19 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
     }
   }
 
+  /// Download progress, passed on in whole percents (not per chunk).
+  void _onProgress(int done, int total) {
+    if (state.phase != UpdatePhase.downloading || total <= 0) return;
+    final share = (done * 100 ~/ total).clamp(0, 100) / 100;
+    if (share != state.progress) state = state.copyWith(progress: share);
+  }
+
   void _fail(String version, UpdateException e) {
     _recordFailure(version);
     state = state.copyWith(
       phase: UpdatePhase.idle,
       clearReady: true,
+      clearProgress: true,
       error: e.message,
     );
     if (isHidden()) unawaited(notify?.call('토큰모리 업데이트 실패', e.message));
@@ -576,33 +654,338 @@ class UpdateBanner extends ConsumerWidget {
   }
 }
 
-/// Version line and "업데이트 확인" for the settings page.
+/// What the settings page's one update button does.
+enum UpdateButtonKind { check, checking, preparing, install, installing }
+
+/// The button for [s]; [offered] is [UpdateNotifier.offeredVersion]: a
+/// release found but not downloaded is installed by the same path as the
+/// menus' "업데이트 설치".
+UpdateButtonKind updateButtonFor(UpdateStatus s, {String? offered}) =>
+    switch (s.phase) {
+      UpdatePhase.checking => UpdateButtonKind.checking,
+      UpdatePhase.downloading => UpdateButtonKind.preparing,
+      UpdatePhase.installing => UpdateButtonKind.installing,
+      UpdatePhase.ready => UpdateButtonKind.install,
+      UpdatePhase.idle =>
+        offered != null ? UpdateButtonKind.install : UpdateButtonKind.check,
+    };
+
+String updateButtonLabel(UpdateButtonKind k) => switch (k) {
+  UpdateButtonKind.check => '업데이트 확인',
+  UpdateButtonKind.checking => '확인 중',
+  UpdateButtonKind.preparing => '준비 중',
+  UpdateButtonKind.install => '업데이트 하기',
+  UpdateButtonKind.installing => '설치 중',
+};
+
+/// "3시간 전" for the last successful check.
+String _checkedAgo(DateTime at, DateTime now) {
+  final ago = now.difference(at);
+  if (ago < const Duration(minutes: 1)) return '방금';
+  if (ago < const Duration(hours: 1)) return '${ago.inMinutes}분 전';
+  if (ago < const Duration(days: 1)) return '${ago.inHours}시간 전';
+  return '${ago.inDays}일 전';
+}
+
+/// The line under the version: [text] to show, [key] that changes only
+/// when the meaning does (the line fades then, not on every percent or
+/// minute), and whether it reports a [problem].
+typedef UpdateStatusLine = ({String text, String key, bool problem});
+
+UpdateStatusLine updateStatusLine(
+  UpdateStatus s, {
+  String? offered,
+  required DateTime now,
+}) {
+  UpdateStatusLine line(String key, String text, {bool problem = false}) =>
+      (text: text, key: key, problem: problem);
+  switch (s.phase) {
+    case UpdatePhase.checking:
+      return line('checking', '새 버전이 있는지 확인하는 중이에요');
+    case UpdatePhase.downloading:
+      final v = s.available?.version;
+      final p = s.progress;
+      return line(
+        'preparing',
+        '새 버전 ${v ?? ''} 준비 중'
+            '${p == null ? '' : ' · ${(p * 100).round()}%'}',
+      );
+    case UpdatePhase.installing:
+      return line('installing', '새 버전으로 바꾸는 중이에요');
+    case UpdatePhase.ready:
+      return line('ready', '새 버전 ${s.readyVersion} 설치 준비 완료');
+    case UpdatePhase.idle:
+      break;
+  }
+  if (s.error != null) return line('error', s.error!, problem: true);
+  if (offered != null) return line('offered', '새 버전 $offered이 있어요');
+  final last = s.lastCheckedAt;
+  if (s.checkFailure != null) {
+    return line(
+      'failed',
+      last == null
+          ? s.checkFailure!
+          : '${s.checkFailure} · 마지막 확인 ${_checkedAgo(last, now)}',
+      problem: true,
+    );
+  }
+  final r = s.available;
+  if (r != null) {
+    return line(
+      'found',
+      s.blocked == null
+          ? '새 버전 ${r.version}이 있어요'
+          : '새 버전 ${r.version}이 있어요 · ${s.blocked}',
+    );
+  }
+  if (last != null) {
+    return line('latest', '최신 버전이에요 · ${_checkedAgo(last, now)} 확인');
+  }
+  return line('none', '');
+}
+
+/// Version line and the update button for the settings page. The button
+/// follows the update state: 업데이트 확인 → 확인 중 → 준비 중 → 업데이트
+/// 하기 (or back, with the reason underneath). Its label cross-fades and
+/// its width eases to the new label; the line underneath fades. The row
+/// keeps its height in every state; nothing animates while it rests.
 class UpdateSettingsTile extends ConsumerWidget {
   const UpdateSettingsTile({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(updateProvider);
-    final status = switch (s.phase) {
-      UpdatePhase.checking => '확인 중…',
-      UpdatePhase.downloading => '내려받는 중…',
-      UpdatePhase.installing => '설치 중…',
-      UpdatePhase.ready => '새 버전 ${s.readyVersion} 설치 준비 완료',
-      UpdatePhase.idle =>
-        s.available != null ? '새 버전 ${s.available!.version}' : '최신 버전',
+    final notifier = ref.read(updateProvider.notifier);
+    final offered = s.phase == UpdatePhase.idle
+        ? notifier.offeredVersion
+        : null;
+    final kind = updateButtonFor(s, offered: offered);
+    final now = ref.watch(nowProvider);
+    final line = updateStatusLine(s, offered: offered, now: now);
+    final palette = TokPalette.of(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    final lineHeight = scaler.scale(18);
+    final VoidCallback? onPressed = switch (kind) {
+      UpdateButtonKind.check => notifier.checkNow,
+      UpdateButtonKind.install => notifier.installNow,
+      _ => null,
     };
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          Expanded(child: Text('현재 버전 ${s.currentVersion ?? '-'} · $status')),
-          OutlinedButton(
-            onPressed: s.phase == UpdatePhase.idle
-                ? () => ref.read(updateProvider.notifier).checkNow()
-                : null,
-            child: const Text('업데이트 확인'),
-          ),
-        ],
+      child: SizedBox(
+        // Two lines of text or the button, whichever is taller; the same
+        // in every state.
+        height: math.max(2 * lineHeight + 2, 40),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '현재 버전 ${s.currentVersion ?? '-'}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 2),
+                  SizedBox(
+                    height: lineHeight,
+                    child: AnimatedSwitcher(
+                      duration: Motion.of(context, Motion.base),
+                      switchInCurve: Motion.enter,
+                      switchOutCurve: Motion.blend,
+                      layoutBuilder: (current, previous) => Stack(
+                        alignment: Alignment.centerLeft,
+                        children: [...previous, ?current],
+                      ),
+                      child: Text(
+                        line.text,
+                        key: ValueKey(line.key),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          height: 18 / 12,
+                          color: line.problem
+                              ? TokColors.red
+                              : palette.mutedText,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            _UpdateButton(
+              kind: kind,
+              progress: kind == UpdateButtonKind.preparing ? s.progress : null,
+              onPressed: onPressed,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The animated button of [UpdateSettingsTile].
+class _UpdateButton extends StatefulWidget {
+  const _UpdateButton({
+    required this.kind,
+    required this.progress,
+    required this.onPressed,
+  });
+
+  final UpdateButtonKind kind;
+  final double? progress;
+  final VoidCallback? onPressed;
+
+  /// The same feel as ChoiceBar's thumb.
+  static const morph = Duration(milliseconds: 190);
+  static const pulse = Duration(milliseconds: 420);
+
+  @override
+  State<_UpdateButton> createState() => _UpdateButtonState();
+}
+
+class _UpdateButtonState extends State<_UpdateButton>
+    with SingleTickerProviderStateMixin {
+  // Runs once when the button becomes "업데이트 하기"; idle otherwise.
+  late final _pulse = AnimationController(
+    vsync: this,
+    duration: _UpdateButton.pulse,
+  );
+
+  @override
+  void didUpdateWidget(_UpdateButton old) {
+    super.didUpdateWidget(old);
+    if (widget.kind == UpdateButtonKind.install &&
+        old.kind != UpdateButtonKind.install &&
+        !Motion.reduced(context)) {
+      _pulse.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = TokPalette.of(context);
+    final kind = widget.kind;
+    final install = kind == UpdateButtonKind.install;
+    final busy =
+        kind == UpdateButtonKind.checking ||
+        kind == UpdateButtonKind.preparing ||
+        kind == UpdateButtonKind.installing;
+    final reduced = Motion.reduced(context);
+    final morph = Motion.of(context, _UpdateButton.morph);
+    final fg = install ? TokColors.onAccent : null;
+    final Widget lead = busy
+        ? SizedBox.square(
+            dimension: 14,
+            child: RepaintBoundary(
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: palette.mutedText,
+              ),
+            ),
+          )
+        : Icon(
+            install ? Icons.system_update_alt_rounded : Icons.refresh_rounded,
+            size: 16,
+          );
+    final label = Row(
+      key: ValueKey(kind),
+      mainAxisSize: MainAxisSize.min,
+      children: [lead, const SizedBox(width: 6), Text(updateButtonLabel(kind))],
+    );
+    final progress = widget.progress;
+    return TweenAnimationBuilder<Color?>(
+      tween: ColorTween(end: install ? TokColors.accent : Colors.transparent),
+      duration: morph,
+      curve: Motion.enter,
+      builder: (context, fill, child) => AnimatedBuilder(
+        key: const ValueKey('update-pulse'),
+        animation: _pulse,
+        builder: (context, child) => Transform.scale(
+          // One gentle swell and back.
+          scale: 1 + 0.05 * math.sin(math.pi * _pulse.value),
+          child: child,
+        ),
+        child: Stack(
+          children: [
+            OutlinedButton(
+              key: const ValueKey('update-button'),
+              onPressed: widget.onPressed,
+              style: OutlinedButton.styleFrom(
+                backgroundColor: fill,
+                foregroundColor: fg,
+                disabledForegroundColor: palette.mutedText,
+                side: install
+                    ? BorderSide(color: fill ?? TokColors.accent)
+                    : null,
+              ),
+              child: reduced
+                  // States switch directly (AnimatedSize cannot run at
+                  // zero duration).
+                  ? label
+                  : AnimatedSize(
+                      duration: morph,
+                      curve: Motion.enter,
+                      child: AnimatedSwitcher(
+                        duration: morph,
+                        switchInCurve: Motion.enter,
+                        switchOutCurve: Motion.blend,
+                        // The new label alone sets the size, so the width
+                        // eases while the labels cross-fade; the old one
+                        // is clipped by AnimatedSize.
+                        layoutBuilder: (current, previous) => Stack(
+                          clipBehavior: Clip.none,
+                          alignment: Alignment.center,
+                          children: [
+                            for (final p in previous)
+                              Positioned.fill(
+                                child: OverflowBox(
+                                  maxWidth: double.infinity,
+                                  child: p,
+                                ),
+                              ),
+                            ?current,
+                          ],
+                        ),
+                        child: label,
+                      ),
+                    ),
+            ),
+            if (progress != null)
+              Positioned(
+                left: 10,
+                right: 10,
+                bottom: 4,
+                height: 2,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(1),
+                  child: TweenAnimationBuilder<double>(
+                    tween: Tween(end: progress),
+                    duration: morph,
+                    curve: Motion.enter,
+                    builder: (context, v, _) => LinearProgressIndicator(
+                      value: v,
+                      minHeight: 2,
+                      color: TokColors.accent,
+                      backgroundColor: palette.track,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

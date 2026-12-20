@@ -611,9 +611,11 @@ class Updater {
   bool isNewer(String version) => compareVersions(version, currentVersion) > 0;
 
   /// Newer release with both Windows assets, or null (also on any failure).
+  /// The newer release to install, or null when there is none; throws
+  /// [ReleaseCheckException] when GitHub could not be asked.
   Future<ReleaseInfo?> check() async {
     if (githubOwner.isEmpty) return null;
-    final r = await fetchLatestRelease(
+    final r = await checkLatestRelease(
       client,
       owner: githubOwner,
       repo: githubRepo,
@@ -645,8 +647,12 @@ class Updater {
     return null;
   }
 
-  /// Downloads and verifies [r] into a new work folder.
-  Future<PreparedUpdate> prepare(ReleaseInfo r) async {
+  /// Downloads and verifies [r] into a new work folder. [progress] gets
+  /// the bytes of the update file so far and its size.
+  Future<PreparedUpdate> prepare(
+    ReleaseInfo r, {
+    void Function(int done, int total)? progress,
+  }) async {
     final why = whyCannotInstall();
     if (why != null) throw UpdateException(why);
     if (parseReleaseVersion(r.version) != r.version || !isNewer(r.version)) {
@@ -679,11 +685,17 @@ class Updater {
       final zip = File(p.join(work.path, payloadName));
       final sink = zip.openSync(mode: FileMode.writeOnly);
       final String actual;
+      var done = 0;
+      progress?.call(0, zipAsset.size);
       try {
         actual = await downloadHashed(
           client,
           zipAsset.url,
-          (chunk) => sink.writeFromSync(chunk),
+          (chunk) {
+            sink.writeFromSync(chunk);
+            done += chunk.length;
+            progress?.call(done, zipAsset.size);
+          },
           maxBytes: maxZipBytes,
           expectedBytes: zipAsset.size,
         );

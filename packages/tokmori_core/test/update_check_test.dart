@@ -82,6 +82,70 @@ void main() {
     },
   );
 
+  test(
+    'settings A14: a failed check says why; no release is not a failure',
+    () async {
+      Future<Object?> outcome(MockClient c) async {
+        try {
+          return await checkLatestRelease(
+            c,
+            owner: 'o',
+            repo: 'r',
+            timeout: const Duration(milliseconds: 50),
+          );
+        } on ReleaseCheckException catch (e) {
+          return (e.kind, e.statusCode);
+        }
+      }
+
+      expect(
+        await outcome(MockClient((_) async => http.Response('nope', 404))),
+        isNull,
+      );
+      expect(
+        await outcome(MockClient((_) async => http.Response('rate', 403))),
+        (ReleaseCheckFailure.rateLimited, 403),
+      );
+      expect(
+        await outcome(MockClient((_) async => http.Response('rate', 429))),
+        (ReleaseCheckFailure.rateLimited, 429),
+      );
+      expect(await outcome(MockClient((_) async => http.Response('x', 502))), (
+        ReleaseCheckFailure.server,
+        502,
+      ));
+      expect(
+        await outcome(MockClient((_) async => http.Response('not json', 200))),
+        (ReleaseCheckFailure.badResponse, null),
+      );
+      expect(
+        await outcome(
+          MockClient((_) async => throw http.ClientException('offline')),
+        ),
+        (ReleaseCheckFailure.network, null),
+      );
+      expect(
+        await outcome(
+          MockClient((_) async {
+            await Future<void>.delayed(const Duration(seconds: 1));
+            return http.Response('{}', 200);
+          }),
+        ),
+        (ReleaseCheckFailure.timeout, null),
+      );
+      final ok = await outcome(
+        MockClient(
+          (_) async =>
+              http.Response.bytes(utf8.encode(jsonEncode(releaseJson)), 200),
+        ),
+      );
+      expect((ok! as ReleaseInfo).version, '1.2.0');
+      // The message names neither the address nor the body.
+      const e = ReleaseCheckException(ReleaseCheckFailure.server, 502);
+      expect(e.toString(), isNot(contains('github')));
+    },
+  );
+
   test('assetNamed matches the whole name only', () {
     final r = ReleaseInfo(
       version: '1.2.0',

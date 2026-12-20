@@ -25,6 +25,7 @@ class FakeUpdater extends Updater {
       );
 
   ReleaseInfo? latest = release;
+  Object? checkError;
   String? failedMarker;
   Completer<void>? prepareGate;
   Completer<void>? applyGate;
@@ -37,15 +38,25 @@ class FakeUpdater extends Updater {
   @override
   Future<ReleaseInfo?> check() async {
     calls.add('check');
+    if (checkError != null) throw checkError!;
     return latest;
   }
 
   @override
   String? whyCannotInstall() => null;
 
+  /// Download progress to report while [prepareGate] holds (done/total).
+  List<(int, int)> progressSteps = const [];
+
   @override
-  Future<PreparedUpdate> prepare(ReleaseInfo r) async {
+  Future<PreparedUpdate> prepare(
+    ReleaseInfo r, {
+    void Function(int done, int total)? progress,
+  }) async {
     calls.add('prepare ${r.version}');
+    for (final (d, t) in progressSteps) {
+      progress?.call(d, t);
+    }
     await prepareGate?.future;
     if (prepareError != null) throw prepareError!;
     return PreparedUpdate(

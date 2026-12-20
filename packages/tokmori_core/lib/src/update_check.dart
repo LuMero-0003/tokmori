@@ -107,9 +107,46 @@ int compareVersions(String a, String b) {
   return pa.compareTo(pb);
 }
 
+/// Why [checkLatestRelease] could not tell whether there is a release.
+enum ReleaseCheckFailure { network, timeout, rateLimited, server, badResponse }
+
+/// A release check that failed (not "no release"). Carries no address,
+/// header or body.
+class ReleaseCheckException implements Exception {
+  final ReleaseCheckFailure kind;
+  final int? statusCode;
+  const ReleaseCheckException(this.kind, [this.statusCode]);
+
+  @override
+  String toString() =>
+      'ReleaseCheckException(${kind.name}'
+      '${statusCode == null ? '' : ', $statusCode'})';
+}
+
 /// `GET /repos/<owner>/<repo>/releases/latest`. Any failure (404 when there
 /// is no release, 403 rate limit, network, bad JSON) returns null.
 Future<ReleaseInfo?> fetchLatestRelease(
+  http.Client c, {
+  required String owner,
+  required String repo,
+  Duration timeout = const Duration(seconds: 15),
+}) async {
+  try {
+    return await checkLatestRelease(
+      c,
+      owner: owner,
+      repo: repo,
+      timeout: timeout,
+    );
+  } on ReleaseCheckException {
+    return null;
+  }
+}
+
+/// [fetchLatestRelease] that tells a failed check from "nothing there":
+/// null when there is no (usable) release (404, or a tag that is not a
+/// version), [ReleaseCheckException] when the answer could not be had.
+Future<ReleaseInfo?> checkLatestRelease(
   http.Client c, {
   required String owner,
   required String repo,
@@ -119,8 +156,9 @@ Future<ReleaseInfo?> fetchLatestRelease(
     'api.github.com',
     '/repos/$owner/$repo/releases/latest',
   );
+  final http.Response res;
   try {
-    final res = await c
+    res = await c
         .get(
           uri,
           headers: const {
@@ -129,9 +167,24 @@ Future<ReleaseInfo?> fetchLatestRelease(
           },
         )
         .timeout(timeout);
-    if (res.statusCode != 200) return null;
+  } on http.ClientException {
+    throw const ReleaseCheckException(ReleaseCheckFailure.network);
+  } on TimeoutException {
+    throw const ReleaseCheckException(ReleaseCheckFailure.timeout);
+  }
+  final code = res.statusCode;
+  if (code == 404) return null;
+  if (code == 403 || code == 429) {
+    throw ReleaseCheckException(ReleaseCheckFailure.rateLimited, code);
+  }
+  if (code != 200) {
+    throw ReleaseCheckException(ReleaseCheckFailure.server, code);
+  }
+  try {
     final json = jsonDecode(utf8.decode(res.bodyBytes));
-    if (json is! Map<String, dynamic>) return null;
+    if (json is! Map<String, dynamic>) {
+      throw const ReleaseCheckException(ReleaseCheckFailure.badResponse);
+    }
     final tag = json['tag_name'];
     if (tag is! String) return null;
     final version = parseReleaseVersion(tag);
@@ -160,12 +213,8 @@ Future<ReleaseInfo?> fetchLatestRelease(
       notes: body is String ? body : '',
       assets: assets,
     );
-  } on http.ClientException {
-    return null;
-  } on TimeoutException {
-    return null;
   } on FormatException {
-    return null;
+    throw const ReleaseCheckException(ReleaseCheckFailure.badResponse);
   }
 }
 
