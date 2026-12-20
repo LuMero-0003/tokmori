@@ -103,3 +103,7 @@ flutter build windows --release
 - `design`: 모리와 서비스 아이콘의 픽셀 아트
 - `docs`: 설계 문서, 리뷰 기록, 스크린샷
 - `tool`: 릴리스·캡처 스크립트
+
+## 라이선스
+
+[MIT](LICENSE)
