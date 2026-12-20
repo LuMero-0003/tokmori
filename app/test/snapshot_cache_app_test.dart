@@ -14,6 +14,7 @@ import 'package:tokmori_core/tokmori_core.dart';
 
 import 'first_run_test.dart' show GatedCollector, saved021;
 import 'support/fixtures.dart';
+import 'support/temp_tree.dart';
 
 void main() {
   late Directory dir;
@@ -23,7 +24,7 @@ void main() {
     dir = Directory.systemTemp.createTempSync('tokmori_lastusage_');
     file = p.join(dir.path, 'last_usage.json');
   });
-  tearDown(() => dir.deleteSync(recursive: true));
+  tearDown(() => deleteTempTree(dir));
 
   Future<ProviderContainer> start(
     List<UsageCollector> collectors, {
