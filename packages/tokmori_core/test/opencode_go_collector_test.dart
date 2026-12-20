@@ -301,6 +301,40 @@ void main() {
       expect(sent, hasLength(3));
     });
 
+    test(
+      'review 0.3.5 #4: 429 carries its reason, status and Retry-After',
+      () async {
+        final c = collector(
+          (_) async => http.Response('', 429, headers: {'retry-after': '120'}),
+        );
+        final s = await c.collect();
+        expect(s.status, SnapshotStatus.stale);
+        expect(s.failure, FailureReason.rateLimited);
+        expect(s.httpStatus, 429);
+        expect(s.retryAfter, const Duration(minutes: 2));
+        noMarker(s);
+      },
+    );
+
+    test('review 0.3.5 #4: other failures are told apart too', () async {
+      Future<ProviderSnapshot> one(
+        Future<http.Response> Function(http.Request) answer,
+      ) => collector(answer).collect();
+      final server = await one((_) async => http.Response('', 503));
+      expect(server.failure, FailureReason.serverError);
+      expect(server.httpStatus, 503);
+      final broken = await one((_) async => http.Response('{}', 200));
+      expect(broken.failure, FailureReason.badResponse);
+      final offline = await one(
+        (_) async => throw http.ClientException('offline'),
+      );
+      expect(offline.failure, FailureReason.network);
+      // 401/403 keep their own key handling.
+      final rejected = await one((_) async => http.Response('', 401));
+      expect(rejected.status, SnapshotStatus.rejected);
+      expect(rejected.message, openCodeGoRejectedMessage);
+    });
+
     test('403 re-checks slowly (60 minutes)', () async {
       final c = collector((_) async => http.Response('', 403));
       expect((await c.collect()).message, openCodeGoNotSubscribedMessage);

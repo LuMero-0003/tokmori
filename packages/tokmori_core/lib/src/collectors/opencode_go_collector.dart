@@ -155,11 +155,22 @@ Map<String, String> _headers(String key, String userAgent) => {
   'User-Agent': userAgent,
 };
 
-/// One answer of the usage endpoint: its status (null: no answer) and the
-/// windows of a readable 200. Never the body or the key.
-typedef _Answer = ({int? status, List<UsageWindow>? windows});
+/// One answer of the usage endpoint: its status (null: no answer, then
+/// [failure] says why), the windows of a readable 200 and a 429's
+/// Retry-After. Never the body or the key.
+typedef _Answer = ({
+  int? status,
+  List<UsageWindow>? windows,
+  HttpFailure? failure,
+  Duration? retryAfter,
+});
 
-const _noAnswer = (status: null, windows: null);
+const _noAnswer = (
+  status: null,
+  windows: null,
+  failure: HttpFailure.network,
+  retryAfter: null,
+);
 
 /// A key's identity in memory: its SHA-256, never the key itself.
 String _digestOf(String key) => sha256.convert(utf8.encode(key)).toString();
@@ -263,8 +274,22 @@ class OpenCodeGoCollector implements UsageCollector {
   @override
   Future<ProviderSnapshot> collect({ProviderSnapshot? previous}) async {
     final now = _clock().toUtc();
-    ProviderSnapshot fail(SnapshotStatus s, String m) =>
-        staleFrom(id, previous, s, m, now);
+    ProviderSnapshot fail(
+      SnapshotStatus s,
+      String m, {
+      FailureReason failure = FailureReason.unknown,
+      Duration? retryAfter,
+      int? httpStatus,
+    }) => staleFrom(
+      id,
+      previous,
+      s,
+      m,
+      now,
+      failure: failure,
+      retryAfter: retryAfter,
+      httpStatus: httpStatus,
+    );
     final ticket = consent.take();
     if (ticket == null) {
       return fail(SnapshotStatus.needsLogin, openCodeGoOffMessage);
@@ -382,10 +407,12 @@ class OpenCodeGoCollector implements UsageCollector {
         windows: res.statusCode == 200 && res.body != null
             ? parseOpenCodeGoUsage(res.body!)
             : null,
+        failure: res.failure,
+        retryAfter: res.retryAfter,
       );
     } on Object {
       // Never throw, never pass on an error text (it could hold the key).
-      return (status: null, windows: null);
+      return _noAnswer;
     }
   }
 
@@ -394,7 +421,14 @@ class OpenCodeGoCollector implements UsageCollector {
     String digest,
     ConsentTicket ticket,
     DateTime now,
-    ProviderSnapshot Function(SnapshotStatus, String) fail,
+    ProviderSnapshot Function(
+      SnapshotStatus,
+      String, {
+      FailureReason failure,
+      Duration? retryAfter,
+      int? httpStatus,
+    })
+    fail,
   ) async {
     final answer =
         await _request(key, digest, ticket).join(ticket.withdrawn) ?? _noAnswer;
@@ -405,7 +439,12 @@ class OpenCodeGoCollector implements UsageCollector {
       case 200:
         final windows = answer.windows;
         if (windows == null) {
-          return fail(SnapshotStatus.error, openCodeGoUnreadableMessage);
+          return fail(
+            SnapshotStatus.error,
+            openCodeGoUnreadableMessage,
+            failure: FailureReason.badResponse,
+            httpStatus: 200,
+          );
         }
         return ProviderSnapshot(
           provider: id,
@@ -418,7 +457,15 @@ class OpenCodeGoCollector implements UsageCollector {
         final wait = _waits[digest]!;
         return fail(wait.status, wait.message);
       default:
-        return fail(SnapshotStatus.stale, openCodeGoRetryMessage);
+        // The same handling as the other services: a 429 waits for its
+        // Retry-After and blocks manual refreshes meanwhile.
+        return fail(
+          SnapshotStatus.stale,
+          openCodeGoRetryMessage,
+          failure: failureOfHttp(answer.status, answer.failure),
+          retryAfter: answer.retryAfter,
+          httpStatus: answer.status,
+        );
     }
   }
 }
