@@ -292,6 +292,10 @@ class ProviderSnapshot {
   /// `inGrace`).
   final DateTime? graceUntil;
 
+  /// Restored at start from the last run's saved values (see
+  /// `readSnapshotCache`), not collected in this run.
+  final bool cached;
+
   ProviderSnapshot({
     required this.provider,
     this.plan,
@@ -304,6 +308,7 @@ class ProviderSnapshot {
     this.failure,
     this.retryAfter,
     DateTime? graceUntil,
+    this.cached = false,
   }) : windows = List.unmodifiable(windows),
        balances = List.unmodifiable(balances),
        fetchedAt = fetchedAt.toUtc(),
@@ -326,6 +331,7 @@ class ProviderSnapshot {
     Object? failure = _unset,
     Object? retryAfter = _unset,
     Object? graceUntil = _unset,
+    bool? cached,
   }) => ProviderSnapshot(
     provider: provider ?? this.provider,
     plan: identical(plan, _unset) ? this.plan : plan as String?,
@@ -346,6 +352,7 @@ class ProviderSnapshot {
     graceUntil: identical(graceUntil, _unset)
         ? this.graceUntil
         : graceUntil as DateTime?,
+    cached: cached ?? this.cached,
   );
 
   Map<String, dynamic> toJson() => {
@@ -416,7 +423,8 @@ class ProviderSnapshot {
       other.balanceAvailable == balanceAvailable &&
       other.failure == failure &&
       other.retryAfter == retryAfter &&
-      other.graceUntil == graceUntil;
+      other.graceUntil == graceUntil &&
+      other.cached == cached;
 
   @override
   int get hashCode => Object.hash(
@@ -431,6 +439,7 @@ class ProviderSnapshot {
     failure,
     retryAfter,
     graceUntil,
+    cached,
   );
 
   @override

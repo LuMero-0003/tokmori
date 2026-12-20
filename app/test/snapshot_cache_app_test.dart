@@ -1,0 +1,173 @@
+// The last good values survive a restart (review A2).
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tokmori/app_state.dart';
+import 'package:tokmori/settings.dart';
+import 'package:tokmori/shared/provider_meta.dart';
+import 'package:tokmori_core/tokmori_core.dart';
+
+import 'first_run_test.dart' show GatedCollector, saved021;
+import 'support/fixtures.dart';
+
+void main() {
+  late Directory dir;
+  late String file;
+
+  setUp(() {
+    dir = Directory.systemTemp.createTempSync('tokmori_lastusage_');
+    file = p.join(dir.path, 'last_usage.json');
+  });
+  tearDown(() async {
+    // A write may still be finishing.
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    dir.deleteSync(recursive: true);
+  });
+
+  Future<ProviderContainer> start(
+    List<UsageCollector> collectors, {
+    String settings = saved021,
+  }) async {
+    SharedPreferences.setMockInitialValues({settingsKey: settings});
+    final prefs = await SharedPreferences.getInstance();
+    final c = ProviderContainer(
+      overrides: [
+        sharedPrefsProvider.overrideWithValue(prefs),
+        collectorsProvider.overrideWithValue(collectors),
+        snapshotCacheFileProvider.overrideWithValue(file),
+      ],
+    );
+    addTearDown(c.dispose);
+    return c;
+  }
+
+  /// Waits until the cache file holds [id] with [fetchedAt] (or none).
+  Future<void> fileHas(ProviderId id, DateTime? fetchedAt) async {
+    for (var i = 0; i < 200; i++) {
+      final got = readSnapshotCache(file)[id]?.fetchedAt;
+      if (got == fetchedAt) return;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    fail('cache never had ${id.name} at $fetchedAt');
+  }
+
+  test('the saved values show before the first answer, as cached', () async {
+    await writeSnapshotCache(file, [claudeSnap()]);
+    final never = Completer<void>().future;
+    final c = await start([
+      GatedCollector(claudeSnap(fiveHour: 50), never),
+      GatedCollector(codexSnap(), never),
+    ]);
+    c.listen(snapshotsProvider, (_, _) {});
+    final first = await c.read(snapshotsProvider.future);
+    final s = first[ProviderId.claude]!;
+    expect(s.cached, isTrue);
+    expect(s.status, SnapshotStatus.stale);
+    expect(s.fetchedAt, claudeSnap().fetchedAt);
+    expect(s.windows, claudeSnap().windows);
+    // Codex had nothing saved: still loading.
+    expect(first.containsKey(ProviderId.codex), isFalse);
+    final copy = statusCopy(s, fixedNow)!;
+    expect(copy.title, '저장된 값 · 3분 전 갱신');
+    expect(copy.detail, '새 값을 가져오는 중이에요');
+  });
+
+  test('each success is saved; a failure keeps the last good one', () async {
+    final good = claudeSnap();
+    var answer = good;
+    final c = await start([
+      _Answering(ProviderId.claude, () => answer),
+      GatedCollector(codexSnap()),
+    ]);
+    final poller = c.read(pollerProvider);
+    await poller.refreshNow();
+    await fileHas(ProviderId.claude, good.fetchedAt);
+    await fileHas(ProviderId.codex, codexSnap().fetchedAt);
+
+    answer = staleFrom(
+      ProviderId.claude,
+      good,
+      SnapshotStatus.stale,
+      'x',
+      fixedNow,
+      failure: FailureReason.rateLimited,
+    );
+    await poller.refreshOne(ProviderId.claude);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(
+      readSnapshotCache(file)[ProviderId.claude]!.fetchedAt,
+      good.fetchedAt,
+    );
+  });
+
+  test('a service turned off loses its saved values', () async {
+    await writeSnapshotCache(file, [claudeSnap(), codexSnap()]);
+    final c = await start([
+      GatedCollector(claudeSnap()),
+      GatedCollector(codexSnap()),
+    ]);
+    c.read(pollerProvider);
+    await c
+        .read(settingsProvider.notifier)
+        .update((s) => s.copyWith(enabled: {ProviderId.claude}));
+    for (var i = 0; i < 200; i++) {
+      if (readSnapshotCache(file).keys.join() == 'ProviderId.claude') break;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(readSnapshotCache(file).keys, [ProviderId.claude]);
+  });
+
+  test('a saved service that is off is not shown at start', () async {
+    await writeSnapshotCache(file, [claudeSnap(), agySnap()]);
+    final never = Completer<void>().future;
+    final c = await start([
+      GatedCollector(claudeSnap(), never),
+      GatedCollector(codexSnap(), never),
+      GatedCollector(agySnap(), never),
+    ]);
+    c.listen(snapshotsProvider, (_, _) {});
+    final first = await c.read(snapshotsProvider.future);
+    expect(first.keys, [ProviderId.claude]);
+  });
+
+  test('cached start values fire no alert and are not recorded', () {
+    final seeded = readSnapshotCache(file);
+    expect(seeded, isEmpty);
+    final cached = claudeSnap(fiveHour: 99)
+        .copyWith(status: SnapshotStatus.stale, cached: true);
+    final events = AlertEvaluator().evaluate({
+      ProviderId.claude: cached,
+    }, fixedNow);
+    expect(events, isEmpty);
+  });
+
+  test('the writer drops a service on request (OpenCode key change)', () async {
+    final w = SnapshotCacheWriter(file, const {});
+    w.onSnapshots({
+      ProviderId.claude: claudeSnap(),
+      ProviderId.opencodeGo: ocSnap(),
+    });
+    await w.flushed;
+    expect(readSnapshotCache(file).keys.toSet(), {
+      ProviderId.claude,
+      ProviderId.opencodeGo,
+    });
+    w.drop(ProviderId.opencodeGo);
+    await w.flushed;
+    expect(readSnapshotCache(file).keys, [ProviderId.claude]);
+  });
+}
+
+class _Answering implements UsageCollector {
+  _Answering(this.id, this.answer);
+  @override
+  final ProviderId id;
+  final ProviderSnapshot Function() answer;
+  @override
+  Future<ProviderSnapshot> collect({ProviderSnapshot? previous}) async =>
+      answer();
+}

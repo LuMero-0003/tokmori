@@ -173,9 +173,10 @@ class FirstRunCheck extends Notifier<bool> {
 
   /// Done once every service still decided by the check has answered.
   void _check(Map<ProviderId, ProviderSnapshot> answers) {
+    // Values saved by an earlier run are no answer.
     if (firstRunProbed
         .where((id) => !_touched.contains(id))
-        .every(answers.containsKey)) {
+        .every((id) => answers[id]?.cached == false)) {
       _finish();
     }
   }
@@ -219,14 +220,81 @@ final firstRunProvider = NotifierProvider<FirstRunCheck, bool>(
   FirstRunCheck.new,
 );
 
+/// Where the last good values are kept across restarts
+/// (`last_usage.json` next to the settings); null keeps nothing (tests,
+/// fake services).
+final snapshotCacheFileProvider = Provider<String?>((ref) => null);
+
+/// Keeps the cache file ([writeSnapshotCache]) in step with the last good
+/// snapshot of each provider: written after each success, an entry
+/// dropped when its provider is turned off or its key changes. A failure
+/// never replaces a saved value. Writes run one after another.
+class SnapshotCacheWriter {
+  SnapshotCacheWriter(this.path, Map<ProviderId, ProviderSnapshot> seed)
+    : _good = {...seed};
+
+  final String path;
+  final Map<ProviderId, ProviderSnapshot> _good;
+  Future<void> _queue = Future.value();
+
+  /// Done when every write asked for so far has finished.
+  Future<void> get flushed => _queue;
+
+  void onSnapshots(Map<ProviderId, ProviderSnapshot> snaps) {
+    var changed = false;
+    for (final e in snaps.entries) {
+      final s = e.value;
+      if (s.status != SnapshotStatus.ok || s.windows.isEmpty) continue;
+      if (e.key == ProviderId.deepseek) continue;
+      if (_good[e.key] == s) continue;
+      _good[e.key] = s;
+      changed = true;
+    }
+    if (changed) _write();
+  }
+
+  void drop(ProviderId id) {
+    if (_good.remove(id) != null) _write();
+  }
+
+  void _write() {
+    final snaps = _good.values.toList();
+    _queue = _queue.then((_) async {
+      try {
+        await writeSnapshotCache(path, snaps);
+      } on FileSystemException catch (e) {
+        // No path: it would name the user's folder.
+        stderr.writeln('last usage not saved (${e.osError?.message})');
+      }
+    });
+  }
+}
+
+/// The saved values of the enabled providers, read once at start.
+Map<ProviderId, ProviderSnapshot> _savedSnapshots(Ref ref, Settings s) {
+  final path = ref.read(snapshotCacheFileProvider);
+  if (path == null) return const {};
+  return {
+    for (final e in readSnapshotCache(path).entries)
+      if (s.enabled.contains(e.key)) e.key: e.value,
+  };
+}
+
 /// The running poller. Starts collecting as soon as it is first read and
-/// follows the poll interval and enabled providers in the settings.
+/// follows the poll interval and enabled providers in the settings. It
+/// starts with the values saved by the last run, marked cached.
 final pollerProvider = Provider<UsagePoller>((ref) {
   final initial = ref.read(settingsProvider);
+  final saved = _savedSnapshots(ref, initial);
   final poller = UsagePoller(
     collectors: ref.watch(collectorsProvider),
     interval: Duration(minutes: initial.pollMinutes),
+    initial: saved,
   );
+  final cachePath = ref.read(snapshotCacheFileProvider);
+  final cache = cachePath == null
+      ? null
+      : SnapshotCacheWriter(cachePath, saved);
   for (final id in ProviderId.values) {
     poller.setEnabled(id, initial.enabled.contains(id));
   }
@@ -236,8 +304,10 @@ final pollerProvider = Provider<UsagePoller>((ref) {
       poller,
       prev,
       next,
-      onDisabled: (id) =>
-          ref.read(providerRefreshingProvider.notifier).forget(id),
+      onDisabled: (id) {
+        ref.read(providerRefreshingProvider.notifier).forget(id);
+        cache?.drop(id);
+      },
     ),
   );
   // A saved key replaced or deleted: nothing of the old key stays (value,
@@ -245,8 +315,15 @@ final pollerProvider = Provider<UsagePoller>((ref) {
   // to after the collectors were built, so the consent gate (which hears
   // the same change first) has already started its new generation.
   ref.listen<OpenCodeKeyState>(openCodeKeyProvider, (prev, next) {
-    if (prev?.revision != next.revision) poller.reset(ProviderId.opencodeGo);
+    if (prev?.revision != next.revision) {
+      cache?.drop(ProviderId.opencodeGo);
+      poller.reset(ProviderId.opencodeGo);
+    }
   });
+  if (cache != null) {
+    final sub = poller.stream.listen(cache.onSnapshots);
+    ref.onDispose(sub.cancel);
+  }
   poller.start();
   ref.onDispose(poller.dispose);
   return poller;

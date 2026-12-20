@@ -266,6 +266,13 @@ String? graceHint(ProviderSnapshot s, DateTime now) {
 StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
   final cached = s.hasValues;
   if (inGrace(s, now)) return null;
+  if (s.cached && cached) {
+    return StatusCopy(
+      '저장된 값 · ${updatedAgoText(s.fetchedAt, now)}',
+      '새 값을 가져오는 중이에요',
+      Icons.history_rounded,
+    );
+  }
   final failure = s.failure;
   if (s.status == SnapshotStatus.ok) {
     if (s.balanceAvailable == false) return _lowBalance;

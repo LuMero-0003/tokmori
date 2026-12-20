@@ -59,6 +59,9 @@ Future<void> main(List<String> args) async {
           sharedPrefsProvider.overrideWithValue(prefs),
           homeDirProvider.overrideWithValue('$sample\\home'),
           statsDirProvider.overrideWithValue('$sample\\stats'),
+          snapshotCacheFileProvider.overrideWithValue(
+            lastUsageFile('$sample\\stats'),
+          ),
           secretsDirProvider.overrideWithValue(null),
           userAgentProvider.overrideWithValue('tokenmori/${info.version}'),
           collectorsProvider.overrideWith((ref) => debugSampleCollectors()),
@@ -76,6 +79,12 @@ Future<void> main(List<String> args) async {
       overrides: [
         sharedPrefsProvider.overrideWithValue(prefs),
         statsDirProvider.overrideWithValue(defaultStatsDir(home)),
+        // Faked services never replace the saved real values.
+        snapshotCacheFileProvider.overrideWithValue(
+          fakeDeepSeek || fakeOpenCode
+              ? null
+              : lastUsageFile(defaultStatsDir(home)),
+        ),
         // Faking OpenCode: the real key file is never looked at.
         secretsDirProvider.overrideWithValue(
           fakeOpenCode ? null : defaultSecretsDir(home),

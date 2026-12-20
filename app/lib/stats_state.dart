@@ -27,6 +27,11 @@ String defaultStatsDir(String home) {
   return p.join(base, 'io.github.lumero', 'Tokenmori', 'stats');
 }
 
+/// The last good usage values (see `SnapshotCacheWriter`): next to the
+/// statistics folder, not in it, so "통계 기록 지우기" keeps it.
+String lastUsageFile(String statsDir) =>
+    p.join(p.dirname(statsDir), 'last_usage.json');
+
 /// Files the statistics write; "통계 기록 지우기" removes exactly these.
 const tokenStoreFile = 'tokens.json';
 List<String> statsFiles(String dir) => [
