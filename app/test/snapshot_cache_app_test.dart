@@ -47,7 +47,9 @@ void main() {
 
   /// Waits until the cache file holds [id] with [fetchedAt] (or none).
   Future<void> fileHas(ProviderId id, DateTime? fetchedAt) async {
-    for (var i = 0; i < 200; i++) {
+    // Generous: a full parallel run is slow, and a scanner may hold the
+    // file for a moment (it then reads as empty).
+    for (var i = 0; i < 1000; i++) {
       final got = readSnapshotCache(file)[id]?.fetchedAt;
       if (got == fetchedAt) return;
       await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -97,11 +99,9 @@ void main() {
       failure: FailureReason.rateLimited,
     );
     await poller.refreshOne(ProviderId.claude);
+    expect(poller.current[ProviderId.claude]!.failure, isNotNull);
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(
-      readSnapshotCache(file)[ProviderId.claude]!.fetchedAt,
-      good.fetchedAt,
-    );
+    await fileHas(ProviderId.claude, good.fetchedAt);
   });
 
   test('a service turned off loses its saved values', () async {
@@ -114,7 +114,7 @@ void main() {
     await c
         .read(settingsProvider.notifier)
         .update((s) => s.copyWith(enabled: {ProviderId.claude}));
-    for (var i = 0; i < 200; i++) {
+    for (var i = 0; i < 1000; i++) {
       if (readSnapshotCache(file).keys.join() == 'ProviderId.claude') break;
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
