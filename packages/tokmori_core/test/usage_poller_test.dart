@@ -664,6 +664,86 @@ void main() {
       expect(poller.current[ProviderId.claude]!.failure, FailureReason.timeout);
     });
   });
+
+  group('diagnostics (review A8)', () {
+    test(
+      'attempts, successes, failures and the next try per provider',
+      () async {
+        var t = DateTime.utc(2026, 12, 20, 9);
+        var fail = false;
+        final c = FakeCollector(ProviderId.claude, (prev) async {
+          if (!fail) return okSnap(ProviderId.claude, 1);
+          return staleFrom(
+            ProviderId.claude,
+            prev,
+            SnapshotStatus.stale,
+            'x',
+            t,
+            failure: FailureReason.rateLimited,
+            httpStatus: 429,
+          );
+        });
+        final poller = UsagePoller(
+          collectors: [c],
+          clock: () => t,
+          interval: const Duration(minutes: 5),
+        );
+        expect(poller.diagnostics(ProviderId.claude).lastAttemptAt, isNull);
+        await poller.refreshNow();
+        var d = poller.diagnostics(ProviderId.claude);
+        expect(d.lastAttemptAt, t);
+        expect(d.lastSuccessAt, t);
+        expect(d.failures, 0);
+        expect(d.failure, isNull);
+        expect(d.lastDuration, isNotNull);
+
+        t = t.add(const Duration(minutes: 5));
+        fail = true;
+        await poller.refreshNow();
+        d = poller.diagnostics(ProviderId.claude);
+        expect(d.lastAttemptAt, t);
+        expect(d.lastSuccessAt, t.subtract(const Duration(minutes: 5)));
+        expect(d.failures, 1);
+        expect(d.failure, FailureReason.rateLimited);
+        expect(d.httpStatus, 429);
+        expect(d.coolingDown, isTrue);
+        // Not running: no next attempt is planned.
+        expect(d.nextAttemptIn, isNull);
+
+        expect(poller.events.map((e) => e.failure), [
+          null,
+          FailureReason.rateLimited,
+        ]);
+        expect(poller.events.last.httpStatus, 429);
+        expect(poller.events.last.provider, ProviderId.claude);
+        expect(poller.events.last.at, t);
+      },
+    );
+
+    test('the event buffer keeps the last 100', () async {
+      final c = FakeCollector(
+        ProviderId.claude,
+        (_) async => okSnap(ProviderId.claude, 1),
+      );
+      final poller = UsagePoller(collectors: [c]);
+      for (var i = 0; i < 105; i++) {
+        await poller.refreshNow();
+      }
+      expect(poller.events, hasLength(UsagePoller.maxEvents));
+      expect(UsagePoller.maxEvents, 100);
+    });
+
+    test('a provider turned off loses its diagnostics', () async {
+      final c = FakeCollector(
+        ProviderId.claude,
+        (_) async => okSnap(ProviderId.claude, 1),
+      );
+      final poller = UsagePoller(collectors: [c]);
+      await poller.refreshNow();
+      poller.setEnabled(ProviderId.claude, false);
+      expect(poller.diagnostics(ProviderId.claude).lastAttemptAt, isNull);
+    });
+  });
 }
 
 class _FixedRandom implements math.Random {

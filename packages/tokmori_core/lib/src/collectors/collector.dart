@@ -19,6 +19,7 @@ ProviderSnapshot staleFrom(
   DateTime now, {
   FailureReason failure = FailureReason.unknown,
   Duration? retryAfter,
+  int? httpStatus,
 }) {
   return ProviderSnapshot(
     provider: id,
@@ -31,5 +32,6 @@ ProviderSnapshot staleFrom(
     balanceAvailable: previous?.balanceAvailable,
     failure: failure,
     retryAfter: failure == FailureReason.rateLimited ? retryAfter : null,
+    httpStatus: httpStatus,
   );
 }

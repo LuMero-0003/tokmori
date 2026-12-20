@@ -450,7 +450,11 @@ void main() {
         );
         final rect = t.getRect(icon);
         expect(rect.width * 1.5, closeTo(32, 1e-6), reason: '$id');
-        final name = t.getRect(find.text(providerName(id)).last);
+        // The name in the icon's own row (the diagnostics list it too).
+        final row = find.ancestor(of: icon, matching: find.byType(Row)).first;
+        final name = t.getRect(
+          find.descendant(of: row, matching: find.text(providerName(id))),
+        );
         expect(rect.center.dy, closeTo(name.center.dy, 1), reason: '$id');
       }
     });

@@ -362,6 +362,7 @@ class DeepSeekCollector implements UsageCollector {
           final failure = failureOfHttp(res.statusCode, res.failure);
           return fail(SnapshotStatus.stale, _msgRetry).copyWith(
             failure: failure,
+            httpStatus: res.statusCode,
             retryAfter: failure == FailureReason.rateLimited
                 ? res.retryAfter
                 : null,

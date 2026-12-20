@@ -292,6 +292,10 @@ class ProviderSnapshot {
   /// `inGrace`).
   final DateTime? graceUntil;
 
+  /// The HTTP status of the failed request, when there was one (for the
+  /// diagnostics; never a body or header).
+  final int? httpStatus;
+
   /// Restored at start from the last run's saved values (see
   /// `readSnapshotCache`), not collected in this run.
   final bool cached;
@@ -309,6 +313,7 @@ class ProviderSnapshot {
     this.retryAfter,
     DateTime? graceUntil,
     this.cached = false,
+    this.httpStatus,
   }) : windows = List.unmodifiable(windows),
        balances = List.unmodifiable(balances),
        fetchedAt = fetchedAt.toUtc(),
@@ -332,6 +337,7 @@ class ProviderSnapshot {
     Object? retryAfter = _unset,
     Object? graceUntil = _unset,
     bool? cached,
+    Object? httpStatus = _unset,
   }) => ProviderSnapshot(
     provider: provider ?? this.provider,
     plan: identical(plan, _unset) ? this.plan : plan as String?,
@@ -353,6 +359,9 @@ class ProviderSnapshot {
         ? this.graceUntil
         : graceUntil as DateTime?,
     cached: cached ?? this.cached,
+    httpStatus: identical(httpStatus, _unset)
+        ? this.httpStatus
+        : httpStatus as int?,
   );
 
   Map<String, dynamic> toJson() => {
@@ -424,7 +433,8 @@ class ProviderSnapshot {
       other.failure == failure &&
       other.retryAfter == retryAfter &&
       other.graceUntil == graceUntil &&
-      other.cached == cached;
+      other.cached == cached &&
+      other.httpStatus == httpStatus;
 
   @override
   int get hashCode => Object.hash(
@@ -440,6 +450,7 @@ class ProviderSnapshot {
     retryAfter,
     graceUntil,
     cached,
+    httpStatus,
   );
 
   @override

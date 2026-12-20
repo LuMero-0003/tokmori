@@ -9,6 +9,7 @@ import 'package:tokmori_core/tokmori_core.dart';
 import '../app_state.dart';
 import '../settings.dart';
 import 'deepseek_ui.dart';
+import 'diagnostics_section.dart';
 import 'opencode_ui.dart';
 import 'secret_store.dart';
 import '../shared/choice_bar.dart';
@@ -381,6 +382,7 @@ class SettingsPage extends ConsumerWidget {
             ),
             ?extra,
           ]),
+          section('진단', const [DiagnosticsSection()]),
         ],
       ),
     );

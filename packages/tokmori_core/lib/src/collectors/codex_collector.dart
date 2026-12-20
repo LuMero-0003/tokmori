@@ -111,6 +111,7 @@ class CodexCollector implements UsageCollector {
         _msgRunCli,
         now,
         failure: FailureReason.auth,
+        httpStatus: 401,
       );
     }
     // Anything but 200 (including an unfollowed 3xx) is a failed fetch.
@@ -123,6 +124,7 @@ class CodexCollector implements UsageCollector {
         now,
         failure: failureOfHttp(res.statusCode, res.failure),
         retryAfter: res.retryAfter,
+        httpStatus: res.statusCode,
       );
     }
     ProviderSnapshot unreadable(SnapshotStatus status) => staleFrom(

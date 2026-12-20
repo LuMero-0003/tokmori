@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'collectors/collector.dart';
@@ -48,6 +49,58 @@ Duration transientRetryDelay({
   return capped < floor ? floor : capped;
 }
 
+/// One finished collection, for the diagnostics (memory only).
+class PollEvent {
+  const PollEvent({
+    required this.at,
+    required this.provider,
+    required this.took,
+    this.failure,
+    this.httpStatus,
+  });
+
+  /// When it finished (UTC).
+  final DateTime at;
+  final ProviderId provider;
+  final Duration took;
+
+  /// Null for a success.
+  final FailureReason? failure;
+  final int? httpStatus;
+}
+
+/// What the poller knows of one provider's collections.
+class ProviderDiagnostics {
+  const ProviderDiagnostics({
+    this.lastAttemptAt,
+    this.lastDuration,
+    this.lastSuccessAt,
+    this.failures = 0,
+    this.failure,
+    this.httpStatus,
+    this.nextAttemptIn,
+    this.coolingDown = false,
+  });
+
+  /// When the latest collection finished (UTC).
+  final DateTime? lastAttemptAt;
+  final Duration? lastDuration;
+
+  /// When the latest successful collection finished (UTC).
+  final DateTime? lastSuccessAt;
+
+  /// Failures in a row.
+  final int failures;
+
+  /// The latest collection's failure; null after a success.
+  final FailureReason? failure;
+  final int? httpStatus;
+
+  /// See [UsagePoller.nextAttemptIn].
+  final Duration? nextAttemptIn;
+  final bool coolingDown;
+}
+
 /// Runs the collectors on an interval and publishes their snapshots.
 class UsagePoller {
   final Map<ProviderId, UsageCollector> _collectors;
@@ -73,6 +126,16 @@ class UsagePoller {
   final Map<ProviderId, Duration> _retryAt = {};
   final Map<ProviderId, Duration> _cooldownUntil = {};
   final math.Random _random;
+
+  /// Wall-clock times (UTC) of the latest attempt and success, and how long
+  /// the latest attempt took.
+  final Map<ProviderId, DateTime> _attemptAt = {};
+  final Map<ProviderId, DateTime> _successAt = {};
+  final Map<ProviderId, Duration> _took = {};
+  final _events = Queue<PollEvent>();
+
+  /// How many [events] are kept.
+  static const maxEvents = 100;
 
   /// The least wait after a transient failure (tests shorten it).
   final Duration retryFloor;
@@ -142,6 +205,27 @@ class UsagePoller {
     return until != null && _mono.elapsed < until;
   }
 
+  /// The latest collections, oldest first (at most [maxEvents]; memory
+  /// only, never written).
+  List<PollEvent> get events => List.unmodifiable(_events);
+
+  ProviderDiagnostics diagnostics(ProviderId id) {
+    final snap = _current[id];
+    final attempted = _attemptAt[id];
+    return ProviderDiagnostics(
+      lastAttemptAt: attempted,
+      lastDuration: _took[id],
+      lastSuccessAt: _successAt[id],
+      failures: _failures[id] ?? 0,
+      failure: attempted == null || snap?.status == SnapshotStatus.ok
+          ? null
+          : snap?.failure ?? FailureReason.unknown,
+      httpStatus: attempted == null ? null : snap?.httpStatus,
+      nextAttemptIn: nextAttemptIn(id),
+      coolingDown: coolingDown(id),
+    );
+  }
+
   /// How long until [id] is collected again; null while it is being
   /// collected, before its first result, or when polling is stopped.
   Duration? nextAttemptIn(ProviderId id) {
@@ -187,6 +271,9 @@ class UsagePoller {
   }
 
   void _forgetTiming(ProviderId id) {
+    _attemptAt.remove(id);
+    _successAt.remove(id);
+    _took.remove(id);
     _failures.remove(id);
     _lastDone.remove(id);
     _transient.remove(id);
@@ -236,6 +323,7 @@ class UsagePoller {
   Future<void> _doCollect(ProviderId id, int generation) async {
     final collector = _collectors[id]!;
     final previous = _current[id];
+    final started = _mono.elapsed;
     ProviderSnapshot snap;
     try {
       // `.then` re-wraps the future so its runtime type is exactly
@@ -270,6 +358,25 @@ class UsagePoller {
     }
     final done = _mono.elapsed;
     _lastDone[id] = done;
+    final at = _clock().toUtc();
+    final took = done - started;
+    _attemptAt[id] = at;
+    _took[id] = took;
+    if (snap.status == SnapshotStatus.ok) _successAt[id] = at;
+    _events.addLast(
+      PollEvent(
+        at: at,
+        provider: id,
+        took: took,
+        failure: snap.status == SnapshotStatus.ok
+            ? null
+            : snap.failure ?? FailureReason.unknown,
+        httpStatus: snap.httpStatus,
+      ),
+    );
+    while (_events.length > maxEvents) {
+      _events.removeFirst();
+    }
     _retryAt.remove(id);
     _cooldownUntil.remove(id);
     final failure = snap.failure;

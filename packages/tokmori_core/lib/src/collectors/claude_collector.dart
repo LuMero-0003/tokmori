@@ -99,6 +99,7 @@ class ClaudeCollector implements UsageCollector {
       String message,
       FailureReason failure, {
       Duration? retryAfter,
+      int? httpStatus,
     }) => staleFrom(
       id,
       previous,
@@ -107,9 +108,15 @@ class ClaudeCollector implements UsageCollector {
       now,
       failure: failure,
       retryAfter: retryAfter,
+      httpStatus: httpStatus,
     );
-    ProviderSnapshot failed(_UsageResult r) =>
-        fail(r.failStatus, _msgFailed, r.failure, retryAfter: r.retryAfter);
+    ProviderSnapshot failed(_UsageResult r) => fail(
+      r.failStatus,
+      _msgFailed,
+      r.failure,
+      retryAfter: r.retryAfter,
+      httpStatus: r.statusCode,
+    );
 
     final creds = await _readCredentials();
     if (creds == null) {
@@ -154,6 +161,7 @@ class ClaudeCollector implements UsageCollector {
         SnapshotStatus.stale,
         _msgRunCli,
         cli.timedOut ? FailureReason.cliTimeout : FailureReason.auth,
+        httpStatus: retry?.statusCode,
       );
     }
     return failed(retry);
