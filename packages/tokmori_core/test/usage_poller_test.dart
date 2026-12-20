@@ -580,36 +580,48 @@ void main() {
     });
 
     test('Retry-After is honoured', () async {
+      var mono = Duration.zero;
       final c = FakeCollector(
         ProviderId.claude,
-        (prev) async =>
-            limited(prev, retryAfter: const Duration(milliseconds: 250)),
+        (prev) async => limited(prev, retryAfter: const Duration(minutes: 7)),
       );
       final poller = UsagePoller(
         collectors: [c],
-        interval: const Duration(seconds: 5),
-        retryFloor: const Duration(milliseconds: 10),
+        interval: const Duration(minutes: 5),
+        monotonic: () => mono,
       );
       poller.start();
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      expect(c.calls, 1);
-      await Future<void>.delayed(const Duration(milliseconds: 250));
+      await pumpEventQueue();
       poller.stop();
-      expect(c.calls, 2);
+      expect(c.calls, 1);
+      poller.start();
+      // start() collects only what is due; the retry is 7 minutes away.
+      await pumpEventQueue();
+      expect(c.calls, 1);
+      expect(
+        poller.nextAttemptIn(ProviderId.claude),
+        const Duration(minutes: 7),
+      );
+      mono += const Duration(minutes: 6);
+      expect(
+        poller.nextAttemptIn(ProviderId.claude),
+        const Duration(minutes: 1),
+      );
+      poller.stop();
     });
 
     test(
       'a manual refresh during a rate-limit cooldown sends nothing',
       () async {
+        var mono = Duration.zero;
         final c = FakeCollector(
           ProviderId.claude,
-          (prev) async =>
-              limited(prev, retryAfter: const Duration(milliseconds: 200)),
+          (prev) async => limited(prev, retryAfter: const Duration(minutes: 2)),
         );
         final poller = UsagePoller(
           collectors: [c],
-          interval: const Duration(seconds: 5),
-          retryFloor: const Duration(milliseconds: 10),
+          interval: const Duration(minutes: 5),
+          monotonic: () => mono,
         );
         await poller.refreshNow();
         expect(c.calls, 1);
@@ -617,7 +629,7 @@ void main() {
         await poller.refreshOne(ProviderId.claude);
         await poller.refreshNow();
         expect(c.calls, 1);
-        await Future<void>.delayed(const Duration(milliseconds: 250));
+        mono += const Duration(minutes: 2);
         expect(poller.coolingDown(ProviderId.claude), isFalse);
         await poller.refreshOne(ProviderId.claude);
         expect(c.calls, 2);

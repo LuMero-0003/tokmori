@@ -110,8 +110,8 @@ class UsagePoller {
 
   /// Monotonic time for scheduling and backoff, so that setting the system
   /// clock back does not stall polling. [_clock] is only used for
-  /// `fetchedAt`.
-  final Stopwatch _mono = Stopwatch()..start();
+  /// `fetchedAt`. Injectable for tests ([monotonic]).
+  final Duration Function() _elapsed;
 
   final Map<ProviderId, ProviderSnapshot> _current;
   final Set<ProviderId> _enabled;
@@ -163,8 +163,10 @@ class UsagePoller {
     DateTime Function()? clock,
     math.Random? random,
     this.retryFloor = transientRetryFloor,
+    Duration Function()? monotonic,
   }) : _collectors = {for (final c in collectors) c.id: c},
        _clock = clock ?? DateTime.now,
+       _elapsed = monotonic ?? _stopwatchElapsed(),
        _random = random ?? math.Random(),
        _current = {...?initial},
        _enabled = {for (final c in collectors) c.id};
@@ -206,7 +208,7 @@ class UsagePoller {
   /// [nextAttemptIn] has passed, not even for a manual refresh.
   bool coolingDown(ProviderId id) {
     final until = _cooldownUntil[id];
-    return until != null && _mono.elapsed < until;
+    return until != null && _elapsed() < until;
   }
 
   /// The latest collections, oldest first (at most [maxEvents]; memory
@@ -238,7 +240,7 @@ class UsagePoller {
     }
     final due = _nextDue(id);
     if (due == null) return null;
-    final left = due - _mono.elapsed;
+    final left = due - _elapsed();
     return left.isNegative ? Duration.zero : left;
   }
 
@@ -328,7 +330,7 @@ class UsagePoller {
   Future<void> _doCollect(ProviderId id, int generation) async {
     final collector = _collectors[id]!;
     final previous = _current[id];
-    final started = _mono.elapsed;
+    final started = _elapsed();
     ProviderSnapshot snap;
     try {
       // `.then` re-wraps the future so its runtime type is exactly
@@ -361,7 +363,7 @@ class UsagePoller {
     if (!_enabled.contains(id) || (_generation[id] ?? 0) != generation) {
       return;
     }
-    final done = _mono.elapsed;
+    final done = _elapsed();
     _lastDone[id] = done;
     final at = _clock().toUtc();
     final took = done - started;
@@ -439,7 +441,7 @@ class UsagePoller {
     _timer?.cancel();
     _timer = null;
     if (!_running) return;
-    final now = _mono.elapsed;
+    final now = _elapsed();
     Duration? earliest;
     for (final id in _enabledIds()) {
       if (_inFlight.containsKey(id)) continue;
@@ -454,7 +456,7 @@ class UsagePoller {
   void _tick() {
     _timer = null;
     if (!_running) return;
-    final now = _mono.elapsed;
+    final now = _elapsed();
     for (final id in _enabledIds()) {
       if (_inFlight.containsKey(id)) continue;
       final due = _nextDue(id);
@@ -468,4 +470,10 @@ class UsagePoller {
   void _emit() {
     if (!_controller.isClosed) _controller.add(current);
   }
+}
+
+/// Elapsed time of a stopwatch started now.
+Duration Function() _stopwatchElapsed() {
+  final w = Stopwatch()..start();
+  return () => w.elapsed;
 }

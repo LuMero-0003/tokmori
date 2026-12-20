@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori/app_state.dart';
 import 'package:tokmori/settings.dart';
 import 'package:tokmori/shared/provider_meta.dart';
+import 'package:tokmori/stats_state.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'first_run_test.dart' show GatedCollector, saved021;
@@ -22,11 +23,7 @@ void main() {
     dir = Directory.systemTemp.createTempSync('tokmori_lastusage_');
     file = p.join(dir.path, 'last_usage.json');
   });
-  tearDown(() async {
-    // A write may still be finishing.
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    dir.deleteSync(recursive: true);
-  });
+  tearDown(() => dir.deleteSync(recursive: true));
 
   Future<ProviderContainer> start(
     List<UsageCollector> collectors, {
@@ -42,19 +39,13 @@ void main() {
       ],
     );
     addTearDown(c.dispose);
+    // Runs before dispose (last added, first run): every queued write is
+    // on disk before the folder goes.
+    addTearDown(() async {
+      c.read(pollerProvider).stop();
+      await c.read(snapshotCacheWriterProvider)?.close();
+    });
     return c;
-  }
-
-  /// Waits until the cache file holds [id] with [fetchedAt] (or none).
-  Future<void> fileHas(ProviderId id, DateTime? fetchedAt) async {
-    // Generous: a full parallel run is slow, and a scanner may hold the
-    // file for a moment (it then reads as empty).
-    for (var i = 0; i < 1000; i++) {
-      final got = readSnapshotCache(file)[id]?.fetchedAt;
-      if (got == fetchedAt) return;
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-    }
-    fail('cache never had ${id.name} at $fetchedAt');
   }
 
   test('the saved values show before the first answer, as cached', () async {
@@ -125,9 +116,18 @@ void main() {
       GatedCollector(codexSnap()),
     ]);
     final poller = c.read(pollerProvider);
+    final writer = c.read(snapshotCacheWriterProvider)!;
     await poller.refreshNow();
-    await fileHas(ProviderId.claude, good.fetchedAt);
-    await fileHas(ProviderId.codex, codexSnap().fetchedAt);
+    await pumpEventQueue();
+    await writer.flushed;
+    expect(
+      readSnapshotCache(file)[ProviderId.claude]?.fetchedAt,
+      good.fetchedAt,
+    );
+    expect(
+      readSnapshotCache(file)[ProviderId.codex]?.fetchedAt,
+      codexSnap().fetchedAt,
+    );
 
     answer = staleFrom(
       ProviderId.claude,
@@ -137,10 +137,17 @@ void main() {
       fixedNow,
       failure: FailureReason.rateLimited,
     );
+    // A wrong write would be queued by now; wait for the queue itself.
+    final before = File(file).lastModifiedSync();
     await poller.refreshOne(ProviderId.claude);
     expect(poller.current[ProviderId.claude]!.failure, isNotNull);
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    await fileHas(ProviderId.claude, good.fetchedAt);
+    await pumpEventQueue();
+    await writer.flushed;
+    expect(
+      readSnapshotCache(file)[ProviderId.claude]?.fetchedAt,
+      good.fetchedAt,
+    );
+    expect(File(file).lastModifiedSync(), before, reason: 'nothing written');
   });
 
   test('a service turned off loses its saved values', () async {
@@ -153,10 +160,7 @@ void main() {
     await c
         .read(settingsProvider.notifier)
         .update((s) => s.copyWith(enabled: {ProviderId.claude}));
-    for (var i = 0; i < 1000; i++) {
-      if (readSnapshotCache(file).keys.join() == 'ProviderId.claude') break;
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-    }
+    await c.read(snapshotCacheWriterProvider)!.flushed;
     expect(readSnapshotCache(file).keys, [ProviderId.claude]);
   });
 
@@ -173,15 +177,21 @@ void main() {
     expect(first.keys, [ProviderId.claude]);
   });
 
-  test('cached start values fire no alert and are not recorded', () {
-    final seeded = readSnapshotCache(file);
-    expect(seeded, isEmpty);
+  test('cached start values fire no alert and are not recorded', () async {
     final cached = claudeSnap(fiveHour: 99)
         .copyWith(status: SnapshotStatus.stale, cached: true);
     final events = AlertEvaluator().evaluate({
       ProviderId.claude: cached,
     }, fixedNow);
     expect(events, isEmpty);
+    // The recorder, on and given the saved values, writes nothing.
+    final history = p.join(dir.path, 'stats');
+    final recorder = UsageRecorder(history)..setEnabled(true, const []);
+    await recorder.record([cached]);
+    expect(UsageHistory(history).readAll(), isEmpty);
+    // A fresh answer is recorded (the recorder works at all).
+    await recorder.record([claudeSnap(fiveHour: 99)]);
+    expect(UsageHistory(history).readAll(), isNotEmpty);
   });
 
   test('review 0.3.5 #7: closing waits for a queued drop and takes no '
