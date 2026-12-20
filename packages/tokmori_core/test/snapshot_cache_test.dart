@@ -131,4 +131,79 @@ void main() {
     expect(File('$path.tmp').existsSync(), isFalse);
     expect(readSnapshotCache(path), hasLength(1));
   });
+
+  group('review 0.3.5 #2: only safe text reaches the file', () {
+    const email = 'kim.minsu@example.com';
+    ProviderSnapshot risky() => ProviderSnapshot(
+      provider: ProviderId.claude,
+      plan: email,
+      windows: [
+        UsageWindow(id: '5h', label: '5시간', usedPercent: 10),
+        UsageWindow(id: '7d:$email', label: '주간 · $email', usedPercent: 5),
+        UsageWindow(
+          id: '7d:gemini-pro',
+          label: '주간 · Gemini Pro',
+          usedPercent: 7,
+        ),
+        UsageWindow(
+          id: '7d:${'x' * 80}',
+          label: '주간 · ${'y' * 80}',
+          usedPercent: 3,
+        ),
+        UsageWindow(id: 'org_0123456789abcdef', label: 'org', usedPercent: 1),
+      ],
+      fetchedAt: at,
+      status: SnapshotStatus.ok,
+    );
+
+    test('ids, labels and plans from the provider are not written', () {
+      final text = encodeSnapshotCache([risky()]);
+      expect(text, isNot(contains('example.com')));
+      expect(text, isNot(contains('kim.minsu')));
+      expect(text, isNot(contains('0123456789abcdef')));
+      expect(text, isNot(contains('x' * 20)));
+      expect(text, isNot(contains('y' * 20)));
+    });
+
+    test('what is written is read back whole', () {
+      final back = decodeSnapshotCache(encodeSnapshotCache([risky()]));
+      final s = back[ProviderId.claude]!;
+      expect(s.windows, hasLength(5));
+      expect(s.windows.map((w) => w.id).take(1), ['5h']);
+      expect(s.windows[2].label, '주간 · Gemini Pro');
+      expect(s.windows[1].label, '주간 · 기타 한도');
+      expect(s.plan, isNull, reason: 'not a known plan');
+    });
+
+    test('known plans are kept', () {
+      final back = decodeSnapshotCache(
+        encodeSnapshotCache([risky().copyWith(plan: 'max_5x')]),
+      );
+      expect(back[ProviderId.claude]!.plan, 'max_5x');
+    });
+
+    test('the file stays within the size the reader accepts', () {
+      final many = [
+        for (final id in ProviderId.values)
+          if (id != ProviderId.deepseek)
+            risky().copyWith(
+              provider: id,
+              windows: [
+                for (var i = 0; i < 40; i++)
+                  UsageWindow(
+                    id: '7d:$i${'z' * 60}',
+                    label: 'z' * 500,
+                    usedPercent: 1,
+                  ),
+              ],
+            ),
+      ];
+      final text = encodeSnapshotCache(many);
+      expect(
+        utf8.encode(text).length,
+        lessThanOrEqualTo(snapshotCacheMaxBytes),
+      );
+      expect(decodeSnapshotCache(text), hasLength(many.length));
+    });
+  });
 }
