@@ -57,6 +57,31 @@ void main() {
       expect(sel.extras.map((e) => e.id), ['7d:fable']);
     });
 
+    test('scoped only: the fullest scoped window becomes the outer ring', () {
+      final opus = w('7d:opus', 12, d: d7);
+      final fable = w('7d:fable', 40, d: d7);
+      final sel = selectRings([opus, fable]);
+      expect(sel.outer, fable);
+      expect(sel.inner, isNull);
+      expect(sel.extras, [opus]);
+    });
+
+    test('scoped only: a tie keeps input order', () {
+      final a = w('7d:a', 30, d: d7);
+      final b = w('7d:b', 30, d: d7);
+      final sel = selectRings([a, b]);
+      expect(sel.outer, a);
+      expect(sel.extras, [b]);
+    });
+
+    test('scoped only: one window -> outer only', () {
+      final fable = w('7d:fable', 5, d: d7);
+      final sel = selectRings([fable]);
+      expect(sel.outer, fable);
+      expect(sel.inner, isNull);
+      expect(sel.extras, isEmpty);
+    });
+
     test('shortest outer, next shortest inner, the rest ascending', () {
       const d30 = Duration(days: 30);
       final sel = selectRings([

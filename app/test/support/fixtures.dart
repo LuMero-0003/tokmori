@@ -160,3 +160,21 @@ ProviderSnapshot ocSnap({
   status: status,
   message: message,
 );
+
+/// Claude reporting only per-model weekly limits (review A3).
+ProviderSnapshot scopedOnlySnap() => ProviderSnapshot(
+  provider: ProviderId.claude,
+  plan: 'max_5x',
+  windows: [
+    win('7d:opus', '주간 · Opus', 12, duration: const Duration(days: 7)),
+    win(
+      '7d:fable',
+      '주간 · Fable',
+      40,
+      duration: const Duration(days: 7),
+      resetIn: const Duration(days: 2),
+    ),
+  ],
+  fetchedAt: fixedNow.subtract(const Duration(minutes: 3)),
+  status: SnapshotStatus.ok,
+);

@@ -16,10 +16,11 @@ String providerLine(ProviderSnapshot s) {
   }
   final sel = selectRings(s.windows);
   // Every window without a scope (OpenCode: 5시간, 주간, 월간); scoped ones
-  // (Claude's per-model 주간) stay in the window.
+  // (Claude's per-model 주간) stay in the window, except one on the outer
+  // ring when there is no unscoped window.
   final parts = [
     for (final w in [sel.outer, sel.inner, ...sel.extras])
-      if (w != null && !w.id.contains(':'))
+      if (w != null && (!w.id.contains(':') || identical(w, sel.outer)))
         '${w.label} ${percentText(w.usedPercent)}',
   ];
   final name = providerName(s.provider);
@@ -32,14 +33,15 @@ String providerLine(ProviderSnapshot s) {
 const trayTooltipMax = 127;
 
 /// How pressing [s] is, for the tooltip's order: its highest unscoped
-/// window, a short balance as full; nothing to show last.
+/// window (the outer ring's when all are scoped), a short balance as full;
+/// nothing to show last.
 double _urgency(ProviderSnapshot s) {
   if (s.balances.isNotEmpty) return s.balanceAvailable == false ? 100 : -1;
   var top = -1.0;
   for (final w in s.windows) {
     if (!w.id.contains(':') && w.usedPercent > top) top = w.usedPercent;
   }
-  return top;
+  return top >= 0 ? top : selectRings(s.windows).outer?.usedPercent ?? -1;
 }
 
 /// "Claude 5시간 42%": the name and the shortest window only.

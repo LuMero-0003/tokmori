@@ -2,7 +2,8 @@ import 'models.dart';
 
 /// Which windows go on the card's rings.
 class RingSelection {
-  /// Shortest unscoped window.
+  /// Shortest unscoped window; without any, the fullest scoped one (see
+  /// [selectRings]).
   final UsageWindow? outer;
 
   /// Longest unscoped window, when there are at least two.
@@ -19,6 +20,11 @@ class RingSelection {
 /// durations last, keeping input order): outer = the shortest, inner = the
 /// next one. Extras: the remaining unscoped windows in that order, then
 /// the scoped ones (`7d:fable`) in input order.
+///
+/// Only scoped windows (a provider that reports per-model limits alone):
+/// the one with the highest `usedPercent` (the first on a tie) is the
+/// outer ring, with its own label ("주간 · Fable"), and the others are
+/// extras in input order. So any snapshot with windows has an outer ring.
 RingSelection selectRings(List<UsageWindow> windows) {
   final unscoped = [
     for (var i = 0; i < windows.length; i++)
@@ -33,6 +39,19 @@ RingSelection selectRings(List<UsageWindow> windows) {
     return a.$1.compareTo(b.$1);
   });
   final ordered = [for (final e in unscoped) e.$2];
+  if (ordered.isEmpty && windows.isNotEmpty) {
+    var top = windows.first;
+    for (final w in windows.skip(1)) {
+      if (w.usedPercent > top.usedPercent) top = w;
+    }
+    return RingSelection(
+      outer: top,
+      extras: [
+        for (final w in windows)
+          if (!identical(w, top)) w,
+      ],
+    );
+  }
   return RingSelection(
     outer: ordered.firstOrNull,
     inner: ordered.length < 2 ? null : ordered[1],
