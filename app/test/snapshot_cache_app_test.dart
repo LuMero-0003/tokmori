@@ -78,6 +78,45 @@ void main() {
     expect(copy.detail, '새 값을 가져오는 중이에요');
   });
 
+  test(
+    'review 0.3.5 #1: a failed first answer keeps the saved values '
+    'marked as saved, with the reason, and ends the first-run check',
+    () async {
+      await writeSnapshotCache(file, [claudeSnap(), codexSnap()]);
+      final c = await start([
+        _Failing(ProviderId.claude, FailureReason.rateLimited),
+        _Failing(ProviderId.codex, FailureReason.network),
+      ]);
+      c.read(firstRunProvider);
+      final poller = c.read(pollerProvider);
+      await poller.refreshNow();
+      final s = poller.current[ProviderId.claude]!;
+      expect(s.cached, isTrue);
+      expect(s.graceUntil, isNull);
+      final copy = statusCopy(s, fixedNow)!;
+      expect(copy.title, '저장된 값 · 3분 전 갱신');
+      expect(copy.detail, contains('요청이 잠시 제한됐어요'));
+      for (var i = 0; i < 100 && c.read(firstRunProvider); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(c.read(firstRunProvider), isFalse, reason: 'both were asked');
+    },
+  );
+
+  test('review 0.3.5 #1: a saved value with a lasting problem says the '
+      'problem', () {
+    final s = staleFrom(
+      ProviderId.claude,
+      claudeSnap().copyWith(status: SnapshotStatus.stale, cached: true),
+      SnapshotStatus.needsLogin,
+      'x',
+      fixedNow,
+      failure: FailureReason.auth,
+    );
+    expect(s.cached, isTrue);
+    expect(statusCopy(s, fixedNow)!.title, isNot(startsWith('저장된 값')));
+  });
+
   test('each success is saved; a failure keeps the last good one', () async {
     final good = claudeSnap();
     var answer = good;
@@ -160,6 +199,24 @@ void main() {
     await w.flushed;
     expect(readSnapshotCache(file).keys, [ProviderId.claude]);
   });
+}
+
+/// Fails with [reason], keeping what it had (like the real collectors).
+class _Failing implements UsageCollector {
+  _Failing(this.id, this.reason);
+  @override
+  final ProviderId id;
+  final FailureReason reason;
+  @override
+  Future<ProviderSnapshot> collect({ProviderSnapshot? previous}) async =>
+      staleFrom(
+        id,
+        previous,
+        SnapshotStatus.stale,
+        'x',
+        fixedNow,
+        failure: reason,
+      );
 }
 
 class _Answering implements UsageCollector {

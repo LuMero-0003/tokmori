@@ -266,10 +266,17 @@ String? graceHint(ProviderSnapshot s, DateTime now) {
 StatusCopy? statusCopy(ProviderSnapshot s, DateTime now) {
   final cached = s.hasValues;
   if (inGrace(s, now)) return null;
-  if (s.cached && cached) {
+  // Values from the last run, no success yet in this one: still waiting,
+  // or a passing failure (with its reason). A lasting problem (login,
+  // missing tool) is told below like for any old values.
+  if (s.cached && cached && s.status == SnapshotStatus.stale) {
+    final f = s.failure;
+    final why = f == null ? null : failureCopy(f, s.provider);
     return StatusCopy(
       '저장된 값 · ${updatedAgoText(s.fetchedAt, now)}',
-      '새 값을 가져오는 중이에요',
+      why == null
+          ? '새 값을 가져오는 중이에요'
+          : [why.title, why.detail].where((t) => t.isNotEmpty).join(' · '),
       Icons.history_rounded,
     );
   }

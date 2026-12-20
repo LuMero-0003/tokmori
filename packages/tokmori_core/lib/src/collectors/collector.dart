@@ -33,5 +33,7 @@ ProviderSnapshot staleFrom(
     failure: failure,
     retryAfter: failure == FailureReason.rateLimited ? retryAfter : null,
     httpStatus: httpStatus,
+    // Restored values stay marked as such until a success replaces them.
+    cached: previous?.cached ?? false,
   );
 }

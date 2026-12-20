@@ -567,7 +567,11 @@ void main() {
       final failed = seen.firstWhere((s) => s.failure != null);
       expect(failed.failure, FailureReason.rateLimited);
       expect(failed.windows, good.windows);
-      expect(failed.graceUntil, good.fetchedAt.add(const Duration(minutes: 5)));
+      // Five minutes from the success of this session (monotonic).
+      expect(
+        failed.graceUntil!.difference(DateTime.now().toUtc()).inSeconds,
+        inInclusiveRange(290, 300),
+      );
       final last = poller.current[ProviderId.claude]!;
       expect(last.status, SnapshotStatus.ok);
       expect(last.failure, isNull);
@@ -649,6 +653,59 @@ void main() {
       failure = FailureReason.badResponse;
       await withValues.refreshNow();
       expect(withValues.current[ProviderId.claude]!.graceUntil, isNull);
+    });
+
+    test('review 0.3.5 #1: restored values stay "saved" and get no grace '
+        'until a success of this session', () async {
+      final saved = okSnap(ProviderId.claude, 30).copyWith(
+        status: SnapshotStatus.stale,
+        cached: true,
+        fetchedAt: DateTime.now().toUtc().subtract(const Duration(minutes: 2)),
+      );
+      var ok = false;
+      final c = FakeCollector(
+        ProviderId.claude,
+        (prev) async => ok
+            ? okSnap(ProviderId.claude, 40)
+            : limited(prev, failure: FailureReason.network),
+      );
+      final poller = UsagePoller(
+        collectors: [c],
+        initial: {ProviderId.claude: saved},
+      );
+      await poller.refreshNow();
+      final first = poller.current[ProviderId.claude]!;
+      expect(first.cached, isTrue);
+      expect(first.graceUntil, isNull);
+      expect(showsStale(first, DateTime.now().toUtc()), isTrue);
+      ok = true;
+      await poller.refreshOne(ProviderId.claude);
+      expect(poller.current[ProviderId.claude]!.cached, isFalse);
+    });
+
+    test('review 0.3.5 #1: grace runs on monotonic time, not the wall '
+        'clock', () async {
+      var wall = DateTime.utc(2026, 12, 20, 12);
+      var fail = false;
+      final c = FakeCollector(
+        ProviderId.claude,
+        (prev) async => fail
+            ? limited(prev, failure: FailureReason.network)
+            : okSnap(ProviderId.claude, 40).copyWith(fetchedAt: wall),
+      );
+      final poller = UsagePoller(collectors: [c], clock: () => wall);
+      await poller.refreshNow();
+      // The system clock is set back three hours before the failure.
+      wall = wall.subtract(const Duration(hours: 3));
+      fail = true;
+      await poller.refreshOne(ProviderId.claude);
+      final s = poller.current[ProviderId.claude]!;
+      expect(s.graceUntil, isNotNull);
+      final left = s.graceUntil!.difference(wall);
+      // The default 5-minute interval: 15 minutes of grace from the
+      // success seconds ago, not 3 h 15 min of wall time.
+      expect(left, lessThanOrEqualTo(const Duration(minutes: 15)));
+      expect(left, greaterThan(const Duration(minutes: 14)));
     });
 
     test('a collection timeout counts as a timeout', () async {

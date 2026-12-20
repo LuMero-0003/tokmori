@@ -131,6 +131,10 @@ class UsagePoller {
   /// the latest attempt took.
   final Map<ProviderId, DateTime> _attemptAt = {};
   final Map<ProviderId, DateTime> _successAt = {};
+
+  /// Monotonic time of the last success of this session: grace is
+  /// measured from it, so restored values and clock changes get none.
+  final Map<ProviderId, Duration> _successMono = {};
   final Map<ProviderId, Duration> _took = {};
   final _events = Queue<PollEvent>();
 
@@ -273,6 +277,7 @@ class UsagePoller {
   void _forgetTiming(ProviderId id) {
     _attemptAt.remove(id);
     _successAt.remove(id);
+    _successMono.remove(id);
     _took.remove(id);
     _failures.remove(id);
     _lastDone.remove(id);
@@ -362,7 +367,10 @@ class UsagePoller {
     final took = done - started;
     _attemptAt[id] = at;
     _took[id] = took;
-    if (snap.status == SnapshotStatus.ok) _successAt[id] = at;
+    if (snap.status == SnapshotStatus.ok) {
+      _successAt[id] = at;
+      _successMono[id] = done;
+    }
     _events.addLast(
       PollEvent(
         at: at,
@@ -399,10 +407,14 @@ class UsagePoller {
         if (failure == FailureReason.rateLimited) {
           _cooldownUntil[id] = done + wait;
         }
-        if (snap.hasValues) {
-          snap = snap.copyWith(
-            graceUntil: snap.fetchedAt.add(graceFor(_interval)),
-          );
+        // Values of this session's last success stay current for a while
+        // after it (monotonic); restored values never do.
+        final since = _successMono[id];
+        final left = since == null
+            ? Duration.zero
+            : graceFor(_interval) - (done - since);
+        if (snap.hasValues && !snap.cached && left > Duration.zero) {
+          snap = snap.copyWith(graceUntil: at.add(left));
         }
       } else {
         _transient.remove(id);

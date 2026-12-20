@@ -173,10 +173,17 @@ class FirstRunCheck extends Notifier<bool> {
 
   /// Done once every service still decided by the check has answered.
   void _check(Map<ProviderId, ProviderSnapshot> answers) {
-    // Values saved by an earlier run are no answer.
+    // Values saved by an earlier run are no answer; a service counts once
+    // it was asked in this run, whatever it answered (saved values stay
+    // marked as saved through a failure).
+    final poller = ref.read(pollerProvider);
     if (firstRunProbed
         .where((id) => !_touched.contains(id))
-        .every((id) => answers[id]?.cached == false)) {
+        .every(
+          (id) =>
+              answers[id] != null &&
+              poller.diagnostics(id).lastAttemptAt != null,
+        )) {
       _finish();
     }
   }
