@@ -215,6 +215,7 @@ class _StatsPageState extends ConsumerState<StatsPage> {
               onProvider: (p) => setState(() => _trendProvider = p),
               data: data,
               summary: summary,
+              forecast: ref.watch(statsForecastProvider(trendProvider)),
               period: _period,
               range: range,
             ),
@@ -534,6 +535,7 @@ class _TrendSection extends StatelessWidget {
     required this.onProvider,
     required this.data,
     required this.summary,
+    required this.forecast,
     required this.period,
     required this.range,
   });
@@ -543,6 +545,9 @@ class _TrendSection extends StatelessWidget {
   final ValueChanged<ProviderId> onProvider;
   final StatsData data;
   final StatsSummary? summary;
+
+  /// Up to date on every clock tick (the summary is not).
+  final Forecast? forecast;
   final StatsPeriod period;
   final ({DateTime start, DateTime end}) range;
 
@@ -550,7 +555,7 @@ class _TrendSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
     final trend = summary?.trend ?? const LimitTrend(series: []);
-    final forecast = summary?.forecast;
+    final forecast = this.forecast;
     final cost = data.loaded ? summary?.trendCost : null;
     final (:axis, :since) = trendAxisFor(period, range, summary?.historyStart);
     final scaler = MediaQuery.textScalerOf(context);

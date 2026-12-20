@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:tokmori_core/tokmori_core.dart';
@@ -265,14 +266,15 @@ void _scanIsolate(_ScanJob job) {
         lastSent = now;
         job.port.send((done, total));
       },
-      checkpoint: () => store.save(path),
+      checkpoint: () => store.saveIfChanged(path),
     );
   } on ScanCancelled {
     // Keeps what was read; offsets match the totals.
-    store.save(path);
+    store.saveIfChanged(path);
     Isolate.exit();
   }
-  store.save(path);
+  // A scan that found nothing new leaves the file as it is.
+  store.saveIfChanged(path);
   List<UsageSample>? samples;
   try {
     samples = UsageHistory(job.dir).readAll();
@@ -283,13 +285,33 @@ void _scanIsolate(_ScanJob job) {
   Isolate.exit(job.port, result);
 }
 
+/// Keeps an auto-disposed provider for [retain] after its last listener
+/// left (or after it was only read), so a page opened again soon finds its
+/// data; then it is released.
+void retainFor(Ref ref, Duration retain) {
+  final link = ref.keepAlive();
+  Timer? timer;
+  void arm() {
+    timer?.cancel();
+    timer = Timer(retain, link.close);
+  }
+
+  arm();
+  ref.onAddListener(() => timer?.cancel());
+  ref.onCancel(arm);
+  ref.onDispose(() => timer?.cancel());
+}
+
 /// Scans while the statistics page is open: when it opens and every
-/// [every] after, in a background isolate, one at a time. Closing the
-/// page, turning statistics off, clearing them and quitting stop a running
-/// scan and wait until its isolate is gone (what it read so far is
-/// saved).
+/// [every] after, in a background isolate, one at a time, and not while
+/// the window is hidden (a scan that came due meanwhile runs when it is
+/// shown). Closing the page, turning statistics off, clearing them and
+/// quitting stop a running scan and wait until its isolate is gone (what
+/// it read so far is saved). The data is released [retain] after the page
+/// closed.
 class StatsController extends Notifier<StatsData> {
   static const every = Duration(minutes: 5);
+  static const retain = Duration(minutes: 2);
 
   /// How long a stopped scan gets to end on its own before it is killed.
   static const stopGrace = Duration(seconds: 10);
@@ -304,8 +326,29 @@ class StatsController extends Notifier<StatsData> {
   int _openCount = 0;
   int _version = 0;
 
+  /// While the window is hidden: runs out after [every], when a scan has
+  /// come due ([_due]); it then runs as the window is shown.
+  Timer? _dueTimer;
+  bool _due = false;
+
   @override
   StatsData build() {
+    retainFor(ref, retain);
+    ref.listen(appVisibleProvider, (_, visible) {
+      if (_openCount == 0) return;
+      if (!visible) {
+        _timer?.cancel();
+        _timer = null;
+        _due = false;
+        _dueTimer?.cancel();
+        _dueTimer = Timer(every, () => _due = true);
+      } else if (_timer == null) {
+        _dueTimer?.cancel();
+        _dueTimer = null;
+        _startTimer();
+        if (_due) unawaited(scan());
+      }
+    });
     ref.listen(settingsProvider.select((s) => s.statsEnabled), (_, on) {
       if (!on) {
         unawaited(stop());
@@ -315,6 +358,7 @@ class StatsController extends Notifier<StatsData> {
     });
     ref.onDispose(() {
       _timer?.cancel();
+      _dueTimer?.cancel();
       _generation++;
       _stopFlag?.raise();
     });
@@ -325,6 +369,11 @@ class StatsController extends Notifier<StatsData> {
     _openCount++;
     if (_openCount > 1) return;
     unawaited(scan());
+    if (ref.read(appVisibleProvider)) _startTimer();
+  }
+
+  void _startTimer() {
+    _timer?.cancel();
     _timer = Timer.periodic(every, (_) => unawaited(scan()));
   }
 
@@ -334,6 +383,8 @@ class StatsController extends Notifier<StatsData> {
     if (_openCount > 0) return;
     _timer?.cancel();
     _timer = null;
+    _dueTimer?.cancel();
+    _dueTimer = null;
     unawaited(stop());
   }
 
@@ -352,9 +403,14 @@ class StatsController extends Notifier<StatsData> {
     );
   }
 
+  /// How often [scan] was asked for (tests check the schedule with it).
+  @visibleForTesting
+  int scanRequests = 0;
+
   /// Starts a scan unless one is running (or starting); completes when it
   /// ends.
   Future<void> scan() {
+    scanRequests++;
     if (!ref.read(settingsProvider).statsEnabled) return Future.value();
     return _run ??= _scan().whenComplete(() => _run = null);
   }
@@ -455,7 +511,7 @@ class StatsController extends Notifier<StatsData> {
   }
 }
 
-final statsProvider = NotifierProvider<StatsController, StatsData>(
+final statsProvider = NotifierProvider.autoDispose<StatsController, StatsData>(
   StatsController.new,
 );
 
@@ -510,15 +566,34 @@ final statsSummarizerProvider =
       (ref) => _summarizeInBackground,
     );
 
-/// A view's summary, worked out off the UI thread when the data, the
-/// clock (every 30 seconds) or the view changes, and kept per view (a
-/// switch back to a period shows at once).
-final statsSummaryProvider = FutureProvider.family<StatsSummary, StatsView>((
-  ref,
-  view,
-) {
-  ref.watch(statsProvider.select((d) => d.version));
-  final now = ref.watch(nowProvider);
-  final data = ref.read(statsProvider);
-  return ref.read(statsSummarizerProvider)(SummaryInput(data, view, now));
-});
+/// The local calendar day of [t], for what only changes at midnight.
+DateTime localDay(DateTime t) {
+  final l = t.toLocal();
+  return DateTime(l.year, l.month, l.day);
+}
+
+/// A view's summary, worked out off the UI thread when the data, the view
+/// or the calendar day changes (not on every clock tick: between scans
+/// the data does not change, and the periods end now, so only midnight
+/// moves them). Kept per view for a while after it was last shown (a
+/// switch back to a period shows at once). Its forecast is the one of
+/// that moment; the page shows [statsForecastProvider]'s instead.
+final statsSummaryProvider = FutureProvider.autoDispose
+    .family<StatsSummary, StatsView>((ref, view) {
+      retainFor(ref, const Duration(minutes: 1));
+      ref.watch(statsProvider.select((d) => d.version));
+      ref.watch(nowProvider.select(localDay));
+      final now = ref.read(nowProvider);
+      final data = ref.read(statsProvider);
+      return ref.read(statsSummarizerProvider)(SummaryInput(data, view, now));
+    });
+
+/// When [provider]'s limit would run out at its current pace (see
+/// `limitForecast`), worked out on each clock tick: it depends on the
+/// time, but only reads the recent samples, which is cheap.
+final statsForecastProvider = Provider.autoDispose
+    .family<Forecast?, ProviderId>((ref, provider) {
+      final samples = ref.watch(statsProvider.select((d) => d.samples));
+      final now = ref.watch(nowProvider);
+      return limitForecast(samples, provider, now);
+    });

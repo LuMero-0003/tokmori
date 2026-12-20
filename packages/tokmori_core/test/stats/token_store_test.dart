@@ -365,6 +365,38 @@ void main() {
     expect(TokenStore.load(path, variantRules: 1).files, isEmpty);
   });
 
+  test('review A9: a scan that found nothing new does not rewrite the '
+      'store', () {
+    write(p.join(claudeDir, 'proj', 'a.jsonl'), '${claude('a')}\n');
+    final path = p.join(tmp.path, 'stats', 'tokens.json');
+    final first = fresh();
+    scanner.scan(first);
+    expect(first.saveIfChanged(path), isTrue);
+    expect(first.saveIfChanged(path), isFalse);
+
+    final loaded = TokenStore.load(path, variantRules: 1);
+    final stamp = DateTime(2020);
+    File(path).setLastModifiedSync(stamp);
+    scanner.scan(loaded);
+    expect(loaded.saveIfChanged(path), isFalse);
+    expect(File(path).lastModifiedSync(), stamp);
+
+    write(p.join(claudeDir, 'proj', 'b.jsonl'), '${claude('b')}\n');
+    scanner.scan(loaded);
+    expect(loaded.saveIfChanged(path), isTrue);
+    expect(total(TokenStore.load(path, variantRules: 1)), 30);
+  });
+
+  test('review A9: an unreadable store is always written', () {
+    final path = p.join(tmp.path, 'stats', 'tokens.json');
+    Directory(p.dirname(path)).createSync(recursive: true);
+    File(path).writeAsStringSync('{"v":2,"files":');
+    final s = TokenStore.load(path, variantRules: 1);
+    expect(s.saveIfChanged(path), isTrue);
+    expect(TokenStore.load(path, variantRules: 1).files, isEmpty);
+    expect(File(path).readAsStringSync(), startsWith('{"v":2,'));
+  });
+
   test('a scan can be cancelled and resumed', () {
     final f = p.join(claudeDir, 'proj', 'c.jsonl');
     write(f, List.generate(2000, (i) => claude('$i')).join('\n'));

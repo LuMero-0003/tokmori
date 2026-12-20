@@ -198,6 +198,10 @@ class TokenStore {
   final Map<String, FileState> files;
   final Map<String, ProjectInfo> projects;
 
+  /// The text last read from or written to the file, so an unchanged
+  /// store is not written again ([saveIfChanged]).
+  String? _savedText;
+
   TokenStore({
     required this.variantRules,
     Map<String, FileState>? files,
@@ -248,8 +252,11 @@ class TokenStore {
     final f = File(path);
     if (f.existsSync()) {
       try {
-        final s = fromJson(jsonDecode(f.readAsStringSync()));
-        if (s != null && s.variantRules == variantRules) return s;
+        final text = f.readAsStringSync();
+        final s = fromJson(jsonDecode(text));
+        if (s != null && s.variantRules == variantRules) {
+          return s.._savedText = text;
+        }
       } on FormatException {
         // Rebuilt from the logs below.
       } on FileSystemException {
@@ -259,11 +266,23 @@ class TokenStore {
     return TokenStore(variantRules: variantRules);
   }
 
-  void save(String path) {
+  void save(String path) => _write(path, jsonEncode(toJson()));
+
+  /// [save] unless the store is what was last read from or written to
+  /// the file (a scan that found nothing new); true when it wrote.
+  bool saveIfChanged(String path) {
+    final text = jsonEncode(toJson());
+    if (text == _savedText) return false;
+    _write(path, text);
+    return true;
+  }
+
+  void _write(String path, String text) {
     Directory(p.dirname(path)).createSync(recursive: true);
     final tmp = File('$path.tmp');
-    tmp.writeAsStringSync(jsonEncode(toJson()), flush: true);
+    tmp.writeAsStringSync(text, flush: true);
     tmp.renameSync(path);
+    _savedText = text;
   }
 }
 
