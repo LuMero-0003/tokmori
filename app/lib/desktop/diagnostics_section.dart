@@ -47,7 +47,11 @@ class _DiagnosticsSectionState extends ConsumerState<DiagnosticsSection> {
   @override
   Widget build(BuildContext context) {
     ref.watch(snapshotsProvider);
-    final now = ref.watch(nowProvider).toUtc();
+    // The 30 s tick only rebuilds; times are read now, when "next try in"
+    // is (and again when copying), so they never point into the past.
+    ref.watch(nowProvider);
+    final clock = ref.read(clockProvider);
+    final now = clock().toUtc();
     final poller = ref.watch(pollerProvider);
     final enabled = ref.watch(settingsProvider.select((s) => s.enabled));
     final providers = [
@@ -104,7 +108,7 @@ class _DiagnosticsSectionState extends ConsumerState<DiagnosticsSection> {
                   providers: providers,
                   diagnostics: poller.diagnostics,
                   events: poller.events,
-                  now: now,
+                  now: clock().toUtc(),
                 ),
               ),
               icon: Icon(

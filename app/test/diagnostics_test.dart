@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori/app_state.dart';
+import 'package:tokmori/desktop/diagnostics_section.dart';
 import 'package:tokmori/desktop/settings_page.dart';
 import 'package:tokmori/opencode_state.dart';
 import 'package:tokmori/settings.dart';
@@ -157,4 +158,83 @@ void main() {
     await t.pump(const Duration(seconds: 3));
     expect(find.text('진단 정보 복사'), findsOneWidget);
   });
+
+  testWidgets('review 0.3.5 #11: times come from the real clock, not the '
+      'last 30 s tick', (t) async {
+    t.view.physicalSize = const Size(760, 1200);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    await writeSettings(
+      prefs,
+      const Settings().copyWith(enabled: {ProviderId.claude}),
+    );
+    var clock = fixedNow;
+    final collectors = <UsageCollector>[
+      _Scripted(ProviderId.claude, [(_) => claudeSnap(), limited]),
+    ];
+    final poller = UsagePoller(collectors: collectors, clock: () => clock);
+    for (final id in ProviderId.values) {
+      poller.setEnabled(id, id == ProviderId.claude);
+    }
+    addTearDown(poller.dispose);
+    await t.runAsync(() async {
+      await poller.refreshNow();
+      await poller.refreshNow();
+    });
+    String? copied;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    await t.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPrefsProvider.overrideWithValue(prefs),
+          pollerProvider.overrideWithValue(poller),
+          collectorsProvider.overrideWithValue(collectors),
+          snapshotsProvider.overrideWith((ref) => Stream.value(poller.current)),
+          clockProvider.overrideWithValue(() => clock),
+          appVisibleProvider.overrideWith(_Hidden.new),
+          userAgentProvider.overrideWithValue('tokenmori/0.3.5'),
+        ],
+        child: MaterialApp(
+          theme: tokTheme(Brightness.light),
+          home: const Scaffold(
+            body: SingleChildScrollView(child: DiagnosticsSection()),
+          ),
+        ),
+      ),
+    );
+    await t.pump();
+    // 25 s later, no clock tick in between (the window is hidden).
+    clock = fixedNow.add(const Duration(seconds: 25));
+    await t.tap(find.text('진단 정보 복사'));
+    await t.pump();
+    expect(
+      copied,
+      startsWith(
+        '토큰모리 진단 · tokenmori/0.3.5 · '
+        '${clockSeconds(clock)}',
+      ),
+    );
+    await t.pump(const Duration(seconds: 3));
+  });
+}
+
+class _Hidden extends AppVisible {
+  @override
+  bool build() => false;
 }
