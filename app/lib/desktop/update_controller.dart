@@ -32,6 +32,7 @@ String releaseCheckMessage(ReleaseCheckException e) => switch (e.kind) {
   ReleaseCheckFailure.rateLimited => '확인 요청이 잠시 제한돼 확인하지 못했어요',
   ReleaseCheckFailure.server => '업데이트 서버에 문제가 있어 확인하지 못했어요',
   ReleaseCheckFailure.badResponse => '응답을 읽지 못해 확인하지 못했어요',
+  ReleaseCheckFailure.incomplete => '새 버전 파일이 아직 준비되지 않아 확인하지 못했어요',
 };
 
 enum UpdatePhase { idle, checking, downloading, ready, installing }
@@ -332,11 +333,17 @@ class UpdateNotifier extends Notifier<UpdateStatus> {
     final ReleaseInfo? r;
     try {
       r = await u.check();
-    } on ReleaseCheckException catch (e) {
+    } on Object catch (e) {
+      // Whatever went wrong, the check is over (a later one must run).
       // What was found before stays offered; only the settings say so.
+      if (e is! ReleaseCheckException) {
+        stderr.writeln('update: check failed (${e.runtimeType})');
+      }
       state = state.copyWith(
         phase: UpdatePhase.idle,
-        checkFailure: releaseCheckMessage(e),
+        checkFailure: e is ReleaseCheckException
+            ? releaseCheckMessage(e)
+            : '업데이트를 확인하지 못했어요',
       );
       maybeProceed();
       return;

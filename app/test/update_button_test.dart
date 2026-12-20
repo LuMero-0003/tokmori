@@ -1,10 +1,13 @@
 // Settings: one update button that follows the update state, animated.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori/app_state.dart';
@@ -17,6 +20,25 @@ import 'package:tokmori_core/tokmori_core.dart';
 import 'update_controller_test.dart' show FakeUpdater, release;
 
 final t0 = DateTime(2026, 12, 20, 9);
+
+/// The real [Updater.check] over [client]; no files touched.
+class _NetUpdater extends Updater {
+  _NetUpdater(http.Client client)
+    : super(
+        client: client,
+        currentVersion: '0.1.0',
+        exePath: r'C:\Apps\Tokenmori\tokmori.exe',
+        tempDir: r'C:\Temp',
+      );
+  @override
+  String? whyCannotInstall() => null;
+  @override
+  String? takeFailedVersion() => null;
+  @override
+  bool swapInProgress({DateTime? now}) => false;
+  @override
+  void cleanUpAfterSwap({bool keepBackup = false}) {}
+}
 
 /// No 30 s clock timer in these tests.
 class _Hidden extends AppVisible {
@@ -174,6 +196,55 @@ void main() {
       await c.read(updateProvider.notifier).checkNow();
       expect(status().checkFailure, isNull);
       expect(status().lastCheckedAt, now);
+    });
+
+    test(
+      'review 0.3.5 #3: a TLS failure leaves "checking"; checks go on',
+      () async {
+        await setUpWith();
+        var calls = 0;
+        final net = _NetUpdater(
+          MockClient((_) async {
+            calls++;
+            throw const HandshakeException('bad certificate');
+          }),
+        );
+        await c.read(updateProvider.notifier).start(net, onReadyToExit: () {});
+        await pumpEventQueue();
+        expect(status().phase, UpdatePhase.idle);
+        expect(status().checkFailure, '인터넷에 연결할 수 없어 확인하지 못했어요');
+        await c.read(updateProvider.notifier).checkNow();
+        expect(calls, 2, reason: 'the next check runs');
+      },
+    );
+
+    test('review 0.3.5 #3: any other error from a check also leaves '
+        '"checking"', () async {
+      await setUpWith();
+      u.checkError = StateError('boom');
+      await start();
+      expect(status().phase, UpdatePhase.idle);
+      expect(status().checkFailure, isNotNull);
+      expect(status().lastCheckedAt, isNull);
+    });
+
+    test('review 0.3.5 #8: a newer release without its files is not "up to '
+        'date" and not a successful check', () async {
+      await setUpWith();
+      final body = jsonEncode({
+        'tag_name': 'v9.0.0',
+        'body': '',
+        'assets': <Object>[],
+      });
+      final net = _NetUpdater(
+        MockClient((_) async => http.Response.bytes(utf8.encode(body), 200)),
+      );
+      await c.read(updateProvider.notifier).start(net, onReadyToExit: () {});
+      await pumpEventQueue();
+      expect(status().available, isNull);
+      expect(status().lastCheckedAt, isNull);
+      expect(status().checkFailure, contains('아직'));
+      expect(updateStatusLine(status(), now: t0).text, isNot(contains('최신')));
     });
 
     test('every failure kind has its own wording', () {

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show IOException;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -108,7 +109,16 @@ int compareVersions(String a, String b) {
 }
 
 /// Why [checkLatestRelease] could not tell whether there is a release.
-enum ReleaseCheckFailure { network, timeout, rateLimited, server, badResponse }
+enum ReleaseCheckFailure {
+  network,
+  timeout,
+  rateLimited,
+  server,
+  badResponse,
+
+  /// A newer release whose update files are missing (still uploading).
+  incomplete,
+}
 
 /// A release check that failed (not "no release"). Carries no address,
 /// header or body.
@@ -144,8 +154,8 @@ Future<ReleaseInfo?> fetchLatestRelease(
 }
 
 /// [fetchLatestRelease] that tells a failed check from "nothing there":
-/// null when there is no (usable) release (404, or a tag that is not a
-/// version), [ReleaseCheckException] when the answer could not be had.
+/// null only when there is no release (404), [ReleaseCheckException] when
+/// the answer could not be had or does not name a version.
 Future<ReleaseInfo?> checkLatestRelease(
   http.Client c, {
   required String owner,
@@ -169,6 +179,10 @@ Future<ReleaseInfo?> checkLatestRelease(
         .timeout(timeout);
   } on http.ClientException {
     throw const ReleaseCheckException(ReleaseCheckFailure.network);
+  } on IOException {
+    // TLS (HandshakeException), sockets and HTTP framing errors that the
+    // client does not wrap.
+    throw const ReleaseCheckException(ReleaseCheckFailure.network);
   } on TimeoutException {
     throw const ReleaseCheckException(ReleaseCheckFailure.timeout);
   }
@@ -185,10 +199,12 @@ Future<ReleaseInfo?> checkLatestRelease(
     if (json is! Map<String, dynamic>) {
       throw const ReleaseCheckException(ReleaseCheckFailure.badResponse);
     }
+    // Without a version the answer tells nothing: not "up to date".
     final tag = json['tag_name'];
-    if (tag is! String) return null;
-    final version = parseReleaseVersion(tag);
-    if (version == null) return null;
+    final version = tag is String ? parseReleaseVersion(tag) : null;
+    if (version == null) {
+      throw const ReleaseCheckException(ReleaseCheckFailure.badResponse);
+    }
     final body = json['body'];
     final rawAssets = json['assets'];
     final assets = <ReleaseAsset>[];

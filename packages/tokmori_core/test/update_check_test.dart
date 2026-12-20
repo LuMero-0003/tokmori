@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -143,6 +144,54 @@ void main() {
       // The message names neither the address nor the body.
       const e = ReleaseCheckException(ReleaseCheckFailure.server, 502);
       expect(e.toString(), isNot(contains('github')));
+    },
+  );
+
+  test(
+    'review 0.3.5 #3: TLS and other transport errors are a failed check',
+    () async {
+      for (final error in <Object>[
+        const HandshakeException('bad certificate'),
+        const SocketException('reset'),
+        const HttpException('closed'),
+      ]) {
+        final c = MockClient((_) async => throw error);
+        await expectLater(
+          checkLatestRelease(c, owner: 'o', repo: 'r'),
+          throwsA(
+            isA<ReleaseCheckException>().having(
+              (e) => e.kind,
+              'kind',
+              ReleaseCheckFailure.network,
+            ),
+          ),
+          reason: '${error.runtimeType}',
+        );
+      }
+    },
+  );
+
+  test(
+    'review 0.3.5 #8: an answer without a usable tag is no conclusion',
+    () async {
+      for (final body in [
+        <String, Object?>{},
+        {...releaseJson, 'tag_name': 'nightly'},
+      ]) {
+        final c = MockClient(
+          (_) async => http.Response.bytes(utf8.encode(jsonEncode(body)), 200),
+        );
+        await expectLater(
+          checkLatestRelease(c, owner: 'o', repo: 'r'),
+          throwsA(
+            isA<ReleaseCheckException>().having(
+              (e) => e.kind,
+              'kind',
+              ReleaseCheckFailure.badResponse,
+            ),
+          ),
+        );
+      }
     },
   );
 

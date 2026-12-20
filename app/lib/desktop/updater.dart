@@ -610,9 +610,10 @@ class Updater {
 
   bool isNewer(String version) => compareVersions(version, currentVersion) > 0;
 
-  /// Newer release with both Windows assets, or null (also on any failure).
-  /// The newer release to install, or null when there is none; throws
-  /// [ReleaseCheckException] when GitHub could not be asked.
+  /// The newer release with both Windows assets, or null when there is
+  /// none. Throws [ReleaseCheckException] when GitHub could not be asked,
+  /// its answer named no version, or a newer release lacks its update
+  /// files (still uploading): none of these means "up to date".
   Future<ReleaseInfo?> check() async {
     if (githubOwner.isEmpty) return null;
     final r = await checkLatestRelease(
@@ -623,7 +624,7 @@ class Updater {
     if (r == null || !isNewer(r.version)) return null;
     if (assetNamed(r, windowsZipName(r.version)) == null ||
         assetNamed(r, checksumsAssetName) == null) {
-      return null;
+      throw const ReleaseCheckException(ReleaseCheckFailure.incomplete);
     }
     return r;
   }
