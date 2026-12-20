@@ -804,7 +804,10 @@ class UpdateSettingsTile extends ConsumerWidget {
                       switchOutCurve: Motion.blend,
                       layoutBuilder: (current, previous) => Stack(
                         alignment: Alignment.centerLeft,
-                        children: [...previous, ?current],
+                        children: [
+                          for (final p in previous) ExcludeSemantics(child: p),
+                          ?current,
+                        ],
                       ),
                       child: Text(
                         line.text,
@@ -893,7 +896,10 @@ class _UpdateButtonState extends State<_UpdateButton>
     final reduced = Motion.reduced(context);
     final morph = Motion.of(context, _UpdateButton.morph);
     final fg = install ? TokColors.onAccent : null;
-    final Widget lead = busy
+    // Reduced motion: a still hourglass, like the dashboard banner.
+    final Widget lead = busy && reduced
+        ? const Icon(Icons.hourglass_empty_rounded, size: 16)
+        : busy
         ? SizedBox.square(
             dimension: 14,
             child: RepaintBoundary(
@@ -956,11 +962,14 @@ class _UpdateButtonState extends State<_UpdateButton>
                           clipBehavior: Clip.none,
                           alignment: Alignment.center,
                           children: [
+                            // Fading out: not read out, not clickable.
                             for (final p in previous)
                               Positioned.fill(
-                                child: OverflowBox(
-                                  maxWidth: double.infinity,
-                                  child: p,
+                                child: ExcludeSemantics(
+                                  child: OverflowBox(
+                                    maxWidth: double.infinity,
+                                    child: p,
+                                  ),
                                 ),
                               ),
                             ?current,
@@ -984,6 +993,8 @@ class _UpdateButtonState extends State<_UpdateButton>
                     curve: Motion.enter,
                     builder: (context, v, _) => LinearProgressIndicator(
                       value: v,
+                      semanticsLabel: '내려받기',
+                      semanticsValue: '${(progress * 100).round()}%',
                       minHeight: 2,
                       color: TokColors.accent,
                       backgroundColor: palette.track,

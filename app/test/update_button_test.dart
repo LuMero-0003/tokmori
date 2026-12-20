@@ -540,6 +540,10 @@ void main() {
       await t.pump();
       expect(find.text('업데이트 확인'), findsNothing);
       expect(find.text('확인 중'), findsOneWidget);
+      // A still hourglass, like the dashboard banner (0.3.5 review #12).
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byIcon(Icons.hourglass_empty_rounded), findsOneWidget);
+      expect(await resting(t), isTrue, reason: 'nothing turns');
       n.set(
         const UpdateStatus(phase: UpdatePhase.ready, readyVersion: '0.2.0'),
       );
@@ -548,6 +552,31 @@ void main() {
       expect(find.text('확인 중'), findsNothing);
       expect(scaleOf(t), 1.0);
       expect(await resting(t), isTrue);
+    });
+
+    testWidgets('review 0.3.5 #12: one button label for assistive tech '
+        'during a cross-fade; progress has a value', (t) async {
+      final sem = t.ensureSemantics();
+      final n = await pumpStatic(t, const UpdateStatus());
+      n.set(const UpdateStatus(phase: UpdatePhase.checking));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 90));
+      expect(find.text('업데이트 확인'), findsOneWidget, reason: 'still fading');
+      expect(find.bySemanticsLabel(RegExp('업데이트 확인')), findsNothing);
+      expect(find.bySemanticsLabel(RegExp('확인 중')), findsWidgets);
+      n.set(
+        const UpdateStatus(
+          phase: UpdatePhase.downloading,
+          available: release,
+          progress: 0.42,
+        ),
+      );
+      await t.pump(const Duration(milliseconds: 400));
+      final bar = t.widget<LinearProgressIndicator>(
+        find.byType(LinearProgressIndicator),
+      );
+      expect(bar.semanticsValue, '42%');
+      sem.dispose();
     });
   });
 }
