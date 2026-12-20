@@ -23,6 +23,7 @@ import 'package:tokmori/shared/theme.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'support/fixtures.dart';
+import 'support/temp_tree.dart';
 
 /// A marker that must never show up anywhere but the request header.
 const marker = 'oc_sk_MARKER0123456789abcdef';
@@ -75,7 +76,7 @@ void main() {
   var realFonts = false;
   setUpAll(() async => realFonts = await loadWindowsFonts());
   setUp(() => dir = Directory.systemTemp.createTempSync('tokmori_oc_'));
-  tearDown(() => dir.deleteSync(recursive: true));
+  tearDown(() => deleteTempTree(dir));
 
   group('provider meta and copy', () {
     test('names, letter, experimental, off by default', () {

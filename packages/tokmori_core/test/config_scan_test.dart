@@ -7,6 +7,8 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+import 'support/temp_tree.dart';
+
 const base = ['model_providers', 'deepseek', 'base_url'];
 const token = ['model_providers', 'deepseek', 'experimental_bearer_token'];
 
@@ -471,7 +473,7 @@ options = { timeout = 10 }
 
   test('files over the size cap are not read', () async {
     final dir = Directory.systemTemp.createTempSync('tokmori_cap_');
-    addTearDown(() => dir.deleteSync(recursive: true));
+    addTearDown(() => deleteTempTree(dir));
     final f = File(p.join(dir.path, 'big'))..writeAsBytesSync([1, 2, 3, 4]);
     expect(await readCappedBytes(f.path, cap: 3), isNull);
     expect(await readCappedBytes(f.path, cap: 4), [1, 2, 3, 4]);

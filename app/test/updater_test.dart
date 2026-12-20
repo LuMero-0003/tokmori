@@ -11,6 +11,8 @@ import 'package:path/path.dart' as p;
 import 'package:tokmori/desktop/updater.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+import 'support/temp_tree.dart';
+
 const version = '9.9.9';
 const assetBase = 'https://github.com/LuMero-0003/tokmori/releases/download/v';
 
@@ -118,34 +120,6 @@ class FakeInstall {
     }
     // Still there: fail the test rather than leave it in the temp folder.
     root.deleteSync(recursive: true);
-  }
-}
-
-/// Deletes a test's temp folder. A delete that fails (an antivirus scanner
-/// or the indexer can hold a fresh file for a moment) is retried a few
-/// times — only the cleanup, never an assertion — and every failure is
-/// printed with its Windows error code and path, so a flaky run says what
-/// held the folder. Whether that is the cause of the earlier flake is not
-/// proven until such a line shows up in a failing run.
-void deleteTempTree(Directory dir) {
-  final seen = <String>[];
-  for (var attempt = 1; ; attempt++) {
-    try {
-      if (dir.existsSync()) dir.deleteSync(recursive: true);
-      if (seen.isNotEmpty) {
-        // ignore: avoid_print
-        print('temp cleanup retried: ${seen.join('; ')}');
-      }
-      return;
-    } on FileSystemException catch (e) {
-      seen.add(
-        '#$attempt os error ${e.osError?.errorCode} at ${e.path ?? dir.path}',
-      );
-      if (attempt == 5) {
-        fail('temp cleanup failed after $attempt attempts: ${seen.join('; ')}');
-      }
-      sleep(const Duration(milliseconds: 200));
-    }
   }
 }
 

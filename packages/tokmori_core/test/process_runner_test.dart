@@ -9,6 +9,8 @@ import 'package:tokmori_core/src/collectors/process_runner.dart'
     show killProcessTree;
 import 'package:tokmori_core/tokmori_core.dart';
 
+import 'support/temp_tree.dart';
+
 /// True when a process with [pid] is listed by `tasklist`. Fails the test
 /// when `tasklist` itself fails, so a broken check cannot pass silently.
 Future<bool> isAlive(Object pid) async {
@@ -34,7 +36,7 @@ void main() {
   late Directory tmp;
 
   setUp(() => tmp = Directory.systemTemp.createTempSync('tokmori_runner_'));
-  tearDown(() => tmp.deleteSync(recursive: true));
+  tearDown(() => deleteTempTree(tmp));
 
   test('missing executable -> ExecutableNotFound', () async {
     await expectLater(

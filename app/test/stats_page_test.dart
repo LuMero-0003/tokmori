@@ -21,6 +21,7 @@ import 'package:tokmori/stats_state.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'support/fixtures.dart';
+import 'support/temp_tree.dart';
 
 /// A home folder with synthetic Claude and Codex logs (no real content).
 void writeLogs(String home) {
@@ -110,7 +111,7 @@ void main() {
     home = p.join(tmp.path, 'home');
     dir = p.join(tmp.path, 'stats');
   });
-  tearDown(() => tmp.deleteSync(recursive: true));
+  tearDown(() => deleteTempTree(tmp));
 
   Future<ProviderContainer> pump(
     WidgetTester t, {

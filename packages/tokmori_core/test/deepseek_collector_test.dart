@@ -8,6 +8,8 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+import 'support/temp_tree.dart';
+
 /// A marker that must never leave the request header.
 const marker = 'sk-MARKER-0123456789abcdef';
 
@@ -31,7 +33,7 @@ void main() {
   late Directory home;
 
   setUp(() => home = Directory.systemTemp.createTempSync('tokmori_ds_'));
-  tearDown(() => home.deleteSync(recursive: true));
+  tearDown(() => deleteTempTree(home));
 
   void claudeSettings(Map<String, Object?> env) {
     final dir = Directory(p.join(home.path, '.claude'))

@@ -8,6 +8,7 @@ import 'package:test/test.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'support/helpers.dart';
+import 'support/temp_tree.dart';
 
 const secret = 'eyJ-CODEX-SECRET-ACCESS-TOKEN';
 
@@ -33,7 +34,7 @@ void main() {
   }
 
   setUp(() => home = Directory.systemTemp.createTempSync('tokmori_codex_'));
-  tearDown(() => home.deleteSync(recursive: true));
+  tearDown(() => deleteTempTree(home));
 
   CodexCollector collector(
     http.Client client,

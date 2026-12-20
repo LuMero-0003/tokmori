@@ -8,6 +8,7 @@ import 'package:test/test.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'support/helpers.dart';
+import 'support/temp_tree.dart';
 
 const token1 = 'sk-ant-oat01-FIRST-SECRET-TOKEN';
 const token2 = 'sk-ant-oat01-SECOND-SECRET-TOKEN';
@@ -28,7 +29,7 @@ void main() {
   }
 
   setUp(() => home = Directory.systemTemp.createTempSync('tokmori_claude_'));
-  tearDown(() => home.deleteSync(recursive: true));
+  tearDown(() => deleteTempTree(home));
 
   ClaudeCollector collector(
     http.Client client,

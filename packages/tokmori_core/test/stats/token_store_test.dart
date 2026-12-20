@@ -7,6 +7,8 @@ import 'package:test/test.dart';
 import 'package:tokmori_core/src/stats/line_reader.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+import '../support/temp_tree.dart';
+
 String claude(
   String id, {
   int input = 10,
@@ -90,7 +92,7 @@ void main() {
     Directory(archiveDir).createSync(recursive: true);
     scanner = scannerWith();
   });
-  tearDown(() => tmp.deleteSync(recursive: true));
+  tearDown(() => deleteTempTree(tmp));
 
   TokenStore fresh() =>
       TokenStore(variantRules: defaultPriceTable.variantRulesVersion);

@@ -5,6 +5,8 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+import '../support/temp_tree.dart';
+
 ProviderSnapshot snap(
   double fiveH, {
   double week = 10,
@@ -35,7 +37,7 @@ void main() {
     tmp = Directory.systemTemp.createTempSync('tokmori_hist_');
     h = UsageHistory(p.join(tmp.path, 'stats'));
   });
-  tearDown(() => tmp.deleteSync(recursive: true));
+  tearDown(() => deleteTempTree(tmp));
 
   test('a balance (DeepSeek) is never written as usage', () {
     final ds = ProviderSnapshot(

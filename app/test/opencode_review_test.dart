@@ -27,6 +27,7 @@ import 'package:tokmori_core/tokmori_core.dart';
 
 import 'support/fixtures.dart';
 import 'support/mori_fixture.dart';
+import 'support/temp_tree.dart';
 
 const marker = 'oc_sk_MARKER0123456789abcdef';
 
@@ -80,7 +81,7 @@ class _SlowSettings extends SettingsNotifier {
 void main() {
   late Directory dir;
   setUp(() => dir = Directory.systemTemp.createTempSync('tokmori_ocr_'));
-  tearDown(() => dir.deleteSync(recursive: true));
+  tearDown(() => deleteTempTree(dir));
 
   /// The app's providers with the real poller and collectors; only
   /// OpenCode Go is on, so no other collector (and no CLI) ever runs.
