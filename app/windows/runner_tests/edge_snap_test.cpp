@@ -1,6 +1,7 @@
 // Tests of the edge snapping of a dragged or resized window
 // (runner/edge_snap.h) and how it combines with the widget's reach check
 // (runner/widget_hit.h).
+#include <cmath>
 #include <cstdio>
 
 #include "edge_snap.h"
@@ -85,19 +86,43 @@ int EdgeSnapTests() {
     check(Same(KeepWidgetReachable(s, 8, works, 2), s), "reach check agrees");
   }
   {
-    // Resizing: the dragged side sticks.
-    const RECT r = SnapSizingEdge(RECT{500, 400, 1912, 930}, WMSZ_RIGHT, none,
-                                  works, 2, th);
-    check(r.right == 1920 && r.left == 500, "resize right: right edge on it");
-    const RECT c = SnapSizingEdge(RECT{6, 400, 600, 620}, WMSZ_TOPLEFT, none,
-                                  works, 2, th);
-    check(c.left == 0 && c.top == 400, "corner resize: the side that decides");
-    const RECT v = SnapSizingEdge(RECT{500, 400, 900, 1028}, WMSZ_BOTTOM, none,
-                                  works, 2, th);
-    check(v.bottom == 1032 && v.right == 900, "resize bottom: bottom edge");
-    const RECT f = SnapSizingEdge(RECT{500, 400, 1890, 930}, WMSZ_RIGHT, none,
-                                  works, 2, th);
-    check(f.right == 1890, "resize far from an edge: kept");
+    // Resizing keeps the proportions; the card's dragged edge sticks.
+    const double aspect = 320.0 / 120.0, k = 4.0 / 320.0;
+    const SIZE max{1280, 480};
+    // Right edge dragged to 1930 (card right ~1912): within 12 of 1920 ->
+    // the card's right edge exactly on it.
+    const RECT r = SnapWidgetResize(RECT{500, 400, 1930, 930}, WMSZ_RIGHT,
+                                    aspect, SIZE{2000, 2000}, k, works, 2, th);
+    const double inset = k * (r.right - r.left);
+    check(std::abs(r.right - inset - 1920) <= 1, "resize right: card on edge");
+    check(r.left == 500 && r.top == 400, "resize right: opposite sides kept");
+    check(std::abs((r.bottom - r.top) - (r.right - r.left) / aspect) <= 1,
+          "resize right: in proportion");
+    // The review's case: a 320x120 widget's bottom edge dragged down; the
+    // inset is the one of the final (wider) size, not the starting one.
+    const RECT v = SnapWidgetResize(RECT{100, 730, 420, 1030}, WMSZ_BOTTOM,
+                                    aspect, SIZE{4000, 4000}, k, works, 2,
+                                    th);
+    const double vin = k * (v.right - v.left);
+    check(std::abs(v.bottom - vin - 1032) <= 1,
+          "resize bottom: card bottom on the taskbar edge");
+    check(std::abs((v.bottom - v.top) - (v.right - v.left) / aspect) <= 1,
+          "resize bottom: in proportion");
+    // Far from an edge: AspectSized alone.
+    const RECT f = SnapWidgetResize(RECT{500, 400, 900, 560}, WMSZ_RIGHT,
+                                    aspect, max, k, works, 2, th);
+    const RECT a = AspectSized(RECT{500, 400, 900, 560}, WMSZ_RIGHT, aspect,
+                               max);
+    check(Same(f, a), "resize far from an edge: proportional only");
+    // A corner: the width decides; its card's left edge sticks.
+    const RECT c = SnapWidgetResize(RECT{2, 400, 600, 620}, WMSZ_TOPLEFT,
+                                    aspect, max, k, works, 2, th);
+    check(std::abs(c.left + k * (c.right - c.left) - 0) <= 1,
+          "corner: card left on the edge");
+    // The limit wins over the edge.
+    const RECT m = SnapWidgetResize(RECT{500, 400, 1912, 930}, WMSZ_RIGHT,
+                                    aspect, max, k, works, 2, th);
+    check(m.right - m.left <= 1280, "limit kept");
   }
   return failures;
 }

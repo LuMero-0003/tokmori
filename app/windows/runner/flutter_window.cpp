@@ -1075,19 +1075,23 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         // Keep the widget's proportions: the dragged edge decides, never
         // past the largest size (WM_GETMINMAXINFO).
         auto* r = reinterpret_cast<RECT*>(lparam);
-        if (SnapNow()) {
-          const std::vector<RECT> works = WorkAreas();
-          *r = SnapSizingEdge(*r, wparam, VisibleInsets(*r), works.data(),
-                              works.size(),
-                              static_cast<LONG>(
-                                  std::lround(kSnapDistance * Scale())));
-        }
         MINMAXINFO info{};
         info.ptMaxTrackSize = {LONG_MAX, LONG_MAX};
         ::SendMessageW(hwnd, WM_GETMINMAXINFO, 0,
                        reinterpret_cast<LPARAM>(&info));
-        *r = AspectSized(*r, wparam, aspect_,
-                         SIZE{info.ptMaxTrackSize.x, info.ptMaxTrackSize.y});
+        const SIZE max{info.ptMaxTrackSize.x, info.ptMaxTrackSize.y};
+        if (SnapNow()) {
+          // Solved on the final proportional size, whose card inset is
+          // the one that ends on the edge.
+          const std::vector<RECT> works = WorkAreas();
+          *r = SnapWidgetResize(
+              *r, wparam, aspect_, max,
+              shape_width_ > 0 ? shape_inset_ / shape_width_ : 0, works.data(),
+              works.size(),
+              static_cast<LONG>(std::lround(kSnapDistance * Scale())));
+        } else {
+          *r = AspectSized(*r, wparam, aspect_, max);
+        }
         return TRUE;
       }
     }

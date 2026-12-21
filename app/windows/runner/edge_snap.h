@@ -61,38 +61,4 @@ inline RECT SnapToEdges(RECT r, const EdgeInsets& in, const RECT* works,
   return RECT{r.left + dx, r.top + dy, r.right + dx, r.bottom + dy};
 }
 
-// A resize step (WM_SIZING) by [edge] (WMSZ_*): the dragged side sticks
-// to a work area's edge like SnapToEdges. Only the side that decides the
-// size in a proportional resize: the vertical side for a left, right or
-// corner drag, the horizontal one for a top or bottom drag.
-inline RECT SnapSizingEdge(RECT r, WPARAM edge, const EdgeInsets& in,
-                           const RECT* works, size_t n, LONG threshold) {
-  const bool vertical = edge == WMSZ_TOP || edge == WMSZ_BOTTOM;
-  const bool left = edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT ||
-                    edge == WMSZ_BOTTOMLEFT;
-  const bool top = edge == WMSZ_TOP;
-  const LONG l = r.left + in.left, t = r.top + in.top;
-  const LONG rt = r.right - in.right, b = r.bottom - in.bottom;
-  LONG d = 0;
-  bool found = false;
-  for (size_t i = 0; i < n; ++i) {
-    const RECT& a = works[i];
-    if (a.right <= a.left || a.bottom <= a.top) continue;
-    if (!vertical && t < a.bottom && b > a.top) {
-      edge_snap::Consider(left ? a.left - l : a.right - rt, threshold, &d,
-                          &found);
-    }
-    if (vertical && l < a.right && rt > a.left) {
-      edge_snap::Consider(top ? a.top - t : a.bottom - b, threshold, &d,
-                          &found);
-    }
-  }
-  if (!vertical) {
-    (left ? r.left : r.right) += d;
-  } else {
-    (top ? r.top : r.bottom) += d;
-  }
-  return r;
-}
-
 #endif  // RUNNER_EDGE_SNAP_H_

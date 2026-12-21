@@ -5,6 +5,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+
+#include "edge_snap.h"
 
 // The widget's visible card in window pixels: inset from the window edge,
 // corner radius, and the resize band around its outline (inside, outside).
@@ -119,6 +122,67 @@ inline RECT AspectSized(RECT r, WPARAM edge, double aspect, SIZE max) {
     r.bottom = r.top + ch;
   }
   return r;
+}
+
+// A widget resize step (WM_SIZING) that sticks to the screens' edges: the
+// proportional size first (AspectSized), then, when the dragged side's
+// visible edge - the card, [k] of the window's width in from it - comes
+// within [threshold] px of a work area's edge, the proportional size that
+// puts the card's edge exactly there, the limit [max] applied again. Only
+// the side that decides the size: the vertical one for a left, right or
+// corner drag, the horizontal one for a top or bottom drag.
+inline RECT SnapWidgetResize(RECT r, WPARAM edge, double aspect, SIZE max,
+                             double k, const RECT* works, size_t n,
+                             LONG threshold) {
+  const RECT f = AspectSized(r, edge, aspect, max);
+  const bool vertical = edge == WMSZ_TOP || edge == WMSZ_BOTTOM;
+  const bool left = edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT ||
+                    edge == WMSZ_BOTTOMLEFT;
+  const bool top = edge == WMSZ_TOP;
+  const double inset = k * (f.right - f.left);
+  const double l = f.left + inset, t = f.top + inset;
+  const double rt = f.right - inset, b = f.bottom - inset;
+  const double side = vertical ? (top ? t : b) : (left ? l : rt);
+  bool found = false;
+  double target = 0;
+  for (size_t i = 0; i < n; ++i) {
+    const RECT& a = works[i];
+    if (a.right <= a.left || a.bottom <= a.top) continue;
+    double edge_at;
+    if (vertical) {
+      if (!(l < a.right && rt > a.left)) continue;
+      edge_at = top ? a.top : a.bottom;
+    } else {
+      if (!(t < a.bottom && b > a.top)) continue;
+      edge_at = left ? a.left : a.right;
+    }
+    const double d = std::abs(edge_at - side);
+    if (d <= threshold && (!found || d < std::abs(target - side))) {
+      found = true;
+      target = edge_at;
+    }
+  }
+  if (!found) return f;
+  RECT g = f;
+  if (vertical) {
+    // Card height = H - 2kW and W = H * aspect: the card's outer edge is
+    // H (1 - k aspect) from the fixed one.
+    const double per = 1 - k * aspect;
+    if (per <= 0) return f;
+    if (top) {
+      g.top = f.bottom - static_cast<LONG>(std::lround((f.bottom - target) / per));
+    } else {
+      g.bottom = f.top + static_cast<LONG>(std::lround((target - f.top) / per));
+    }
+  } else {
+    const double per = 1 - k;
+    if (left) {
+      g.left = f.right - static_cast<LONG>(std::lround((f.right - target) / per));
+    } else {
+      g.right = f.left + static_cast<LONG>(std::lround((target - f.left) / per));
+    }
+  }
+  return AspectSized(g, edge, aspect, max);
 }
 
 // The widget's rect for a new display scale (WM_DPICHANGED, on a scale
