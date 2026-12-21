@@ -495,6 +495,7 @@ void FlutterWindow::ApplyFrame(const flutter::EncodableMap& args) {
   maxbtn_width_ = GetDouble(args, "maxButtonWidth");
   maxbtn_height_ = GetDouble(args, "maxButtonHeight");
   widget_resizable_ = GetBool(args, "resizable");
+  snap_edges_ = GetBool(args, "snapEdges");
   shape_width_ = GetDouble(args, "shapeWidth");
   shape_inset_ = GetDouble(args, "shapeInset");
   shape_radius_ = GetDouble(args, "shapeRadius");
@@ -593,7 +594,7 @@ bool FlutterWindow::PlayPetSound(int index) {
                       SND_MEMORY | SND_ASYNC | SND_NODEFAULT) != FALSE;
 }
 
-RECT FlutterWindow::KeepReachable(RECT r) {
+std::vector<RECT> FlutterWindow::WorkAreas() {
   std::vector<RECT> works;
   ::EnumDisplayMonitors(
       nullptr, nullptr,
@@ -605,6 +606,35 @@ RECT FlutterWindow::KeepReachable(RECT r) {
         return TRUE;
       },
       reinterpret_cast<LPARAM>(&works));
+  return works;
+}
+
+EdgeInsets FlutterWindow::VisibleInsets(RECT r) {
+  if (frame_mode_ == FrameMode::kWidget) {
+    const LONG inset = static_cast<LONG>(std::lround(
+        WidgetShapeFor(r.right - r.left, Scale(), shape_width_, shape_inset_,
+                       shape_radius_)
+            .inset));
+    return EdgeInsets{inset, inset, inset, inset};
+  }
+  // The dashboard: what DWM draws of it, without the invisible borders.
+  RECT wr, visible;
+  const HWND hwnd = GetHandle();
+  if (!::GetWindowRect(hwnd, &wr) ||
+      FAILED(::DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS,
+                                     &visible, sizeof(visible)))) {
+    return EdgeInsets{};
+  }
+  return EdgeInsets{visible.left - wr.left, visible.top - wr.top,
+                    wr.right - visible.right, wr.bottom - visible.bottom};
+}
+
+bool FlutterWindow::SnapNow() const {
+  return snap_edges_ && (::GetAsyncKeyState(VK_MENU) & 0x8000) == 0;
+}
+
+RECT FlutterWindow::KeepReachable(RECT r) {
+  const std::vector<RECT> works = WorkAreas();
   const double inset =
       WidgetShapeFor(r.right - r.left, Scale(), shape_width_, shape_inset_,
                      shape_radius_)
@@ -1022,11 +1052,22 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         return 0;
       }
       case WM_MOVING: {
-        if (frame_mode_ != FrameMode::kWidget) break;
-        // Dragged: never so far off the monitors that it cannot be
-        // grabbed again (it has no taskbar button to recover it by).
         auto* r = reinterpret_cast<RECT*>(lparam);
-        *r = KeepReachable(*r);
+        if (SnapNow()) {
+          // Near a work area's edge: on it (the "snap to edges" setting). Only
+          // the rect moves; Aero Snap follows the pointer and still
+          // maximizes or tiles the dashboard.
+          const std::vector<RECT> works = WorkAreas();
+          *r = SnapToEdges(*r, VisibleInsets(*r), works.data(), works.size(),
+                           static_cast<LONG>(std::lround(kSnapDistance *
+                                                         Scale())));
+        }
+        if (frame_mode_ == FrameMode::kWidget) {
+          // Dragged: never so far off the monitors that it cannot be
+          // grabbed again (it has no taskbar button to recover it by).
+          // A snapped place is on a work area already, so this keeps it.
+          *r = KeepReachable(*r);
+        }
         return TRUE;
       }
       case WM_SIZING: {
@@ -1034,6 +1075,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         // Keep the widget's proportions: the dragged edge decides, never
         // past the largest size (WM_GETMINMAXINFO).
         auto* r = reinterpret_cast<RECT*>(lparam);
+        if (SnapNow()) {
+          const std::vector<RECT> works = WorkAreas();
+          *r = SnapSizingEdge(*r, wparam, VisibleInsets(*r), works.data(),
+                              works.size(),
+                              static_cast<LONG>(
+                                  std::lround(kSnapDistance * Scale())));
+        }
         MINMAXINFO info{};
         info.ptMaxTrackSize = {LONG_MAX, LONG_MAX};
         ::SendMessageW(hwnd, WM_GETMINMAXINFO, 0,

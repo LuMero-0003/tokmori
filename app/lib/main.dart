@@ -610,6 +610,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         shapeWidth: widgetSize.width,
         shapeInset: WidgetLayout.outer,
         shapeRadius: WidgetLayout.radius,
+        snapEdges: s.snapEdges,
       );
     }
     final c = _caption();
@@ -620,6 +621,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       captionRightInset: c.right,
       maxButton: maxButtonArea(c.height),
       minSize: dashboardMinSize,
+      snapEdges: ref.read(settingsProvider).snapEdges,
     );
   }
 
@@ -986,6 +988,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
           unawaited(_applyAutostart(next.launchAtStartup, userChanged: true));
         }
         if (prev?.widgetLocked != next.widgetLocked ||
+            prev?.snapEdges != next.snapEdges ||
             prev?.themeMode != next.themeMode) {
           unawaited(_window?.refreshFrame());
         }

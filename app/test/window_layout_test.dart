@@ -374,4 +374,26 @@ void main() {
     expect(read.layoutBounds.keys.last, 'L11');
     expect(read.layoutBounds.containsKey('bad'), isFalse);
   });
+
+  test('the frame tells the runner whether to stick to the edges', () {
+    const on = FrameSpec.dashboard(dark: false);
+    const off = FrameSpec.dashboard(dark: false, snapEdges: false);
+    expect(on.toMap()['snapEdges'], isTrue);
+    expect(off.toMap()['snapEdges'], isFalse);
+    expect(on == off, isFalse, reason: 'a change is sent to the runner');
+    const widget = FrameSpec.widget(
+      dark: false,
+      resizable: true,
+      aspect: widgetAspect,
+      minSize: widgetMinSize,
+      maxSize: widgetMaxSize,
+      snapEdges: false,
+    );
+    expect(widget.toMap()['snapEdges'], isFalse);
+    expect(Settings.fromJson(const {}).snapEdges, isTrue);
+    expect(
+      Settings.fromJson(const Settings(snapEdges: false).toJson()).snapEdges,
+      isFalse,
+    );
+  });
 }

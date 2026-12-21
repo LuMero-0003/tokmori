@@ -99,6 +99,25 @@ void main() {
     expect(readSettings(prefs).widgetPin, WidgetPin.alwaysOnTop);
   });
 
+  testWidgets('가장자리에 붙이기 is on by default and saves when turned off', (
+    t,
+  ) async {
+    final prefs = await pumpSettings(t, const Size(900, 3000));
+    expect(readSettings(prefs).snapEdges, isTrue);
+    final row = find.ancestor(
+      of: find.text('가장자리에 붙이기'),
+      matching: find.byType(Row),
+    );
+    final toggle = find.descendant(
+      of: row.first,
+      matching: find.byType(Switch),
+    );
+    expect(t.widget<Switch>(toggle).value, isTrue);
+    await t.tap(toggle);
+    await t.pumpAndSettle();
+    expect(readSettings(prefs).snapEdges, isFalse);
+  });
+
   testWidgets('창 위치 초기화 forgets the places on every display layout', (t) async {
     final prefs = await pumpSettings(
       t,

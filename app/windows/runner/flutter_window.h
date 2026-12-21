@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 
+#include "edge_snap.h"
 #include "frame_gate.h"
 #include "win32_window.h"
 
@@ -44,6 +45,14 @@ class FlutterWindow : public Win32Window {
   // The widget at [r] moved back so enough of its card stays on a
   // monitor (KeepWidgetReachable).
   RECT KeepReachable(RECT r);
+  // The monitors' work areas (screen px).
+  static std::vector<RECT> WorkAreas();
+  // Between the window rect [r] and the visible edges: the dashboard's
+  // invisible resize borders, the widget's card inset.
+  EdgeInsets VisibleInsets(RECT r);
+  // Whether a drag or resize now sticks to the screens' edges: on in the
+  // settings and Alt not held.
+  bool SnapNow() const;
   // Starts pat [index] of the petting sound; false when the file is
   // missing or cannot be played.
   bool PlayPetSound(int index);
@@ -93,6 +102,9 @@ class FlutterWindow : public Win32Window {
   void SetMaxButtonState(ButtonState state);
   // Widget: edges grab for resizing unless locked.
   bool widget_resizable_ = false;
+  // Dragging (both modes) and resizing the widget stick to the edges of
+  // the work areas (the "snap to edges" setting).
+  bool snap_edges_ = true;
   // The widget's card at its design width (see widget_hit.h).
   double shape_width_ = 0, shape_inset_ = 0, shape_radius_ = 0;
   // Width / height kept while the widget is resized; 0 = free.

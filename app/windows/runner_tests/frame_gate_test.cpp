@@ -115,6 +115,7 @@ int WidgetMaxTrackTests();
 int WidgetSizingTests();
 int WidgetReachableTests();
 int WidgetDpiTests();
+int EdgeSnapTests();
 int ModulePathTests();
 
 int main() {
@@ -135,6 +136,7 @@ int main() {
   failures += WidgetSizingTests();
   failures += WidgetReachableTests();
   failures += WidgetDpiTests();
+  failures += EdgeSnapTests();
   failures += ModulePathTests();
   if (failures) {
     std::printf("%d check(s) failed\n", failures);

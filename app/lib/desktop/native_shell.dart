@@ -293,6 +293,7 @@ class FrameSpec {
     this.captionRightInset = 0,
     this.maxButton,
     this.minSize = Size.zero,
+    this.snapEdges = true,
   }) : widget = false,
        resizable = true,
        aspect = 0,
@@ -310,6 +311,7 @@ class FrameSpec {
     this.shapeWidth = 0,
     this.shapeInset = 0,
     this.shapeRadius = 0,
+    this.snapEdges = true,
   }) : widget = true,
        captionHeight = 0,
        captionLeftInset = 0,
@@ -336,6 +338,9 @@ class FrameSpec {
   final double shapeInset;
   final double shapeRadius;
 
+  /// Dragging (and resizing the widget) sticks to the work areas' edges.
+  final bool snapEdges;
+
   Map<String, Object> toMap() => {
     'mode': widget ? 'widget' : 'dashboard',
     'dark': dark,
@@ -355,6 +360,7 @@ class FrameSpec {
     'shapeWidth': shapeWidth,
     'shapeInset': shapeInset,
     'shapeRadius': shapeRadius,
+    'snapEdges': snapEdges,
   };
 
   @override
@@ -372,7 +378,8 @@ class FrameSpec {
       other.maxSize == maxSize &&
       other.shapeWidth == shapeWidth &&
       other.shapeInset == shapeInset &&
-      other.shapeRadius == shapeRadius;
+      other.shapeRadius == shapeRadius &&
+      other.snapEdges == snapEdges;
 
   @override
   int get hashCode => Object.hash(
@@ -389,6 +396,7 @@ class FrameSpec {
     shapeWidth,
     shapeInset,
     shapeRadius,
+    snapEdges,
   );
 }
 

@@ -302,6 +302,11 @@ class SettingsPage extends ConsumerWidget {
                 onChanged: (v) => change((s) => s.copyWith(widgetPin: v)),
               ),
             ),
+            toggle(
+              '가장자리에 붙이기',
+              s.snapEdges,
+              (v) => change((s) => s.copyWith(snapEdges: v)),
+            ),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: Wrap(

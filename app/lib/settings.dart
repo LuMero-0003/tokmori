@@ -49,6 +49,10 @@ class Settings {
   /// mode name: `[x, y, w, h]` in logical pixels, chosen on that layout.
   /// At most [maxRememberedLayouts], the most recently used last.
   final Map<String, Map<String, List<double>>> layoutBounds;
+
+  /// A dragged window (and the widget's resized edge) sticks to the
+  /// screens' edges ("가장자리에 붙이기").
+  final bool snapEdges;
   final UpdatePolicy updatePolicy;
 
   /// Last release version the user chose to skip in notify-only mode.
@@ -91,6 +95,7 @@ class Settings {
     this.lastMode = WindowMode.dashboard,
     this.bounds = const {},
     this.layoutBounds = const {},
+    this.snapEdges = true,
     this.updatePolicy = UpdatePolicy.auto,
     this.skippedVersion,
     this.closeToWidget = true,
@@ -115,6 +120,7 @@ class Settings {
     WindowMode? lastMode,
     Map<String, List<double>>? bounds,
     Map<String, Map<String, List<double>>>? layoutBounds,
+    bool? snapEdges,
     UpdatePolicy? updatePolicy,
     Object? skippedVersion = _unset,
     bool? closeToWidget,
@@ -137,6 +143,7 @@ class Settings {
     lastMode: lastMode ?? this.lastMode,
     bounds: bounds ?? this.bounds,
     layoutBounds: layoutBounds ?? this.layoutBounds,
+    snapEdges: snapEdges ?? this.snapEdges,
     updatePolicy: updatePolicy ?? this.updatePolicy,
     skippedVersion: identical(skippedVersion, _unset)
         ? this.skippedVersion
@@ -169,6 +176,7 @@ class Settings {
     'lastMode': lastMode.name,
     'bounds': bounds,
     'layoutBounds': layoutBounds,
+    'snapEdges': snapEdges,
     'updatePolicy': updatePolicy.name,
     if (skippedVersion != null) 'skippedVersion': skippedVersion,
     'closeToWidget': closeToWidget,
@@ -244,6 +252,7 @@ class Settings {
       lastMode: pick(WindowMode.values, json['lastMode'], d.lastMode),
       bounds: bounds,
       layoutBounds: layoutBounds,
+      snapEdges: flag(json['snapEdges'], d.snapEdges),
       updatePolicy: pick(
         UpdatePolicy.values,
         json['updatePolicy'],
@@ -280,6 +289,7 @@ class Settings {
       other.lastMode == lastMode &&
       _boundsEq(other.bounds, bounds) &&
       _layoutsEq(other.layoutBounds, layoutBounds) &&
+      other.snapEdges == snapEdges &&
       other.updatePolicy == updatePolicy &&
       other.skippedVersion == skippedVersion &&
       other.closeToWidget == closeToWidget &&
@@ -307,6 +317,7 @@ class Settings {
         bounds.entries.map((e) => Object.hash(e.key, Object.hashAll(e.value))),
       ),
       Object.hashAll(layoutBounds.keys),
+      snapEdges,
     ),
     updatePolicy,
     skippedVersion,
