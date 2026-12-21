@@ -1080,6 +1080,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     in_size_move_ = true;
     loop_moved_ = false;
     settle_visible_.reset();
+    last_moving_.reset();
     // A drag takes over from a keyboard move still settling.
     key_move_ = false;
     ::KillTimer(hwnd, kKeyMoveTimer);
@@ -1087,6 +1088,22 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == WM_EXITSIZEMOVE) {
     in_size_move_ = false;
     RECT wr;
+    if (frame_mode_ == FrameMode::kWidget && last_moving_ &&
+        ::GetWindowRect(hwnd, &wr)) {
+      // Windows kept the top on the screen at the end of the loop: the
+      // card snapped to the top edge goes back onto it.
+      const LONG margin = static_cast<LONG>(
+          std::ceil(WidgetShapeFor(wr.right - wr.left, Scale(), shape_width_,
+                                   shape_inset_, shape_radius_)
+                        .inset));
+      if (const auto back = SnappedPlaceAfterLoop(wr, *last_moving_, margin)) {
+        ++placing_;
+        ::SetWindowPos(hwnd, nullptr, back->left, back->top, 0, 0,
+                       SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        --placing_;
+      }
+    }
+    last_moving_.reset();
     if (frame_mode_ == FrameMode::kWidget && ::GetWindowRect(hwnd, &wr)) {
       // A resize keeps the opposite edge where it was, which may be off
       // the screen: enough of the card is brought back before the place
@@ -1427,6 +1444,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
           // grabbed again (it has no taskbar button to recover it by).
           // A snapped place is on a work area already, so this keeps it.
           *r = KeepReachable(*r);
+          last_moving_ = *r;
         }
         return TRUE;
       }

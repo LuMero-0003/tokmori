@@ -130,5 +130,20 @@ int EdgeSnapTests() {
                                     aspect, max, kMin, k, works, 2, th);
     check(n.right - n.left >= kMin.cx, "minimum kept");
   }
+  {
+    // Windows ends a move loop with the window's top on the screen: a
+    // widget snapped to the top edge (its transparent margin above it) is
+    // put back where the loop left it.
+    const RECT last{886, -6, 1366, 174};
+    const auto back = SnappedPlaceAfterLoop(RECT{886, 0, 1366, 180}, last, 8);
+    check(back.has_value() && Same(*back, last), "top snap restored");
+    check(!SnappedPlaceAfterLoop(last, last, 8).has_value(), "unchanged");
+    check(!SnappedPlaceAfterLoop(RECT{886, 40, 1366, 220}, last, 8)
+               .has_value(),
+          "moved further: not ours to undo");
+    check(!SnappedPlaceAfterLoop(RECT{886, 0, 1400, 180}, last, 8)
+               .has_value(),
+          "resized: not ours to undo");
+  }
   return failures;
 }

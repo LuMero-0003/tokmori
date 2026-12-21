@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include <cstdlib>
+#include <optional>
 
 // What lies between a window's rect and its visible edge, per side, in
 // physical px: the dashboard's invisible resize borders, the transparent
@@ -59,6 +60,23 @@ inline RECT SnapToEdges(RECT r, const EdgeInsets& in, const RECT* works,
     }
   }
   return RECT{r.left + dx, r.top + dy, r.right + dx, r.bottom + dy};
+}
+
+// Windows ends a move loop by keeping the window's top on the screen,
+// which undoes a widget snapped to the top edge (its transparent margin
+// above the screen). [last] is the rect the loop's last WM_MOVING left;
+// [now] the window's rect after the loop. That rect again when [now] is
+// it moved by at most [tol] px (the margin), nothing otherwise.
+inline std::optional<RECT> SnappedPlaceAfterLoop(const RECT& now,
+                                                 const RECT& last, LONG tol) {
+  const LONG dx = now.left - last.left, dy = now.top - last.top;
+  if (dx == 0 && dy == 0) return std::nullopt;
+  if (now.right - now.left != last.right - last.left ||
+      now.bottom - now.top != last.bottom - last.top) {
+    return std::nullopt;
+  }
+  if (std::abs(dx) > tol || std::abs(dy) > tol) return std::nullopt;
+  return last;
 }
 
 #endif  // RUNNER_EDGE_SNAP_H_

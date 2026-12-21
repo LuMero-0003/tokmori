@@ -168,6 +168,8 @@ class FlutterWindow : public Win32Window {
   // DPI change then is the user's drag onto another monitor, not a change
   // of the displays.
   bool in_size_move_ = false;
+  // The widget's rect as the last WM_MOVING of a move loop left it.
+  std::optional<RECT> last_moving_;
   // The window moved or resized within that loop (not by us): the user
   // placed it.
   bool loop_moved_ = false;
