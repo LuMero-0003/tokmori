@@ -132,7 +132,7 @@ inline RECT AspectSized(RECT r, WPARAM edge, double aspect, SIZE max) {
 // the side that decides the size: the vertical one for a left, right or
 // corner drag, the horizontal one for a top or bottom drag.
 inline RECT SnapWidgetResize(RECT r, WPARAM edge, double aspect, SIZE max,
-                             double k, const RECT* works, size_t n,
+                             SIZE min, double k, const RECT* works, size_t n,
                              LONG threshold) {
   const RECT f = AspectSized(r, edge, aspect, max);
   const bool vertical = edge == WMSZ_TOP || edge == WMSZ_BOTTOM;
@@ -182,7 +182,17 @@ inline RECT SnapWidgetResize(RECT r, WPARAM edge, double aspect, SIZE max,
       g.right = f.left + static_cast<LONG>(std::lround((target - f.left) / per));
     }
   }
-  return AspectSized(g, edge, aspect, max);
+  const RECT out = AspectSized(g, edge, aspect, max);
+  // Only a size within the limits that still ends on the edge: otherwise
+  // the proportional size alone (Windows keeps it within the limits).
+  const LONG w = out.right - out.left, h = out.bottom - out.top;
+  if (w < min.cx || h < min.cy) return f;
+  const double oin = k * w;
+  const double reached =
+      vertical ? (top ? out.top + oin : out.bottom - oin)
+               : (left ? out.left + oin : out.right - oin);
+  if (std::abs(reached - target) > 1.5) return f;
+  return out;
 }
 
 // The widget's rect for a new display scale (WM_DPICHANGED, on a scale

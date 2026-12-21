@@ -1440,12 +1440,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         ::SendMessageW(hwnd, WM_GETMINMAXINFO, 0,
                        reinterpret_cast<LPARAM>(&info));
         const SIZE max{info.ptMaxTrackSize.x, info.ptMaxTrackSize.y};
+        const SIZE min{info.ptMinTrackSize.x, info.ptMinTrackSize.y};
         if (SnapNow()) {
           // Solved on the final proportional size, whose card inset is
           // the one that ends on the edge.
           const std::vector<RECT> works = WorkAreas();
           *r = SnapWidgetResize(
-              *r, wparam, aspect_, max, WidgetInsetRatio(), works.data(),
+              *r, wparam, aspect_, max, min, WidgetInsetRatio(), works.data(),
               works.size(),
               static_cast<LONG>(std::lround(kSnapDistance * Scale())));
         } else {
