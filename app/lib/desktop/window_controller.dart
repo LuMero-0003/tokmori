@@ -109,12 +109,25 @@ Rect targetVisible(
   final own = SavedPlace.fromList(s.layoutBounds[key]?[m.name]);
   if (own != null && own.monitor < monitors.length) {
     final mon = monitors[own.monitor];
-    return fitVisible(
+    final r = fitVisible(
       own.rect.topLeft + mon.frame.topLeft,
       own.logicalSize,
       m,
       mon,
     );
+    // The widget's height follows from its width up to the rounding of its
+    // insets: the height saved with that width is kept, so a widget left on
+    // an edge comes back on it.
+    final h = own.rect.height;
+    if (m == WindowMode.widget &&
+        r.width == own.rect.width &&
+        h != r.height &&
+        (h - r.height).abs() <= 2 &&
+        h <= mon.work.height) {
+      final top = r.top.clamp(mon.work.top, mon.work.bottom - h).toDouble();
+      return Rect.fromLTWH(r.left, top, r.width, h);
+    }
+    return r;
   }
   final recent = recentPlace(s.layoutBounds, m.name);
   final old = recent == null ? s.bounds[m.name] : null;

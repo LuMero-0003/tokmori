@@ -414,6 +414,25 @@ void main() {
     },
   );
 
+  test('a widget saved on this layout comes back at both of its saved '
+      'sides, an odd size and on the bottom edge included', () async {
+    final key = layoutKeyOf([_left, _right]);
+    // 238 x 86: from a 244 x 92 window with 3 px insets; its height
+    // worked out from the width alone would be 85.
+    final t = make(
+      initial: Settings(
+        layoutBounds: {
+          key: {
+            'widget': [0, 1600, 954, 238, 86, 96],
+          },
+        },
+      ),
+    );
+    await shown(t.c, WindowMode.widget);
+    expect(t.desk.visibleRect, const Rect.fromLTWH(1600, 954, 238, 86));
+    expect(t.desk.visibleRect.bottom, _left.work.bottom);
+  });
+
   test('the size reset is saved at once', () async {
     final t = make();
     await shown(t.c, WindowMode.widget);
