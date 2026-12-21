@@ -698,7 +698,9 @@ void FlutterWindow::KeepDashboardInside() {
   std::vector<MonitorShot> shots;
   if (!Monitors(&shots)) return;
   const RECT v = VisibleRect();
-  if (OnAWorkArea(v, shots, 1)) return;
+  // Only a window on no work area at all: one the user left across
+  // monitors or partly off a screen stays where it is.
+  if (TouchesAWorkArea(v, shots)) return;
   MONITORINFO mi{sizeof(mi)};
   if (!::GetMonitorInfoW(::MonitorFromRect(&v, MONITOR_DEFAULTTONEAREST),
                          &mi)) {
@@ -1044,7 +1046,15 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     KeepDashboardInside();
     if (frame_mode_ == FrameMode::kWidget && ::IsWindowVisible(hwnd) &&
         !in_size_move_ && ::GetWindowRect(hwnd, &wr)) {
-      const RECT to = KeepReachable(wr);
+      // On no work area at all (moved there while the displays changed):
+      // fully back inside the nearest one.
+      const std::vector<RECT> works = WorkAreas();
+      const RECT to = RecoverWidget(
+          wr,
+          WidgetShapeFor(wr.right - wr.left, Scale(), shape_width_,
+                         shape_inset_, shape_radius_)
+              .inset,
+          works.data(), works.size());
       if (to.left != wr.left || to.top != wr.top) {
         ++placing_;
         ::SetWindowPos(hwnd, nullptr, to.left, to.top, 0, 0,
@@ -1056,7 +1066,8 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
   if (message == WM_TIMER && wparam == kDisplayRecheckTimer) {
     ::KillTimer(hwnd, kDisplayRecheckTimer);
-    if (DisplaysChanged()) ::PostMessageW(hwnd, kKeepReachableMessage, 0, 0);
+    DisplaysChanged();
+    ::PostMessageW(hwnd, kKeepReachableMessage, 0, 0);
     return 0;
   }
   if (message == kSettleVisibleMessage) {
@@ -1129,11 +1140,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     // crossing to a monitor of another scale is not. Checked again a
     // little later, as Windows may still be applying it.
     if (DisplaysChanged()) {
-      ::PostMessageW(hwnd, kKeepReachableMessage, 0, 0);
       // Windows relocating the window is not a keyboard move.
       key_move_ = false;
       ::KillTimer(hwnd, kKeyMoveTimer);
     }
+    // Whatever changed (or did not): a window left on no work area comes
+    // back. Only a window off them all moves; nothing is saved.
+    ::PostMessageW(hwnd, kKeepReachableMessage, 0, 0);
     ::SetTimer(hwnd, kDisplayRecheckTimer, kDisplayRecheckMs, nullptr);
   }
   if (message == WM_WINDOWPOSCHANGED) {

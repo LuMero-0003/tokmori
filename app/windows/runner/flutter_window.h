@@ -76,8 +76,9 @@ class FlutterWindow : public Win32Window {
   // Tells Dart the user placed the window ("userPlaced"), with the
   // monitors and the window as they are now; [moved]: it moved at all.
   void ReportUserPlaced(bool moved);
-  // Keeps a shown dashboard fully inside the nearest work area when it is
-  // on none (Windows' to arrange when maximized, minimized or snapped).
+  // Brings a shown dashboard on no work area at all fully inside the
+  // nearest one (Windows' to arrange when maximized, minimized or
+  // snapped).
   void KeepDashboardInside();
   // Whether Windows arranges the window: minimized, maximized, snapped.
   bool Managed();

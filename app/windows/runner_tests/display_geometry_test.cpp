@@ -78,6 +78,13 @@ int DisplayGeometryTests() {
           "across two work areas: on neither fully");
     check(OnAWorkArea(RECT{-1, 0, 900, 600}, both, 1), "within tolerance");
     check(!OnAWorkArea(RECT{0, 0, 10, 10}, {}, 1), "no monitors");
+    // The dashboard's safety net acts only on a window on no work area.
+    check(TouchesAWorkArea(RECT{3700, 100, 4200, 400}, both),
+          "across two work areas: touches them");
+    check(!TouchesAWorkArea(RECT{-5000, 600, -3600, 1400}, both),
+          "off them all");
+    check(!TouchesAWorkArea(RECT{4000, 0, 4500, 400}, {a}),
+          "its monitor gone");
   }
   {
     check(NearlySame(RECT{0, 0, 10, 10}, RECT{1, -1, 11, 9}, 1),

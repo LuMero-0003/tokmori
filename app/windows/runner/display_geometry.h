@@ -94,6 +94,17 @@ inline bool OnAWorkArea(const RECT& v, const std::vector<MonitorShot>& m,
   return false;
 }
 
+// Whether [v] overlaps any current work area.
+inline bool TouchesAWorkArea(const RECT& v, const std::vector<MonitorShot>& m) {
+  for (const auto& s : m) {
+    if (v.left < s.work.right && v.right > s.work.left &&
+        v.top < s.work.bottom && v.bottom > s.work.top) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // [r] moved fully inside [work], shrunk to it when larger.
 inline RECT FitInside(const RECT& r, const RECT& work) {
   const LONG w = (std::min)(r.right - r.left, work.right - work.left);

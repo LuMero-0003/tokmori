@@ -290,6 +290,19 @@ int WidgetReachableTests() {
   // Fully inside, or partly out but enough in: left alone.
   check(eq(KeepWidgetReachable(at(100, 100), inset, one, 1), at(100, 100)),
         "inside stays");
+  // Recovery after a display change or on show: a card on no work area
+  // comes back fully inside the nearest one; otherwise the drag rule.
+  {
+    const RECT r = RecoverWidget(at(-5000, 600), inset, one, 1);
+    check(r.left + inset == 0 && r.top == 600 && r.right - r.left == 480,
+          "off every work area: fully inside, size kept");
+    check(eq(RecoverWidget(at(-300, 100), inset, one, 1), at(-300, 100)),
+          "partly in: the drag rule (left alone)");
+    const RECT two[] = {{0, 0, 3840, 2088}, {3840, -185, 5280, 2327}};
+    const RECT f = RecoverWidget(at(6000, 3000), inset, two, 2);
+    check(f.right - inset == 5280 && f.bottom - inset == 2327,
+          "fully inside the nearest work area");
+  }
   check(eq(KeepWidgetReachable(at(-300, 100), inset, one, 1), at(-300, 100)),
         "a third in at the left stays");
   // Too far out on each side: back until exactly the minimum shows.

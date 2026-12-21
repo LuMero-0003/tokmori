@@ -258,4 +258,41 @@ inline RECT KeepWidgetReachable(RECT r, double inset, const RECT* works,
   return RECT{r.left + dx, r.top + dy, r.right + dx, r.bottom + dy};
 }
 
+// The widget's window rect [r] after a display change or when shown: a
+// card (the window less [inset] on each side) on none of the [n] work
+// areas [works] comes back fully inside the nearest one, its size kept
+// where it fits; one on a work area keeps the drag rule
+// ([KeepWidgetReachable]).
+inline RECT RecoverWidget(RECT r, double inset, const RECT* works, size_t n) {
+  const LONG in = static_cast<LONG>(std::lround(inset));
+  const RECT card{r.left + in, r.top + in, r.right - in, r.bottom - in};
+  const RECT* nearest = nullptr;
+  double best = 0;
+  for (size_t i = 0; i < n; ++i) {
+    const RECT& a = works[i];
+    if (a.right <= a.left || a.bottom <= a.top) continue;
+    if (card.left < a.right && card.right > a.left && card.top < a.bottom &&
+        card.bottom > a.top) {
+      return KeepWidgetReachable(r, inset, works, n);
+    }
+    const double cx = (card.left + card.right) / 2.0;
+    const double cy = (card.top + card.bottom) / 2.0;
+    const double dx = cx < a.left ? a.left - cx : (cx > a.right ? cx - a.right : 0);
+    const double dy = cy < a.top ? a.top - cy : (cy > a.bottom ? cy - a.bottom : 0);
+    const double d = dx * dx + dy * dy;
+    if (!nearest || d < best) {
+      nearest = &a;
+      best = d;
+    }
+  }
+  if (!nearest) return r;
+  const RECT& a = *nearest;
+  const LONG w = card.right - card.left, h = card.bottom - card.top;
+  const LONG left =
+      (std::max)(a.left, (std::min)(card.left, a.right - w));
+  const LONG top = (std::max)(a.top, (std::min)(card.top, a.bottom - h));
+  return RECT{left - in, top - in, left - in + (r.right - r.left),
+              top - in + (r.bottom - r.top)};
+}
+
 #endif  // RUNNER_WIDGET_HIT_H_
