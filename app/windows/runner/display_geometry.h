@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <vector>
 
 #include "edge_snap.h"
@@ -71,6 +72,43 @@ inline bool UsableMonitors(const std::vector<MonitorShot>& m) {
     }
   }
   return true;
+}
+
+// Whether [a] and [b] are the same rect give or take [tol] px per side.
+inline bool NearlySame(const RECT& a, const RECT& b, LONG tol) {
+  return std::abs(a.left - b.left) <= tol && std::abs(a.top - b.top) <= tol &&
+         std::abs(a.right - b.right) <= tol &&
+         std::abs(a.bottom - b.bottom) <= tol;
+}
+
+// Whether [v] lies fully within one current work area (give or take
+// [tol] px): a placement target still on the desktop as it is now.
+inline bool OnAWorkArea(const RECT& v, const std::vector<MonitorShot>& m,
+                        LONG tol) {
+  for (const auto& s : m) {
+    if (v.left >= s.work.left - tol && v.top >= s.work.top - tol &&
+        v.right <= s.work.right + tol && v.bottom <= s.work.bottom + tol) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// [r] moved fully inside [work], shrunk to it when larger.
+inline RECT FitInside(const RECT& r, const RECT& work) {
+  const LONG w = (std::min)(r.right - r.left, work.right - work.left);
+  const LONG h = (std::min)(r.bottom - r.top, work.bottom - work.top);
+  const LONG left = (std::max)(work.left, (std::min)(r.left, work.right - w));
+  const LONG top = (std::max)(work.top, (std::min)(r.top, work.bottom - h));
+  return RECT{left, top, left + w, top + h};
+}
+
+// Whether an enumeration is a whole snapshot: EnumDisplayMonitors
+// succeeded ([enumerated_ok]) and every one of the [enumerated] monitors
+// it reported was read into [shots].
+inline bool CompleteSnapshot(BOOL enumerated_ok, size_t enumerated,
+                             const std::vector<MonitorShot>& shots) {
+  return enumerated_ok && shots.size() == enumerated;
 }
 
 // The minimum tracking size [min] (frame included), never larger than the

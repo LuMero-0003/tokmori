@@ -23,14 +23,9 @@ void main() {
     return (c: t.c, desk: desk, s: t.s, clock: t.clock);
   }
 
-  Future<void> userPlaces(
-    WindowController c,
-    FakeDesk desk,
-    Rect r, {
-    bool loop = true,
-  }) async {
+  Future<void> userPlaces(WindowController c, FakeDesk desk, Rect r) async {
     desk.userMoves(r);
-    c.onUserPlaced(loop: loop);
+    c.onUserPlaced(desk.userPlacement());
     await settle();
   }
 
@@ -152,14 +147,10 @@ void main() {
         await displaysChange(t.c, t.desk, unusable);
         final placed = t.desk.placed.length;
         // A move meanwhile is not saved either.
-        await userPlaces(
-          t.c,
-          t.desk,
-          const Rect.fromLTWH(10, 10, 468, 168),
-          loop: false,
-        );
+        await userPlaces(t.c, t.desk, const Rect.fromLTWH(10, 10, 468, 168));
         expect(identical(t.s(), saved), isTrue);
-        for (var i = 0; i < WindowController.maxRetries + 2; i++) {
+        // The placement, then only keeping it inside: both bounded.
+        for (var i = 0; i < 2 * WindowController.maxRetries + 2; i++) {
           t.clock.fire();
           await settle();
         }
@@ -252,15 +243,15 @@ void main() {
         // Back to normal, where Windows left it: placed for the layout.
         set(t.desk, false);
         t.desk.visibleRect = const Rect.fromLTWH(30, 30, 886, 553);
-        t.c.onMaximizedChanged(false);
+        t.c.onWindowNormal();
         await settle();
         expect(t.desk.visibleRect, onTwo);
         expect(identical(t.s(), saved), isTrue);
       });
     }
 
-    test('a keyboard move of a held window is placed for the displays, not '
-        'saved', () async {
+    test('a keyboard move of a held window, once it is normal, is the '
+        'user\'s place on the new layout', () async {
       final t = make();
       await shown(t.c, WindowMode.dashboard);
       const onTwo = Rect.fromLTWH(2200, 100, 886, 553);
@@ -268,16 +259,19 @@ void main() {
       t.desk.maximized = true;
       await displaysChange(t.c, t.desk, [_left]);
       await displaysChange(t.c, t.desk, [_left, _right]);
-      final saved = t.s();
       t.desk.maximized = false;
-      await userPlaces(
-        t.c,
-        t.desk,
-        const Rect.fromLTWH(30, 30, 886, 553),
-        loop: false,
-      );
-      expect(t.desk.visibleRect, onTwo);
-      expect(identical(t.s(), saved), isTrue);
+      final placed = t.desk.placed.length;
+      await userPlaces(t.c, t.desk, const Rect.fromLTWH(30, 30, 886, 553));
+      expect(t.desk.visibleRect, const Rect.fromLTWH(30, 30, 886, 553));
+      expect(t.desk.placed.length, placed, reason: 'not moved back');
+      expect(t.s().layoutBounds[layoutKeyOf([_left, _right])]!['dashboard'], [
+        0,
+        30,
+        30,
+        886,
+        553,
+        96,
+      ]);
     });
   });
 

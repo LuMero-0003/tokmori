@@ -114,6 +114,10 @@ constexpr UINT_PTR kTrimTimer = 0x70A2;
 // The monitors checked again a second after a display message.
 constexpr UINT_PTR kDisplayRecheckTimer = 0x70A3;
 constexpr UINT kDisplayRecheckMs = 1000;
+// A Windows-key move is reported once no further move came for this long
+// (Win+arrows can take several steps: restore, then snap or move).
+constexpr UINT_PTR kKeyMoveTimer = 0x70A4;
+constexpr UINT kKeyMoveSettleMs = 400;
 // Long enough for a mode switch (hide, re-frame, show) to settle: the
 // dashboard after a switch is visible by then and is never trimmed.
 constexpr UINT kTrimDelayMs = 3000;
@@ -243,7 +247,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
-  last_monitors_ = Monitors();
+  Monitors(&last_monitors_);
 
   channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       flutter_controller_->engine()->messenger(), "tokmori/window",
@@ -314,9 +318,11 @@ bool FlutterWindow::OnCreate() {
           auto at = [&](const char* k) {
             return static_cast<LONG>(std::lround(GetDouble(*args, k)));
           };
-          const RECT got =
-              PlaceVisible(RECT{at("l"), at("t"), at("r"), at("b")});
+          RECT got{};
+          const bool ok =
+              PlaceVisible(RECT{at("l"), at("t"), at("r"), at("b")}, &got);
           flutter::EncodableMap out;
+          out[flutter::EncodableValue("ok")] = flutter::EncodableValue(ok);
           out[flutter::EncodableValue("l")] = flutter::EncodableValue(got.left);
           out[flutter::EncodableValue("t")] = flutter::EncodableValue(got.top);
           out[flutter::EncodableValue("r")] =
@@ -626,34 +632,80 @@ bool FlutterWindow::PlayPetSound(int index) {
                       SND_MEMORY | SND_ASYNC | SND_NODEFAULT) != FALSE;
 }
 
-std::vector<MonitorShot> FlutterWindow::Monitors() {
-  std::vector<MonitorShot> out;
-  ::EnumDisplayMonitors(
+bool FlutterWindow::Monitors(std::vector<MonitorShot>* out) {
+  struct Read {
+    std::vector<MonitorShot> shots;
+    size_t enumerated = 0;
+  } read;
+  const BOOL ok = ::EnumDisplayMonitors(
       nullptr, nullptr,
       [](HMONITOR mon, HDC, LPRECT, LPARAM data) -> BOOL {
+        auto* r = reinterpret_cast<Read*>(data);
+        ++r->enumerated;
         MONITORINFO mi{sizeof(mi)};
-        if (::GetMonitorInfoW(mon, &mi)) {
-          UINT dx = 0, dy = 0;
-          if (FAILED(::GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy))) {
-            dx = 0;
-          }
-          MonitorShot s;
-          s.monitor = mi.rcMonitor;
-          s.work = mi.rcWork;
-          s.dpi = dx;
-          s.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
-          reinterpret_cast<std::vector<MonitorShot>*>(data)->push_back(s);
+        UINT dx = 0, dy = 0;
+        // A monitor that cannot be read leaves the snapshot incomplete.
+        if (!::GetMonitorInfoW(mon, &mi) ||
+            FAILED(::GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy))) {
+          return TRUE;
         }
+        MonitorShot s;
+        s.monitor = mi.rcMonitor;
+        s.work = mi.rcWork;
+        s.dpi = dx;
+        s.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+        r->shots.push_back(s);
         return TRUE;
       },
-      reinterpret_cast<LPARAM>(&out));
-  return out;
+      reinterpret_cast<LPARAM>(&read));
+  out->clear();
+  if (!CompleteSnapshot(ok, read.enumerated, read.shots) ||
+      !UsableMonitors(read.shots)) {
+    return false;
+  }
+  *out = std::move(read.shots);
+  return true;
 }
 
 std::vector<RECT> FlutterWindow::WorkAreas() {
+  std::vector<MonitorShot> shots;
+  Monitors(&shots);
   std::vector<RECT> works;
-  for (const auto& m : Monitors()) works.push_back(m.work);
+  for (const auto& m : shots) works.push_back(m.work);
   return works;
+}
+
+bool FlutterWindow::Managed() {
+  const HWND hwnd = GetHandle();
+  return ::IsIconic(hwnd) || ::IsZoomed(hwnd) || WindowArranged(hwnd);
+}
+
+void FlutterWindow::ReportUserPlaced(bool moved) {
+  if (!channel_) return;
+  flutter::EncodableMap m;
+  m[flutter::EncodableValue("moved")] = flutter::EncodableValue(moved);
+  m[flutter::EncodableValue("geometry")] = Geometry();
+  channel_->InvokeMethod("userPlaced",
+                         std::make_unique<flutter::EncodableValue>(m));
+}
+
+void FlutterWindow::KeepDashboardInside() {
+  const HWND hwnd = GetHandle();
+  if (frame_mode_ != FrameMode::kDashboard || !::IsWindowVisible(hwnd) ||
+      in_size_move_ || Managed()) {
+    return;
+  }
+  std::vector<MonitorShot> shots;
+  if (!Monitors(&shots)) return;
+  const RECT v = VisibleRect();
+  if (OnAWorkArea(v, shots, 1)) return;
+  MONITORINFO mi{sizeof(mi)};
+  if (!::GetMonitorInfoW(::MonitorFromRect(&v, MONITOR_DEFAULTTONEAREST),
+                         &mi)) {
+    return;
+  }
+  RECT got;
+  PlaceVisible(FitInside(v, mi.rcWork), &got);
 }
 
 double FlutterWindow::WidgetInsetRatio() const {
@@ -699,8 +751,15 @@ RECT FlutterWindow::VisibleRect() {
               wr.bottom - in.bottom};
 }
 
-RECT FlutterWindow::PlaceVisible(RECT v) {
+bool FlutterWindow::PlaceVisible(RECT v, RECT* got_visible) {
   const HWND hwnd = GetHandle();
+  std::vector<MonitorShot> shots;
+  // Never during the user's drag (Dart waits for its end), never onto a
+  // monitor that is gone since Dart read them.
+  if (in_size_move_ || !Monitors(&shots) || !OnAWorkArea(v, shots, 1)) {
+    *got_visible = VisibleRect();
+    return false;
+  }
   const HMONITOR mon = ::MonitorFromRect(&v, MONITOR_DEFAULTTONEAREST);
   UINT dpi = 96, dy = 96;
   if (FAILED(::GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dpi, &dy))) {
@@ -710,14 +769,15 @@ RECT FlutterWindow::PlaceVisible(RECT v) {
   ++placing_;
   placing_monitor_ = mon;
   const UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-  ::SetWindowPos(hwnd, nullptr, w.left, w.top, w.right - w.left,
-                 w.bottom - w.top, flags);
+  bool set = ::SetWindowPos(hwnd, nullptr, w.left, w.top, w.right - w.left,
+                            w.bottom - w.top, flags) != FALSE;
   // Moved onto a monitor of another scale: WM_DPICHANGED took Windows'
   // suggested size. The rect asked for is already the destination's.
   RECT got{};
-  if (::GetWindowRect(hwnd, &got) && !display_geometry::SameRect(got, w)) {
-    ::SetWindowPos(hwnd, nullptr, w.left, w.top, w.right - w.left,
-                   w.bottom - w.top, flags);
+  if (set && ::GetWindowRect(hwnd, &got) &&
+      !display_geometry::SameRect(got, w)) {
+    set = ::SetWindowPos(hwnd, nullptr, w.left, w.top, w.right - w.left,
+                         w.bottom - w.top, flags) != FALSE;
   }
   placing_monitor_ = nullptr;
   --placing_;
@@ -728,13 +788,20 @@ RECT FlutterWindow::PlaceVisible(RECT v) {
   } else {
     settle_visible_.reset();
   }
-  return VisibleRect();
+  *got_visible = VisibleRect();
+  // Hidden dashboard insets are estimated: a few px off until shown.
+  const LONG tol = settle_visible_ ? 3 : 2;
+  return set && NearlySame(*got_visible, v, tol);
 }
 
 bool FlutterWindow::DisplaysChanged() {
-  std::vector<MonitorShot> now = Monitors();
-  if (SameMonitors(now, last_monitors_)) return false;
-  last_monitors_ = std::move(now);
+  std::vector<MonitorShot> now;
+  if (Monitors(&now)) {
+    if (SameMonitors(now, last_monitors_)) return false;
+    last_monitors_ = std::move(now);
+  }
+  // Changed, or unreadable (being reconfigured): Dart retries until it
+  // can place against them; the last readable ones stay the baseline.
   if (channel_) channel_->InvokeMethod("displayChanged", nullptr);
   return true;
 }
@@ -751,7 +818,11 @@ flutter::EncodableValue FlutterWindow::Geometry() {
         EncodableValue(static_cast<int32_t>(r.bottom));
   };
   flutter::EncodableList monitors;
-  for (const auto& m : Monitors()) {
+  std::vector<MonitorShot> shots;
+  // Unreadable: no monitors, which Dart takes as "not now". Readable: the
+  // baseline display changes are told against, so it stays in step.
+  if (Monitors(&shots)) last_monitors_ = shots;
+  for (const auto& m : shots) {
     EncodableMap e;
     rect(e, "", m.monitor);
     rect(e, "w", m.work);
@@ -771,6 +842,7 @@ flutter::EncodableValue FlutterWindow::Geometry() {
   w[EncodableValue("minimized")] = EncodableValue(::IsIconic(hwnd) != 0);
   w[EncodableValue("maximized")] = EncodableValue(::IsZoomed(hwnd) != 0);
   w[EncodableValue("arranged")] = EncodableValue(WindowArranged(hwnd));
+  w[EncodableValue("inMoveLoop")] = EncodableValue(in_size_move_);
   EncodableMap out;
   out[EncodableValue("monitors")] = EncodableValue(monitors);
   out[EncodableValue("window")] = EncodableValue(w);
@@ -899,6 +971,9 @@ void FlutterWindow::OnDestroy() {
     waiter.result->Error("closed", "window closed before a frame was drawn");
   }
   frame_waiters_.clear();
+  // Destroying the channel does not unregister its handler, which holds
+  // this window: no call reaches it during teardown.
+  if (channel_) channel_->SetMethodCallHandler(nullptr);
   channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -966,8 +1041,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
   if (message == kKeepReachableMessage) {
     RECT wr;
+    KeepDashboardInside();
     if (frame_mode_ == FrameMode::kWidget && ::IsWindowVisible(hwnd) &&
-        ::GetWindowRect(hwnd, &wr)) {
+        !in_size_move_ && ::GetWindowRect(hwnd, &wr)) {
       const RECT to = KeepReachable(wr);
       if (to.left != wr.left || to.top != wr.top) {
         ++placing_;
@@ -988,15 +1064,25 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     settle_visible_.reset();
     if (want && frame_mode_ == FrameMode::kDashboard &&
         ::IsWindowVisible(hwnd) && !::IsZoomed(hwnd) && !::IsIconic(hwnd)) {
-      const RECT got = VisibleRect();  // measures the borders
-      if (!display_geometry::SameRect(got, *want)) PlaceVisible(*want);
+      const RECT now = VisibleRect();  // measures the borders
+      RECT got{};
+      if (!display_geometry::SameRect(now, *want)) PlaceVisible(*want, &got);
     }
+    return 0;
+  }
+  if (message == WM_TIMER && wparam == kKeyMoveTimer) {
+    ::KillTimer(hwnd, kKeyMoveTimer);
+    if (key_move_ && !in_size_move_) ReportUserPlaced(true);
+    key_move_ = false;
     return 0;
   }
   if (message == WM_ENTERSIZEMOVE) {
     in_size_move_ = true;
     loop_moved_ = false;
     settle_visible_.reset();
+    // A drag takes over from a keyboard move still settling.
+    key_move_ = false;
+    ::KillTimer(hwnd, kKeyMoveTimer);
   }
   if (message == WM_EXITSIZEMOVE) {
     in_size_move_ = false;
@@ -1013,13 +1099,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         --placing_;
       }
     }
-    if (loop_moved_ && channel_) {
-      // Dragged or resized by the user: the place to keep.
-      flutter::EncodableMap m;
-      m[flutter::EncodableValue("loop")] = flutter::EncodableValue(true);
-      channel_->InvokeMethod("userPlaced",
-                             std::make_unique<flutter::EncodableValue>(m));
-    }
+    // Dragged or resized by the user: the place to keep, as left. Not
+    // moved: Dart makes a placement it held during the drag.
+    ReportUserPlaced(loop_moved_);
     loop_moved_ = false;
   }
   if (message == WM_DISPLAYCHANGE ||
@@ -1029,29 +1111,40 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     // scale, work area) is a display change: a DPI change from the window
     // crossing to a monitor of another scale is not. Checked again a
     // little later, as Windows may still be applying it.
-    if (DisplaysChanged()) ::PostMessageW(hwnd, kKeepReachableMessage, 0, 0);
+    if (DisplaysChanged()) {
+      ::PostMessageW(hwnd, kKeepReachableMessage, 0, 0);
+      // Windows relocating the window is not a keyboard move.
+      key_move_ = false;
+      ::KillTimer(hwnd, kKeyMoveTimer);
+    }
     ::SetTimer(hwnd, kDisplayRecheckTimer, kDisplayRecheckMs, nullptr);
   }
   if (message == WM_WINDOWPOSCHANGED) {
     const auto* pos = reinterpret_cast<const WINDOWPOS*>(lparam);
     if ((pos->flags & (SWP_NOMOVE | SWP_NOSIZE)) !=
-        (SWP_NOMOVE | SWP_NOSIZE)) {
+            (SWP_NOMOVE | SWP_NOSIZE) &&
+        placing_ == 0) {
       if (in_size_move_) {
         loop_moved_ = true;
-      } else if (placing_ == 0 && !DisplaysChanged() &&
-                 ::IsWindowVisible(hwnd) && !::IsIconic(hwnd) &&
-                 ::GetForegroundWindow() == hwnd && WinKeyDown() &&
-                 channel_) {
+      } else if ((key_move_ || WinKeyDown()) && ::IsWindowVisible(hwnd) &&
+                 ::GetForegroundWindow() == hwnd && !DisplaysChanged()) {
         // Moved outside a drag, by neither us nor a display change, while
-        // the Windows key is held: the user's keyboard move (Win+arrows,
-        // Win+Shift+arrows). Windows relocating it for a display change,
-        // a restore or our own placements hold no key.
-        flutter::EncodableMap m;
-        m[flutter::EncodableValue("loop")] = flutter::EncodableValue(false);
-        channel_->InvokeMethod("userPlaced",
-                               std::make_unique<flutter::EncodableValue>(m));
+        // the Windows key is held (Win+arrows, Win+Shift+arrows), or as a
+        // further step of such a move: reported once the moves settle,
+        // with the window as it ends up. A key released before Windows
+        // moves the window is missed: that move is not remembered (no
+        // keyboard hook is installed for this).
+        key_move_ = true;
+        ::SetTimer(hwnd, kKeyMoveTimer, kKeyMoveSettleMs, nullptr);
       }
     }
+    // Back to normal from minimized, maximized or snapped, however that
+    // came about: a placement Dart held meanwhile is made now.
+    const bool managed = Managed();
+    if (was_managed_ && !managed && channel_) {
+      channel_->InvokeMethod("windowNormal", nullptr);
+    }
+    was_managed_ = managed;
   }
   if (message == WM_SHOWWINDOW && wparam == FALSE) {
     // Hidden (to the tray, or for a mode switch): a menu it opened goes
@@ -1083,7 +1176,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       (reinterpret_cast<const WINDOWPOS*>(lparam)->flags & SWP_SHOWWINDOW)) {
     ::PostMessageW(hwnd, kSettleVisibleMessage, 0, 0);
   }
-  if (message == WM_WINDOWPOSCHANGED && frame_mode_ == FrameMode::kWidget &&
+  if (message == WM_WINDOWPOSCHANGED &&
       (reinterpret_cast<const WINDOWPOS*>(lparam)->flags & SWP_SHOWWINDOW)) {
     // Shown again: a monitor may have gone while it was hidden (the
     // display change check skips a hidden window). Checked here, once
@@ -1383,5 +1476,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       break;
   }
 
+  if (message == WM_DPICHANGED) {
+    // The dashboard taking Windows' suggested rect for a new scale is not
+    // a move of the user's.
+    ++placing_;
+    const LRESULT r = Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+    --placing_;
+    return r;
+  }
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
 }

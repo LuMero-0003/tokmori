@@ -31,7 +31,8 @@ class NativeShell {
     void Function(bool maximized)? onMaximizedChanged,
     void Function(CaptionButtonState state)? onMaxButton,
     void Function()? onDisplayChanged,
-    void Function(bool loop)? onUserPlaced,
+    void Function(UserPlacement placement)? onUserPlaced,
+    void Function()? onWindowNormal,
   }) {
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
@@ -53,7 +54,14 @@ class NativeShell {
           onDisplayChanged?.call();
         case 'userPlaced':
           final args = call.arguments;
-          onUserPlaced?.call(args is Map && args['loop'] == true);
+          onUserPlaced?.call((
+            moved: args is Map && args['moved'] == true,
+            geometry: args is Map
+                ? WindowGeometry.fromMap(args['geometry'])
+                : null,
+          ));
+        case 'windowNormal':
+          onWindowNormal?.call();
         case 'maxButton':
           onMaxButton?.call(switch (call.arguments) {
             'hover' => CaptionButtonState.hover,
@@ -249,9 +257,9 @@ class NativeShell {
   }
 
   /// Places the window so that its visible rect (physical px) is
-  /// [visible], with the insets of the monitor it lands on; the visible
-  /// rect it got, or null without a runner.
-  Future<Rect?> placeVisible(Rect visible) async {
+  /// [visible], with the insets of the monitor it lands on; whether it got
+  /// there, and its visible rect. Not ok without a runner.
+  Future<PlaceResult> placeVisible(Rect visible) async {
     try {
       final got = await _channel.invokeMapMethod<String, Object?>(
         'placeVisible',
@@ -262,14 +270,17 @@ class NativeShell {
           'b': visible.bottom,
         },
       );
-      if (got == null) return null;
+      if (got == null) return (ok: false, visible: null);
       double at(String k) => (got[k] as num).toDouble();
-      return Rect.fromLTRB(at('l'), at('t'), at('r'), at('b'));
+      return (
+        ok: got['ok'] == true,
+        visible: Rect.fromLTRB(at('l'), at('t'), at('r'), at('b')),
+      );
     } on MissingPluginException {
-      return null;
+      return (ok: false, visible: null);
     } on PlatformException catch (e) {
       stderr.writeln('window: not placed: ${e.code}');
-      return null;
+      return (ok: false, visible: null);
     }
   }
 

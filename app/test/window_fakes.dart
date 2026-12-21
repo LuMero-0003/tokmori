@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori/desktop/native_shell.dart';
@@ -56,9 +57,10 @@ MonitorInfo monitor(Rect frame, {double taskbar = 40, int dpi = 96}) =>
     );
 
 /// The runner and the desktop it reads: monitors, the window's visible
-/// rect and state. Placing honours a minimum size as Windows does
-/// ([minVisible], none by default), and [gate] can hold the geometry
-/// answers (a slow runner).
+/// rect and state. Placing behaves as the runner does: refused when the
+/// target is on no current work area, the dashboard's minimum size (from
+/// its frame) applied but never beyond the work area. [gate] holds the
+/// geometry answers and [placeGate] the placements (a slow runner).
 class FakeDesk extends NativeShell {
   FakeDesk({List<MonitorInfo>? monitors})
     : monitors = monitors ?? [monitor(const Rect.fromLTWH(0, 0, 1920, 1080))];
@@ -69,7 +71,12 @@ class FakeDesk extends NativeShell {
   bool minimized = false;
   bool maximized = false;
   bool arranged = false;
-  Size minVisible = Size.zero;
+
+  /// A drag or resize by the user is under way.
+  bool inMoveLoop = false;
+
+  /// The monitors cannot be read (a partial or failed enumeration).
+  bool unreadable = false;
 
   /// Every rect placed, in order, and whether the window was visible then.
   final placed = <Rect>[];
@@ -78,48 +85,90 @@ class FakeDesk extends NativeShell {
 
   /// When set, geometry answers wait for it.
   Completer<void>? gate;
+
+  /// When set, placements wait for it.
+  Completer<void>? placeGate;
+
+  /// Runs when a placement is asked for, before it is made.
+  void Function(Rect target)? beforePlace;
+
+  /// Thrown by the next placements, while set.
+  Object? placeThrows;
+
+  /// Windows refuses the placements, while set.
+  bool placeFails = false;
+
+  /// Windows refuses the placements this says no to.
+  bool Function(Rect target)? refuse;
   int geometryCalls = 0;
 
   /// The user drags the window to [r] (its visible rect).
   void userMoves(Rect r) => visibleRect = r;
+
+  /// The monitors and the window now, as the runner reads them.
+  WindowGeometry snapshot() => WindowGeometry(
+    monitors: unreadable ? const [] : monitors,
+    window: WindowInfo(
+      outer: visibleRect.inflate(4),
+      visibleRect: visibleRect,
+      visible: visible,
+      minimized: minimized,
+      maximized: maximized,
+      arranged: arranged,
+      inMoveLoop: inMoveLoop,
+    ),
+  );
+
+  /// What the runner sends when the user's drag ends (or a Windows-key
+  /// move is over): the window as the user left it.
+  UserPlacement userPlacement({bool moved = true}) =>
+      (moved: moved, geometry: snapshot());
 
   @override
   Future<WindowGeometry?> geometry() async {
     geometryCalls++;
     final g = gate;
     if (g != null) await g.future;
-    return WindowGeometry(
-      monitors: monitors,
-      window: WindowInfo(
-        outer: visibleRect.inflate(4),
-        visibleRect: visibleRect,
-        visible: visible,
-        minimized: minimized,
-        maximized: maximized,
-        arranged: arranged,
-      ),
-    );
+    return snapshot();
   }
-
-  /// Thrown by the next placements, while set.
-  Object? placeThrows;
 
   @override
   Future<void> show() async => visible = true;
 
   @override
-  Future<Rect?> placeVisible(Rect r) async {
+  Future<PlaceResult> placeVisible(Rect r) async {
     final e = placeThrows;
     if (e != null) throw e;
+    beforePlace?.call(r);
+    final g = placeGate;
+    if (g != null) await g.future;
     placed.add(r);
     placedVisible.add(visible);
+    final on = monitors.where(
+      (m) =>
+          m.work.inflate(1).contains(r.topLeft) &&
+          r.right <= m.work.right + 1 &&
+          r.bottom <= m.work.bottom + 1,
+    );
+    if (placeFails || (refuse?.call(r) ?? false) || on.isEmpty) {
+      return (ok: false, visible: visibleRect);
+    }
+    final mon = on.first;
+    var min = Size.zero;
+    final frame = frames.isEmpty ? null : frames.last;
+    if (frame != null && !frame.widget) {
+      min = Size(
+        math.min(frame.minSize.width * mon.scale, mon.work.width),
+        math.min(frame.minSize.height * mon.scale, mon.work.height),
+      );
+    }
     visibleRect = Rect.fromLTWH(
       r.left,
       r.top,
-      r.width < minVisible.width ? minVisible.width : r.width,
-      r.height < minVisible.height ? minVisible.height : r.height,
+      math.max(r.width, min.width),
+      math.max(r.height, min.height),
     );
-    return visibleRect;
+    return (ok: visibleRect == r, visible: visibleRect);
   }
 
   @override
@@ -191,7 +240,10 @@ makeController(
         frameFor?.call(m, settings) ??
         (m == WindowMode.widget
             ? widgetFrame
-            : const FrameSpec.dashboard(dark: false)),
+            : const FrameSpec.dashboard(
+                dark: false,
+                minSize: dashboardMinSize,
+              )),
     readSettings: () => settings,
     writeSettings: (s) async => settings = s,
     onVisibilityChanged: (_) {},

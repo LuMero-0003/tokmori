@@ -192,14 +192,30 @@ List<(String, bool)> pinSteps(WidgetPin pin) => pin == WidgetPin.alwaysOnTop
 /// Starts a one-shot timer (tests pass their own clock).
 typedef Schedule = Timer Function(Duration after, void Function() run);
 
+/// What placement the window still needs.
+enum _Need {
+  /// Its mode's place: saved for this layout, else the last chosen on
+  /// another, before 0.3.6, or the default (a mode switch, start-up).
+  initial,
+
+  /// The displays changed: back to its place on this layout, else kept
+  /// where Windows put it at the size last chosen.
+  relocate,
+
+  /// Only kept fully inside the nearest work area (shown again, or when
+  /// the others kept failing).
+  fit,
+}
+
 /// Switches the single app window between dashboard and widget mode,
 /// applies the widget pin and remembers its place per display layout.
 ///
 /// Who moved the window is the runner's to say, not a matter of time:
-/// only a drag or resize by the user (a move-size loop, or a keyboard move
-/// with the Windows key: "userPlaced") and the user's own commands (a
-/// size reset) are saved. Windows moving it after a display change, and
-/// every placement of the controller's own, never are.
+/// only a drag or resize by the user (a move-size loop) or a move with the
+/// Windows key held ("userPlaced", with the monitors and the window as the
+/// user left them) and the user's own commands (a size reset) are saved.
+/// Windows moving it after a display change, and every placement of the
+/// controller's own, never are.
 class WindowController {
   WindowController(
     this._window, {
@@ -226,36 +242,29 @@ class WindowController {
   late final na.ListenerId _listener;
   WindowMode? _mode;
 
-  /// Bumped on every mode switch: a save or a display placement started
-  /// for an older mode never touches the current one.
+  /// Bumped on every mode switch and every display change: a placement
+  /// worked out for an older one never counts for the current one.
   int _generation = 0;
-
-  /// Bumped on every display change: only the latest one is placed for.
-  int _displayGeneration = 0;
   bool _placing = false;
   bool _disposed = false;
 
-  /// The layout the window was last placed on; a place is saved for it
-  /// only while it is still the current one.
-  String? _layout;
+  /// The placement the window still needs (null: none).
+  _Need? _need;
 
-  /// The displays changed and the window is not yet placed for them (it
-  /// is minimized, maximized, snapped or hidden, or the monitors cannot
-  /// be read yet): nothing is saved until it is.
-  bool _displayPending = false;
+  /// The one placement under way, for [_settlingGen].
+  Future<void>? _settling;
+  int _settlingGen = -1;
+
   int _retries = 0;
   Timer? _retry;
 
-  /// How often unreadable monitors are asked for again after a display
-  /// change, a second apart.
+  /// How often a placement that could not be made (monitors unreadable,
+  /// the target gone) is tried again, a second apart; then the window is
+  /// only kept inside the nearest work area.
   static const maxRetries = 5;
 
-  /// The user placed the window: saved by the next flush.
-  bool _saveRequested = false;
-
-  /// The save asked for comes from a drag: for a window held for a
-  /// display change, the layout it is on now is the one it is saved for.
-  bool _savedFromDrag = false;
+  /// Writes of places, one at a time, in order.
+  Future<void> _writes = Future<void>.value();
 
   FrameSpec? _frame;
 
@@ -301,26 +310,19 @@ class WindowController {
       // flicker while resized.
       _mode = m;
       await _applyFrame(force: true);
-      final geo = await shell.geometry();
       if (_disposed || _mode != m) return;
-      if (geo != null && geo.usable) {
-        final key = geo.layoutKey;
-        await shell.placeVisible(
-          targetVisible(m, geo.monitors, key, readSettings()),
-        );
-        _layout = key;
-        _cancelDisplayPending();
-      } else {
-        // No monitors to place against yet: left where it is, placed once
-        // they can be read.
-        _displayChanged();
-      }
+      _need = _Need.initial;
+      _retries = 0;
+      // Placed now when the monitors can be read; otherwise retried, and
+      // the place still worked out from what is saved when it is shown.
+      await _settle(showing: true);
+      if (_disposed || _mode != m) return;
       if (m == WindowMode.widget) {
         // A dashboard left snapped or maximized: Windows would show the
         // widget at the dashboard's restore rect otherwise.
         await shell.syncPlacement();
         await applyPin(readSettings().widgetPin);
-        maximized.value = false;
+        if (!_disposed) maximized.value = false;
       } else {
         _window.isAlwaysOnBottom = false;
         _window.isAlwaysOnTop = false;
@@ -353,9 +355,16 @@ class WindowController {
 
   /// From the runner (WM_SIZE).
   void onMaximizedChanged(bool value) {
+    if (_disposed) return;
     maximized.value = _mode == WindowMode.dashboard && value;
-    // Back to normal: a placement held while maximized is made now.
-    if (!value && _displayPending) unawaited(_relayout(_displayGeneration));
+  }
+
+  /// From the runner: the window is back to normal from minimized,
+  /// maximized or snapped, however that happened. A placement held while
+  /// Windows arranged it is made now.
+  void onWindowNormal() {
+    if (_disposed || _need == null) return;
+    unawaited(_settle());
   }
 
   /// Logical size of the client area Flutter draws into.
@@ -373,15 +382,15 @@ class WindowController {
     }
   }
 
-  /// Shows the window, first placed for the displays as they are now
-  /// when they changed while it was hidden (or it hangs off them).
+  /// Shows the window, first placed for the displays as they are now:
+  /// at the place it still needs, else kept inside the nearest work area.
   Future<void> show() async {
     _trayHidden = false;
-    final m = _mode;
-    if (m != null && !_window.isVisible) {
-      final gen = _generation;
-      await _settleHidden(m);
-      if (_disposed || gen != _generation) return;
+    if (_mode != null && !_window.isVisible) {
+      await _settle(showing: true);
+      // A display change meanwhile is placed for by its own settling; the
+      // window is shown either way.
+      if (_disposed) return;
     }
     if (_mode == WindowMode.widget) {
       _window.showInactive();
@@ -392,40 +401,6 @@ class WindowController {
       _window.focus();
     }
     onVisibilityChanged(true);
-  }
-
-  /// Before showing the hidden window: placed for a display change it
-  /// missed, else kept within the work areas. A maximized or minimized
-  /// dashboard is Windows' to bring back.
-  Future<void> _settleHidden(WindowMode m) async {
-    final geo = await shell.geometry();
-    if (_disposed || _mode != m || geo == null || !geo.usable) return;
-    final w = geo.window;
-    if (w.maximized || w.minimized) return;
-    final key = geo.layoutKey;
-    final Rect to;
-    if (_displayPending || key != _layout) {
-      to = targetVisible(
-        m,
-        geo.monitors,
-        key,
-        readSettings(),
-        current: readSettings().layoutBounds[key]?[m.name] == null
-            ? w.visibleRect
-            : null,
-      );
-    } else {
-      final mon = geo.monitors[monitorIndexFor(w.visibleRect, geo.monitors)];
-      to = fitVisible(
-        w.visibleRect.topLeft,
-        w.visibleRect.size / mon.scale,
-        m,
-        mon,
-      );
-    }
-    if (_movedFrom(w.visibleRect, to)) await shell.placeVisible(to);
-    _layout = key;
-    _cancelDisplayPending();
   }
 
   /// After a placement failed: the window shown at the default place of
@@ -476,27 +451,33 @@ class WindowController {
         onVisibilityChanged(false);
       case WindowRestoredEvent():
         onVisibilityChanged(true);
-        if (_displayPending) unawaited(_relayout(_displayGeneration));
       default:
         break;
     }
   }
 
-  /// From the runner: the user dragged or resized the window ([loop]: in a
-  /// move-size loop), or moved it with the keyboard (Windows key + arrows).
-  void onUserPlaced({required bool loop}) {
+  /// From the runner: the user's drag or resize ended, or the user moved
+  /// the window with the Windows key. What is saved is exactly where the
+  /// user left it ([UserPlacement.geometry], read by the runner then),
+  /// whatever happens before the write.
+  void onUserPlaced(UserPlacement p) {
     if (_disposed || _mode == null || _placing) return;
-    if (_displayPending && !loop) {
-      // A keyboard restore or move of a window held for a display change
-      // (maximized or snapped then): placed for the new displays first.
-      unawaited(_relayout(_displayGeneration));
+    final geo = p.geometry;
+    if (!p.moved || geo == null || !geo.usable) {
+      // A drag that ended where it began, or nothing readable: a
+      // placement held during it is made now.
+      if (_need != null) unawaited(_settle());
       return;
     }
-    // A drag is the user's place, on whatever layout is current, once the
-    // window is normal (checked when saved).
-    if (loop) _savedFromDrag = true;
-    _saveRequested = true;
-    unawaited(flushBounds());
+    final w = geo.window;
+    // Snapped, maximized or minimized by it: Windows' arrangement, not a
+    // place of its own; a held placement waits for it to be normal.
+    if (!w.visible || w.managed) return;
+    // The user's place on the displays as they are: nothing of ours is
+    // needed any more.
+    _need = null;
+    _retry?.cancel();
+    _save(_mode!, geo);
   }
 
   /// "크기 초기화": the widget back to its default size, its card's top
@@ -512,133 +493,144 @@ class WindowController {
       fitVisible(v.topLeft, Size.zero, WindowMode.widget, mon),
     );
     if (_disposed || gen != _generation) return;
-    _saveRequested = true;
+    final after = await shell.geometry();
+    if (_disposed || gen != _generation || after == null) return;
+    _save(WindowMode.widget, after);
     await flushBounds();
   }
 
-  /// Writes a pending placement now (before a mode switch and on quit).
-  /// One at a time: a mode switch waits for a write still asking the
-  /// runner, so the next mode's place is never saved for the previous one.
-  Future<void> flushBounds() {
-    final next = (_flushing ?? Future<void>.value()).then((_) => _flush());
-    _flushing = next;
-    return next.whenComplete(() {
-      if (identical(_flushing, next)) _flushing = null;
+  /// Writes [geo]'s window as [m]'s place on its layout, after the writes
+  /// before it.
+  void _save(WindowMode m, WindowGeometry geo) {
+    final key = geo.layoutKey;
+    final place = placeOf(geo.window.visibleRect, geo.monitors).toList();
+    _writes = _writes.then((_) async {
+      if (_disposed) return;
+      final s = readSettings();
+      await writeSettings(
+        s.copyWith(
+          // The pre-0.3.6 rect has served once a place is saved this way.
+          bounds: {...s.bounds}..remove(m.name),
+          layoutBounds: rememberLayoutBounds(
+            s.layoutBounds,
+            key,
+            m.name,
+            place,
+          ),
+        ),
+      );
     });
   }
 
-  Future<void>? _flushing;
-
-  Future<void> _flush() async {
-    if (!_saveRequested) return;
-    _saveRequested = false;
-    final drag = _savedFromDrag;
-    _savedFromDrag = false;
-    final m = _mode;
-    if (m == null || _disposed) return;
-    final gen = _generation;
-    final geo = await shell.geometry();
-    // Switched or closed meanwhile: the window is no longer that mode's.
-    if (gen != _generation || _mode != m || _disposed) return;
-    if (geo == null || !geo.usable) return;
-    final w = geo.window;
-    // Minimized, maximized or snapped: Windows' arrangement, not a place
-    // of its own (it comes back at its last normal rect, as Windows does
-    // when unsnapping). Hidden: nothing the user sees.
-    if (!w.visible || w.managed) return;
-    final key = geo.layoutKey;
-    if (_displayPending) {
-      // Not yet placed for new displays: only a drag of the normal window
-      // is the user's, on the layout it is on now.
-      if (!drag) return;
-      _layout = key;
-      _cancelDisplayPending();
-    }
-    if (key != _layout) {
-      // The displays changed under the window: Windows moved it, the user
-      // did not. Nothing is saved; it is placed for the new layout.
-      _displayChanged();
-      return;
-    }
-    final s = readSettings();
-    await writeSettings(
-      s.copyWith(
-        // The pre-0.3.6 rect has served once a place is saved this way.
-        bounds: {...s.bounds}..remove(m.name),
-        layoutBounds: rememberLayoutBounds(
-          s.layoutBounds,
-          key,
-          m.name,
-          placeOf(w.visibleRect, geo.monitors).toList(),
-        ),
-      ),
-    );
+  /// Waits for the places being written (before a mode switch and on
+  /// quit).
+  Future<void> flushBounds() async {
+    Future<void> w;
+    do {
+      w = _writes;
+      await w;
+    } while (!identical(w, _writes));
   }
 
   /// The runner reports a change of the monitors (count, place,
-  /// resolution, scale, work area). The window goes back to where the user
-  /// put it on this layout, if it was ever placed on it.
+  /// resolution, scale, work area, or monitors it could not read). The
+  /// window goes back to where the user put it on this layout, if it was
+  /// ever placed on it.
   void onDisplayChanged() {
     if (_disposed) return;
-    _displayChanged();
-  }
-
-  void _displayChanged() {
-    _saveRequested = false;
-    _displayPending = true;
+    ++_generation;
+    // A mode's first placement still to be made stays that.
+    if (_need != _Need.initial) _need = _Need.relocate;
     _retries = 0;
-    _retry?.cancel();
-    unawaited(_relayout(++_displayGeneration));
+    unawaited(_settle());
   }
 
-  void _cancelDisplayPending() {
-    _displayPending = false;
-    _retry?.cancel();
-    _retry = null;
+  /// Makes the placement the window needs, once per generation at a time.
+  /// [showing]: it is about to be shown (or placed for a mode switch), so
+  /// a hidden window is placed too, and one that needs nothing is kept
+  /// inside the nearest work area.
+  Future<void> _settle({bool showing = false}) {
+    final gen = _generation;
+    final running = _settling;
+    if (running != null && _settlingGen == gen && !showing) return running;
+    final f = _settleOnce(gen, showing);
+    _settling = f;
+    _settlingGen = gen;
+    return f.whenComplete(() {
+      if (identical(_settling, f)) _settling = null;
+    });
   }
 
-  Future<void> _relayout(int dgen) async {
+  Future<void> _settleOnce(int gen, bool showing) async {
     final m = _mode;
     if (m == null || _disposed) return;
-    final gen = _generation;
     final geo = await shell.geometry();
-    if (dgen != _displayGeneration ||
-        gen != _generation ||
-        _mode != m ||
-        _disposed ||
-        !_displayPending) {
-      return;
-    }
+    if (gen != _generation || _mode != m || _disposed) return;
     if (geo == null || !geo.usable) {
-      // Monitors still being reconfigured: the last layout stays, nothing
-      // is saved; asked again a little later, a few times.
-      if (_retries++ < maxRetries) {
-        _retry?.cancel();
-        _retry = _schedule(const Duration(seconds: 1), () {
-          unawaited(_relayout(dgen));
-        });
-      }
+      // Monitors still being reconfigured: nothing is placed or saved;
+      // asked again a little later.
+      if (_need != null || showing) _scheduleRetry();
       return;
     }
     final w = geo.window;
-    // Minimized, maximized, snapped or hidden: held until it is normal and
-    // shown again (onMaximizedChanged, a restore, show).
-    if (!w.visible || w.managed) return;
+    // Windows' arrangement (snapped, maximized, minimized) or the user's
+    // drag under way: held until it is over (onWindowNormal, onUserPlaced).
+    if (w.managed || w.inMoveLoop) return;
+    // Hidden by the user: placed when shown.
+    if (!w.visible && !showing) return;
+    final need = _need ?? (showing ? _Need.fit : null);
+    if (need == null) return;
     final key = geo.layoutKey;
     final s = readSettings();
-    // Placed on this layout before: there. Otherwise where Windows put it,
-    // at the size the user last chose.
-    final to = targetVisible(
-      m,
-      geo.monitors,
-      key,
-      s,
-      current: s.layoutBounds[key]?[m.name] == null ? w.visibleRect : null,
-    );
-    if (_movedFrom(w.visibleRect, to)) await shell.placeVisible(to);
-    if (dgen != _displayGeneration || gen != _generation || _disposed) return;
-    _layout = key;
-    _cancelDisplayPending();
+    final Rect to;
+    switch (need) {
+      case _Need.initial:
+        to = targetVisible(m, geo.monitors, key, s);
+      case _Need.relocate:
+        to = targetVisible(
+          m,
+          geo.monitors,
+          key,
+          s,
+          current: s.layoutBounds[key]?[m.name] == null ? w.visibleRect : null,
+        );
+      case _Need.fit:
+        final mon = geo.monitors[monitorIndexFor(w.visibleRect, geo.monitors)];
+        to = fitVisible(
+          w.visibleRect.topLeft,
+          w.visibleRect.size / mon.scale,
+          m,
+          mon,
+        );
+    }
+    var ok = true;
+    if (_movedFrom(w.visibleRect, to)) {
+      ok = (await shell.placeVisible(to)).ok;
+    }
+    if (gen != _generation || _mode != m || _disposed) return;
+    if (ok) {
+      _need = null;
+      _retries = 0;
+      _retry?.cancel();
+    } else {
+      _scheduleRetry();
+    }
+  }
+
+  /// Tries the placement again in a second; after [maxRetries] the window
+  /// is only kept inside the nearest work area.
+  void _scheduleRetry() {
+    if (_disposed) return;
+    if (_retries >= maxRetries) {
+      if (_need == _Need.fit) return;
+      _need = _Need.fit;
+      _retries = 0;
+    }
+    _retries++;
+    _retry?.cancel();
+    _retry = _schedule(const Duration(seconds: 1), () {
+      if (!_disposed) unawaited(_settle(showing: _need == _Need.initial));
+    });
   }
 
   static bool _movedFrom(Rect a, Rect b) =>

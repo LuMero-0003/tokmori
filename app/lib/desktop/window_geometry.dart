@@ -50,6 +50,7 @@ class WindowInfo {
     this.minimized = false,
     this.maximized = false,
     this.arranged = false,
+    this.inMoveLoop = false,
   });
 
   final Rect outer;
@@ -61,6 +62,10 @@ class WindowInfo {
 
   /// Aero-snapped (half, quarter or vertical).
   final bool arranged;
+
+  /// Being dragged or resized by the user right now (a move-size loop):
+  /// no placement of ours until it ends.
+  final bool inMoveLoop;
 
   /// Placed by Windows' own arrangement, not at a rect of its own.
   bool get managed => minimized || maximized || arranged;
@@ -123,6 +128,7 @@ class WindowGeometry {
           minimized: w['minimized'] == true,
           maximized: w['maximized'] == true,
           arranged: w['arranged'] == true,
+          inMoveLoop: w['inMoveLoop'] == true,
         ),
       );
     } on TypeError {
@@ -130,6 +136,16 @@ class WindowGeometry {
     }
   }
 }
+
+/// What the runner did with a placement: [ok] when the window is where
+/// it was asked to be (its visible rect [visible]); not ok when the target
+/// was on no current monitor any more or Windows refused it.
+typedef PlaceResult = ({bool ok, Rect? visible});
+
+/// A move or resize the runner saw the user make (a drag or resize ended,
+/// or a Windows-key move): [moved] whether the window moved at all,
+/// [geometry] the monitors and the window as the user left them.
+typedef UserPlacement = ({bool moved, WindowGeometry? geometry});
 
 /// [monitors] by their physical top left: left to right, then top down.
 List<MonitorInfo> sortedMonitors(Iterable<MonitorInfo> monitors) =>

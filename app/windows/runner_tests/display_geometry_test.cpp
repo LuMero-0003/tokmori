@@ -66,5 +66,45 @@ int DisplayGeometryTests() {
     check(w.left == -11 && w.top == 0 && w.right == 911 && w.bottom == 571,
           "window rect around the visible one");
   }
+  {
+    // A placement target must lie on a current work area (a monitor gone
+    // between Dart's read and the placement makes it fail).
+    const std::vector<MonitorShot> both{a, b};
+    check(OnAWorkArea(RECT{100, 100, 900, 600}, both, 1), "on the primary");
+    check(OnAWorkArea(RECT{4000, 0, 4500, 400}, both, 1), "on the second");
+    check(!OnAWorkArea(RECT{4000, 0, 4500, 400}, {a}, 1),
+          "its monitor gone: refused");
+    check(!OnAWorkArea(RECT{3700, 100, 4200, 400}, both, 1),
+          "across two work areas: on neither fully");
+    check(OnAWorkArea(RECT{-1, 0, 900, 600}, both, 1), "within tolerance");
+    check(!OnAWorkArea(RECT{0, 0, 10, 10}, {}, 1), "no monitors");
+  }
+  {
+    check(NearlySame(RECT{0, 0, 10, 10}, RECT{1, -1, 11, 9}, 1),
+          "a pixel of rounding");
+    check(!NearlySame(RECT{0, 0, 10, 10}, RECT{0, 0, 13, 10}, 1),
+          "a different size");
+  }
+  {
+    // A dashboard kept fully inside the work area it is nearest to.
+    const RECT work{0, 0, 1920, 1040};
+    const RECT in = FitInside(RECT{1500, 900, 2400, 1460}, work);
+    check(in.left == 1020 && in.top == 480 && in.right == 1920 &&
+              in.bottom == 1040,
+          "moved inside, size kept");
+    const RECT big = FitInside(RECT{-50, -50, 3000, 2000}, work);
+    check(big.left == 0 && big.top == 0 && big.right == 1920 &&
+              big.bottom == 1040,
+          "shrunk to it");
+  }
+  {
+    // A partial enumeration (a monitor whose info could not be read) is
+    // not a snapshot to place against.
+    std::vector<MonitorShot> shots;
+    check(!CompleteSnapshot(TRUE, 2, shots), "fewer than enumerated");
+    shots = {a, b};
+    check(CompleteSnapshot(TRUE, 2, shots), "all read");
+    check(!CompleteSnapshot(FALSE, 2, shots), "enumeration failed");
+  }
   return failures;
 }

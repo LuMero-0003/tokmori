@@ -47,8 +47,10 @@ class FlutterWindow : public Win32Window {
   // The widget at [r] moved back so enough of its card stays on a
   // monitor (KeepWidgetReachable).
   RECT KeepReachable(RECT r);
-  // The monitors now (EnumDisplayMonitors at call time, never cached).
-  static std::vector<MonitorShot> Monitors();
+  // The monitors now (EnumDisplayMonitors at call time, never cached);
+  // false, with [out] empty, when they cannot all be read or are not a
+  // desktop to place against (UsableMonitors).
+  static bool Monitors(std::vector<MonitorShot>* out);
   // The monitors' work areas (screen px).
   static std::vector<RECT> WorkAreas();
   // Between the window rect [r] and the visible edges: the dashboard's
@@ -63,11 +65,22 @@ class FlutterWindow : public Win32Window {
   // The monitors and the window, read together, for Dart ("geometry").
   flutter::EncodableValue Geometry();
   // Places the window so that its visible rect is [visible], with the
-  // insets of the monitor it lands on; answers the visible rect it got.
-  RECT PlaceVisible(RECT visible);
-  // Whether the monitors differ from the last ones seen; if so, they are
-  // the last ones now and Dart is told ("displayChanged").
+  // insets of the monitor it lands on; whether it got there (the target
+  // still on a work area, Windows took it, no drag under way), with the
+  // visible rect it has in [got].
+  bool PlaceVisible(RECT visible, RECT* got);
+  // Whether the monitors differ from the last ones seen, or cannot be
+  // read; Dart is told ("displayChanged"). Readable ones become the last
+  // ones seen.
   bool DisplaysChanged();
+  // Tells Dart the user placed the window ("userPlaced"), with the
+  // monitors and the window as they are now; [moved]: it moved at all.
+  void ReportUserPlaced(bool moved);
+  // Keeps a shown dashboard fully inside the nearest work area when it is
+  // on none (Windows' to arrange when maximized, minimized or snapped).
+  void KeepDashboardInside();
+  // Whether Windows arranges the window: minimized, maximized, snapped.
+  bool Managed();
   // The widget's card inset per window width.
   double WidgetInsetRatio() const;
   // Either Windows key is held (a keyboard move of the window).
@@ -155,8 +168,14 @@ class FlutterWindow : public Win32Window {
   // DPI change then is the user's drag onto another monitor, not a change
   // of the displays.
   bool in_size_move_ = false;
-  // The window moved or resized within that loop: the user placed it.
+  // The window moved or resized within that loop (not by us): the user
+  // placed it.
   bool loop_moved_ = false;
+  // A move with the Windows key held is being reported once it settles.
+  bool key_move_ = false;
+  // Minimized, maximized or snapped when last seen: Dart is told when it
+  // is normal again ("windowNormal").
+  bool was_managed_ = false;
   // Inside a placement of our own (PlaceVisible, the reach check, the
   // DPI clamp, a placement sync): never reported as the user's.
   int placing_ = 0;
