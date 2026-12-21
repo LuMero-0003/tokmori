@@ -8,8 +8,10 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <vector>
 
+#include "display_geometry.h"
 #include "edge_snap.h"
 #include "frame_gate.h"
 #include "win32_window.h"
@@ -45,11 +47,31 @@ class FlutterWindow : public Win32Window {
   // The widget at [r] moved back so enough of its card stays on a
   // monitor (KeepWidgetReachable).
   RECT KeepReachable(RECT r);
+  // The monitors now (EnumDisplayMonitors at call time, never cached).
+  static std::vector<MonitorShot> Monitors();
   // The monitors' work areas (screen px).
   static std::vector<RECT> WorkAreas();
   // Between the window rect [r] and the visible edges: the dashboard's
   // invisible resize borders, the widget's card inset.
   EdgeInsets VisibleInsets(RECT r);
+  // The insets a window with a visible rect [visible_w] px wide has at
+  // [dpi] (the destination of a placement).
+  EdgeInsets InsetsAt(UINT dpi, LONG visible_w);
+  // The window's visible rect: the widget's card, the dashboard without
+  // its invisible borders (screen px).
+  RECT VisibleRect();
+  // The monitors and the window, read together, for Dart ("geometry").
+  flutter::EncodableValue Geometry();
+  // Places the window so that its visible rect is [visible], with the
+  // insets of the monitor it lands on; answers the visible rect it got.
+  RECT PlaceVisible(RECT visible);
+  // Whether the monitors differ from the last ones seen; if so, they are
+  // the last ones now and Dart is told ("displayChanged").
+  bool DisplaysChanged();
+  // The widget's card inset per window width.
+  double WidgetInsetRatio() const;
+  // Either Windows key is held (a keyboard move of the window).
+  static bool WinKeyDown();
   // Whether a drag or resize now sticks to the screens' edges: on in the
   // settings and Alt not held.
   bool SnapNow() const;
@@ -133,6 +155,22 @@ class FlutterWindow : public Win32Window {
   // DPI change then is the user's drag onto another monitor, not a change
   // of the displays.
   bool in_size_move_ = false;
+  // The window moved or resized within that loop: the user placed it.
+  bool loop_moved_ = false;
+  // Inside a placement of our own (PlaceVisible, the reach check, the
+  // DPI clamp, a placement sync): never reported as the user's.
+  int placing_ = 0;
+  // The monitor a placement goes to, for its minimum size.
+  HMONITOR placing_monitor_ = nullptr;
+  // The monitors as last seen (DisplaysChanged).
+  std::vector<MonitorShot> last_monitors_;
+  // The dashboard's invisible borders, last measured while it was shown,
+  // at [dash_insets_dpi_]; 0: never measured.
+  EdgeInsets dash_insets_{};
+  UINT dash_insets_dpi_ = 0;
+  // The visible rect a hidden dashboard was placed at with estimated
+  // insets: made exact once it is shown and they can be measured.
+  std::optional<RECT> settle_visible_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

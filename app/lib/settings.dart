@@ -41,13 +41,15 @@ class Settings {
   final WindowMode lastMode;
 
   /// Per mode name: `[x, y, w, h]` in logical pixels, where the user last
-  /// put the window on any display layout. A layout not in [layoutBounds]
-  /// starts from these.
+  /// put the window before 0.3.6. Read once, when [layoutBounds] has
+  /// nothing for that mode yet; never written again.
   final Map<String, List<double>> bounds;
 
-  /// Per display layout ([layoutKeyOf] in window_controller.dart), per
-  /// mode name: `[x, y, w, h]` in logical pixels, chosen on that layout.
-  /// At most [maxRememberedLayouts], the most recently used last.
+  /// Per display layout ([layoutKeyOf] in window_geometry.dart), per mode
+  /// name: the visible rect chosen on that layout, as
+  /// `[monitor, x, y, w, h, dpi]` ([SavedPlace]: physical px relative to
+  /// that monitor). At most [maxRememberedLayouts], the most recently used
+  /// last.
   final Map<String, Map<String, List<double>>> layoutBounds;
 
   /// A dragged window (and the widget's resized edge) sticks to the
@@ -217,7 +219,8 @@ class Settings {
         if (key is! String || key.isEmpty || key.length > maxLayoutKeyLength) {
           continue;
         }
-        final b = _readBounds(e.value);
+        // Layouts saved in an earlier format (four values) are dropped.
+        final b = _readBounds(e.value, length: 6);
         if (b.isNotEmpty) layoutBounds[key] = b;
       }
     }
@@ -432,12 +435,12 @@ const maxRememberedLayouts = 8;
 const maxLayoutKeyLength = 400;
 
 /// `{mode: [x, y, w, h]}`, only well-formed entries.
-Map<String, List<double>> _readBounds(Object? raw) {
+Map<String, List<double>> _readBounds(Object? raw, {int length = 4}) {
   final bounds = <String, List<double>>{};
   if (raw is! Map) return bounds;
   for (final e in raw.entries) {
     final v = e.value;
-    if (e.key is! String || v is! List || v.length != 4) continue;
+    if (e.key is! String || v is! List || v.length != length) continue;
     if (!v.every((n) => n is num && n.isFinite)) continue;
     bounds[e.key as String] = [for (final n in v) (n as num).toDouble()];
   }

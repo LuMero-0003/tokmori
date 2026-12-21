@@ -1,16 +1,17 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:tokmori/desktop/widget_page.dart' show WidgetLayout;
 import 'package:tokmori/desktop/window_controller.dart';
 import 'package:tokmori/settings.dart';
 
-void main() {
-  const primary = Rect.fromLTWH(0, 0, 1920, 1040);
-  const right = Rect.fromLTWH(1920, 0, 1280, 984);
+import 'window_fakes.dart' show monitor;
 
-  group('fitToWorkAreas', () {
+void main() {
+  final primary = monitor(const Rect.fromLTWH(0, 0, 1920, 1080));
+  final right = monitor(const Rect.fromLTWH(1920, 0, 1280, 1024));
+
+  group('fitVisible', () {
     test('widths that a ratio cannot hit exactly still fit, no throw', () {
-      // 1047 -> 960 (1920 px at 200 %): 1047 * (960 / 1047) is a hair over
-      // 960.
       for (final (w, aw) in [
         (1047.0, 960.0),
         (1280.0, 1093.0),
@@ -19,191 +20,246 @@ void main() {
         (1213.0, 864.0),
       ]) {
         for (final left in [0.0, 37.5]) {
-          final area = Rect.fromLTWH(left, 0, aw, 2000);
-          final r = fitToWorkAreas(Rect.fromLTWH(left + 10, 10, w, w * 3 / 8), [
-            area,
-          ], keepAspect: true)!;
-          expect(r.width, lessThanOrEqualTo(aw), reason: '$w -> $aw');
-          expect(r.left, greaterThanOrEqualTo(area.left));
-          expect(r.right, lessThanOrEqualTo(area.right));
+          final m = MonitorInfo(
+            frame: Rect.fromLTWH(left, 0, aw, 2000),
+            work: Rect.fromLTWH(left, 0, aw, 2000),
+            dpi: 96,
+          );
+          final r = fitVisible(
+            Offset(left + 10, 10),
+            Size(w, 0),
+            WindowMode.widget,
+            m,
+          );
+          expect(r.width, lessThanOrEqualTo(aw.roundToDouble()));
+          expect(r.left, greaterThanOrEqualTo(left));
         }
-        // The same on the height.
-        final tall = Rect.fromLTWH(0, 0, 4000, aw * 3 / 8);
-        final h = fitToWorkAreas(Rect.fromLTWH(0, 5, w, w * 3 / 8), [
-          tall,
-        ], keepAspect: true)!;
-        expect(h.bottom, lessThanOrEqualTo(tall.bottom), reason: '$w');
-        expect(h.top, greaterThanOrEqualTo(tall.top));
       }
     });
 
-    test('a placement fully on screen is kept', () {
-      const r = Rect.fromLTWH(100, 100, 900, 560);
-      expect(fitToWorkAreas(r, [primary]), r);
-    });
-
-    test('a title bar above the screen is pulled back down', () {
-      // y = -250 with height 560: 310 px were visible, the title bar not.
-      final fitted = fitToWorkAreas(const Rect.fromLTWH(100, -250, 900, 560), [
+    test('a place fully on screen is kept', () {
+      final r = fitVisible(
+        const Offset(100, 100),
+        const Size(886, 553),
+        WindowMode.dashboard,
         primary,
-      ])!;
-      expect(fitted.top, 0);
-      expect(fitted.size, const Size(900, 560));
+      );
+      expect(r, const Rect.fromLTWH(100, 100, 886, 553));
     });
 
     test('a widget hanging off an edge is moved fully inside', () {
-      final fitted = fitToWorkAreas(const Rect.fromLTWH(1800, 1000, 320, 120), [
+      final r = fitVisible(
+        const Offset(1800, 1000),
+        const Size(312, 0),
+        WindowMode.widget,
         primary,
-      ])!;
-      expect(fitted, const Rect.fromLTWH(1600, 920, 320, 120));
+      );
+      expect(r, const Rect.fromLTWH(1608, 928, 312, 112));
     });
 
-    test('the display it overlaps most is used', () {
-      final fitted = fitToWorkAreas(const Rect.fromLTWH(1700, 50, 900, 560), [
-        primary,
-        right,
-      ])!;
-      expect(fitted.left, 1920);
-    });
-
-    test('a window larger than the work area is shrunk to it', () {
-      final fitted = fitToWorkAreas(const Rect.fromLTWH(10, 10, 4000, 3000), [
-        right,
-        primary,
-      ])!;
-      expect(fitted, primary);
-    });
-
-    test('a widget is shrunk with its proportions kept', () {
-      final fitted = fitToWorkAreas(const Rect.fromLTWH(0, 0, 640, 240), [
-        const Rect.fromLTWH(0, 0, 600, 1000),
-      ], keepAspect: true)!;
-      expect(fitted.width, closeTo(600, 0.001));
-      expect(fitted.height, closeTo(225, 0.001));
-      final short = fitToWorkAreas(const Rect.fromLTWH(0, 0, 640, 240), [
-        const Rect.fromLTWH(0, 0, 2000, 200),
-      ], keepAspect: true)!;
-      expect(short.width / short.height, closeTo(640 / 240, 0.001));
-      expect(short.height, closeTo(200, 0.001));
-    });
-
-    test('a disconnected display gives null (default placement)', () {
+    test('a widget is shrunk with its proportions kept, a dashboard to the '
+        'work area', () {
+      final small = monitor(const Rect.fromLTWH(0, 0, 1366, 768), dpi: 120);
+      final w = fitVisible(
+        const Offset(200, 100),
+        const Size(1248, 0),
+        WindowMode.widget,
+        small,
+      );
+      expect(small.work.contains(w.topLeft), isTrue);
       expect(
-        fitToWorkAreas(const Rect.fromLTWH(-3000, 0, 900, 560), [primary]),
-        isNull,
+        w.right <= small.work.right && w.bottom <= small.work.bottom,
+        isTrue,
+      );
+      // The card's proportions at full size: 1248 x 448.
+      expect(w.width / w.height, closeTo(1248 / 448, 0.02));
+      final d = fitVisible(
+        const Offset(200, 100),
+        const Size(1400, 900),
+        WindowMode.dashboard,
+        small,
+      );
+      expect(d, small.work);
+    });
+
+    test('scaled by the monitor\'s DPI', () {
+      final hi = monitor(const Rect.fromLTWH(0, 0, 3840, 2160), dpi: 144);
+      expect(
+        fitVisible(Offset.zero, const Size(312, 0), WindowMode.widget, hi),
+        const Rect.fromLTWH(0, 0, 468, 168),
       );
     });
   });
 
-  test('a snapped or maximized dashboard keeps its last normal rect', () {
-    bool keep(WindowMode m, {bool max = false, bool snap = false}) =>
-        keepsBounds(m, maximized: max, arranged: snap, minimized: false);
-    expect(keep(WindowMode.dashboard), isTrue);
-    // Vertical, half or quarter snap: the rect before it is the one to
-    // come back to (as Windows does when unsnapping).
-    expect(keep(WindowMode.dashboard, snap: true), isFalse);
-    expect(keep(WindowMode.dashboard, max: true), isFalse);
-    expect(keep(WindowMode.widget), isTrue);
-    expect(
-      keepsBounds(
+  group('visibleLogicalSize', () {
+    test('the widget within its limits, in proportion', () {
+      expect(
+        visibleLogicalSize(Size.zero, WindowMode.widget),
+        const Size(312, 112),
+      );
+      final big = visibleLogicalSize(const Size(5000, 0), WindowMode.widget);
+      expect(big.width, closeTo(1248, 0.01));
+      expect(big.height, closeTo(448, 0.01));
+    });
+    test('the dashboard never below its minimum', () {
+      expect(
+        visibleLogicalSize(const Size(100, 100), WindowMode.dashboard),
+        dashboardMinSize,
+      );
+    });
+  });
+
+  group('targetVisible', () {
+    test('nothing saved: the widget at the primary\'s bottom right, the '
+        'dashboard centred', () {
+      final w = targetVisible(
+        WindowMode.widget,
+        [primary, right],
+        'k',
+        const Settings(),
+      );
+      expect(w, const Rect.fromLTWH(1580, 900, 312, 112));
+      final d = targetVisible(
         WindowMode.dashboard,
-        maximized: false,
-        arranged: false,
-        minimized: true,
-      ),
-      isFalse,
-    );
+        [primary, right],
+        'k',
+        const Settings(),
+      );
+      expect(d.center, primary.work.center);
+    });
+
+    test('a layout never placed on: the last place, on the same monitor, '
+        'scaled to it', () {
+      final s = const Settings().copyWith(
+        layoutBounds: {
+          'other': {
+            'widget': [1, 100, 200, 312, 112, 96],
+          },
+        },
+      );
+      final hiRight = monitor(
+        const Rect.fromLTWH(1920, 0, 3840, 2160),
+        dpi: 192,
+      );
+      expect(
+        targetVisible(WindowMode.widget, [primary, hiRight], 'k', s),
+        const Rect.fromLTWH(2120, 400, 624, 224),
+      );
+      // That monitor is gone: on the primary one.
+      expect(
+        targetVisible(WindowMode.widget, [primary], 'k', s),
+        const Rect.fromLTWH(100, 200, 312, 112),
+      );
+    });
+
+    test('a saved monitor index that no longer exists is not used', () {
+      final s = const Settings().copyWith(
+        layoutBounds: {
+          'k': {
+            'widget': [3, 100, 200, 312, 112, 96],
+          },
+        },
+      );
+      final r = targetVisible(WindowMode.widget, [primary], 'k', s);
+      expect(primary.work.contains(r.topLeft), isTrue);
+    });
+  });
+
+  group('legacyPoint', () {
+    test('exact on the primary monitor', () {
+      final hi = monitor(const Rect.fromLTWH(0, 0, 3840, 2160), dpi: 144);
+      final (i, p) = legacyPoint(const Offset(100, 200), [hi]);
+      expect(i, 0);
+      expect(p, const Offset(150, 300));
+    });
+    test('on a monitor beside it, from that monitor\'s corner', () {
+      final hi = monitor(const Rect.fromLTWH(0, 0, 3840, 2160), dpi: 144);
+      final side = monitor(const Rect.fromLTWH(3840, 0, 1440, 2560));
+      final (i, p) = legacyPoint(const Offset(2560 + 10, 20), [hi, side]);
+      expect(i, 1);
+      expect(p, const Offset(3850, 20));
+    });
+  });
+
+  group('WindowGeometry', () {
+    test('read from the runner\'s answer, monitors sorted', () {
+      final g = WindowGeometry.fromMap({
+        'monitors': [
+          {
+            'l': 1920, 't': 0, 'r': 3200, 'b': 1024, //
+            'wl': 1920, 'wt': 0, 'wr': 3200, 'wb': 984,
+            'dpi': 96, 'primary': false,
+          },
+          {
+            'l': 0, 't': 0, 'r': 1920, 'b': 1080, //
+            'wl': 0, 'wt': 0, 'wr': 1920, 'wb': 1040,
+            'dpi': 120, 'primary': true,
+          },
+        ],
+        'window': {
+          'l': 10, 't': 10, 'r': 920, 'b': 580, //
+          'vl': 17, 'vt': 10, 'vr': 913, 'vb': 573,
+          'dpi': 120, 'visible': true, 'minimized': false,
+          'maximized': false, 'arranged': true,
+        },
+      })!;
+      expect(g.monitors.first.primary, isTrue);
+      expect(g.window.visibleRect, const Rect.fromLTRB(17, 10, 913, 573));
+      expect(g.window.managed, isTrue);
+      expect(g.usable, isTrue);
+      expect(g.layoutKey, '0,0,1920x1080@120dpip;1920,0,1280x1024@96dpi');
+    });
+    test('not a geometry: null', () {
+      expect(WindowGeometry.fromMap(null), isNull);
+      expect(WindowGeometry.fromMap({'monitors': 1}), isNull);
+      expect(
+        WindowGeometry.fromMap({
+          'monitors': [
+            {'l': 'x'},
+          ],
+          'window': <String, Object?>{},
+        }),
+        isNull,
+      );
+    });
+    test('no monitors, or one without a work area: not usable', () {
+      const w = WindowInfo(outer: Rect.zero, visibleRect: Rect.zero);
+      expect(WindowGeometry(monitors: const [], window: w).usable, isFalse);
+      expect(
+        WindowGeometry(
+          monitors: [
+            primary,
+            MonitorInfo(
+              frame: right.frame,
+              work: Rect.fromLTWH(right.frame.left, 0, 0, 0),
+              dpi: 96,
+            ),
+          ],
+          window: w,
+        ).usable,
+        isFalse,
+      );
+    });
+  });
+
+  test('a saved place: relative to its monitor, with its DPI', () {
+    final p = placeOf(const Rect.fromLTWH(2000, 50, 312, 112), [
+      primary,
+      right,
+    ]);
+    expect(p.toList(), [1, 80, 50, 312, 112, 96]);
+    expect(SavedPlace.fromList(p.toList())!.rect, p.rect);
+    expect(SavedPlace.fromList(const [1, 2, 3, 4]), isNull);
+    expect(SavedPlace.fromList(const [0.5, 2, 3, 4, 5, 96]), isNull);
+  });
+
+  test('the card inset the placement assumes is the widget\'s', () {
+    expect(widgetInsetRatio, WidgetLayout.outer / widgetSize.width);
   });
 
   test('the pin being turned on is written last', () {
     expect(pinSteps(WidgetPin.alwaysOnTop).last, ('top', true));
     expect(pinSteps(WidgetPin.desktop).last, ('bottom', true));
     expect(pinSteps(WidgetPin.alwaysOnTop).first, ('bottom', false));
-  });
-
-  test('moved after a mode switch: only a real difference counts', () {
-    const placed = Rect.fromLTWH(100, 100, 480, 180);
-    expect(movedSince(placed, placed), isFalse);
-    expect(
-      movedSince(placed, const Rect.fromLTWH(100.4, 99.6, 480.5, 180)),
-      isFalse,
-      reason: 'rounding to physical pixels',
-    );
-    expect(movedSince(placed, const Rect.fromLTWH(100, 100, 560, 210)), isTrue);
-    expect(movedSince(placed, const Rect.fromLTWH(300, 100, 480, 180)), isTrue);
-  });
-
-  group('widgetSizeFrom', () {
-    test('nothing saved: the default size', () {
-      expect(widgetSizeFrom(null), widgetSize);
-      expect(widgetSizeFrom(const [1, 2]), widgetSize);
-      expect(widgetSizeFrom(const [0, 0, double.nan, 1]), widgetSize);
-    });
-
-    test('a saved size is kept, with the widget proportions', () {
-      expect(widgetSizeFrom(const [10, 10, 480, 180]), const Size(480, 180));
-      // Height follows the width.
-      expect(widgetSizeFrom(const [10, 10, 400, 300]), const Size(400, 150));
-    });
-
-    test('clamped to the limits', () {
-      expect(widgetSizeFrom(const [0, 0, 100, 40]), widgetMinSize);
-      expect(widgetSizeFrom(const [0, 0, 3000, 900]), widgetMaxSize);
-    });
-
-    test('up to twice the earlier 640x240, in the widget proportions', () {
-      expect(widgetMaxSize, const Size(1280, 480));
-      expect(widgetMaxSize.width / widgetMaxSize.height, widgetAspect);
-      // Above the old limit: kept.
-      expect(widgetSizeFrom(const [0, 0, 960, 360]), const Size(960, 360));
-      expect(widgetSizeFrom(const [0, 0, 1280, 480]), const Size(1280, 480));
-    });
-
-    test('a large saved widget still fits a small screen', () {
-      // 1366x768 at 125 %: a 1093x584 logical work area.
-      const small = Rect.fromLTWH(0, 0, 1093, 584);
-      final s = widgetSizeFrom(const [0, 0, 1280, 480]);
-      final r = fitToWorkAreas(Rect.fromLTWH(200, 100, s.width, s.height), [
-        small,
-      ], keepAspect: true)!;
-      expect(small.contains(r.topLeft) && r.right <= small.right, isTrue);
-      expect(r.bottom <= small.bottom, isTrue);
-      expect(r.width / r.height, closeTo(widgetAspect, 0.01));
-    });
-  });
-
-  group('widget size reset', () {
-    test('back to 320x120 at the same top left', () {
-      expect(
-        resetWidgetRect(const Rect.fromLTWH(100, 200, 480, 180), [primary]),
-        const Rect.fromLTWH(100, 200, 320, 120),
-      );
-    });
-    test('a widget hanging off the left edge stays visible', () {
-      // 240 px of a 640 px widget were visible at x = -400.
-      expect(
-        resetWidgetRect(const Rect.fromLTWH(-400, 300, 640, 240), [primary]),
-        const Rect.fromLTWH(0, 300, 320, 120),
-      );
-    });
-    test('on a monitor that is gone: moved to the nearest one', () {
-      expect(
-        resetWidgetRect(const Rect.fromLTWH(3400, 100, 640, 240), [
-          primary,
-          right,
-        ]),
-        const Rect.fromLTWH(2880, 100, 320, 120),
-      );
-      expect(
-        resetWidgetRect(const Rect.fromLTWH(3400, 100, 640, 240), [primary]),
-        const Rect.fromLTWH(1600, 100, 320, 120),
-      );
-    });
-    test('kept on screen', () {
-      expect(
-        resetWidgetRect(const Rect.fromLTWH(1700, 980, 200, 75), [primary]),
-        const Rect.fromLTWH(1600, 920, 320, 120),
-      );
-    });
   });
 }

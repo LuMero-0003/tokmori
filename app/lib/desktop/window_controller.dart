@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:nativeapi/nativeapi.dart' as na;
@@ -8,15 +7,9 @@ import 'package:window_manager/window_manager.dart';
 
 import '../settings.dart';
 import 'native_shell.dart';
+import 'window_geometry.dart';
 
-const widgetSize = Size(320, 120);
-const widgetMinSize = Size(240, 90);
-// Twice the first 640x240; the runner also keeps it within the monitor's
-// work area.
-const widgetMaxSize = Size(1280, 480);
-const widgetAspect = 320 / 120;
-const dashboardSize = Size(900, 560);
-const dashboardMinSize = Size(640, 420);
+export 'window_geometry.dart';
 
 /// Finds the app's top-level window. With [hwnd] (from the runner) only the
 /// window with that handle is accepted, so another window of the process
@@ -51,196 +44,136 @@ Window? _findAppWindow(int? hwnd) {
   return null;
 }
 
-/// Where a saved window rect may be restored: moved (and if needed shrunk)
-/// into the work area it overlaps most, so the whole window, title bar
-/// included, is reachable. Null when it overlaps no work area at all.
-/// With [keepAspect] (the widget) it is shrunk by one factor, so its
-/// proportions and round rings stay as they are.
-Rect? fitToWorkAreas(
-  Rect r,
-  Iterable<Rect> workAreas, {
-  bool keepAspect = false,
-}) {
-  Rect? best;
-  var bestOverlap = 0.0;
-  for (final a in workAreas) {
-    final o = a.intersect(r);
-    if (o.width <= 0 || o.height <= 0) continue;
-    final overlap = o.width * o.height;
-    if (overlap > bestOverlap) {
-      bestOverlap = overlap;
-      best = a;
-    }
-  }
-  final area = best;
-  if (area == null) return null;
-  double w, h;
-  if (keepAspect) {
-    final k = [
-      1.0,
-      area.width / r.width,
-      area.height / r.height,
-    ].reduce((a, b) => a < b ? a : b);
-    w = r.width * k;
-    h = r.height * k;
-  } else {
-    w = r.width;
-    h = r.height;
-  }
-  // The scaled side can land a hair over the area (1047 * (960 / 1047)).
-  w = math.min(w, area.width);
-  h = math.min(h, area.height);
-  final left = r.left
-      .clamp(area.left, math.max(area.left, area.right - w))
-      .toDouble();
-  final top = r.top
-      .clamp(area.top, math.max(area.top, area.bottom - h))
-      .toDouble();
-  return Rect.fromLTWH(left, top, w, h);
+/// Where the visible rect [visible] (physical px) is, as a place to keep:
+/// relative to the monitor it is on most, with that monitor's DPI.
+SavedPlace placeOf(Rect visible, List<MonitorInfo> monitors) {
+  final i = monitorIndexFor(visible, monitors);
+  final mon = monitors[i];
+  return SavedPlace(i, visible.shift(-mon.frame.topLeft), mon.dpi);
 }
 
-/// The widget back at its default size ([widgetSize]), its top left
-/// corner kept where possible, fully inside a work area: the one the
-/// widget overlapped most before, or the nearest one when it was on none
-/// (a monitor since removed).
-Rect resetWidgetRect(Rect current, Iterable<Rect> workAreas) {
-  final r = Rect.fromLTWH(
-    current.left,
-    current.top,
-    widgetSize.width,
-    widgetSize.height,
-  );
-  final area = _areaFor(current, workAreas);
-  if (area == null) return r;
-  // Into that area first, so the fit below keeps it there (and shrinks it
-  // only when the area is smaller than the widget).
-  final moved = Rect.fromLTWH(
-    r.left.clamp(area.left, math.max(area.left, area.right - r.width)),
-    r.top.clamp(area.top, math.max(area.top, area.bottom - r.height)),
-    r.width,
-    r.height,
-  );
-  return fitToWorkAreas(moved, [area], keepAspect: true) ?? moved;
-}
-
-/// The work area [r] overlaps most, or the nearest one when it is on none
-/// (a monitor since removed); null without work areas.
-Rect? _areaFor(Rect r, Iterable<Rect> workAreas) {
-  Rect? area;
-  var best = 0.0;
-  for (final a in workAreas) {
-    final o = a.intersect(r);
-    if (o.width <= 0 || o.height <= 0) continue;
-    if (o.width * o.height > best) {
-      best = o.width * o.height;
-      area = a;
-    }
-  }
-  if (area != null) return area;
-  var nearest = double.infinity;
-  for (final a in workAreas) {
-    final d = (a.center - r.center).distance;
-    if (d < nearest) {
-      nearest = d;
-      area = a;
-    }
-  }
-  return area;
-}
-
-/// Where the window in mode [m], now at [current], goes after the
-/// displays changed (or when shown): at the size [want] the user chose,
-/// the widget's width within its limits in its proportions and the
-/// dashboard never below its minimum, both shrunk to the work area when
-/// it is smaller; fully inside the work area it is on (the one it
-/// overlaps most, or the nearest), its top left kept where it can be.
-Rect settleRect(
-  Rect current,
-  Size want,
-  WindowMode m,
-  Iterable<Rect> workAreas,
+/// The most recently saved place of mode [mode] on any layout.
+SavedPlace? recentPlace(
+  Map<String, Map<String, List<double>>> layouts,
+  String mode,
 ) {
-  final Size size;
-  if (m == WindowMode.widget) {
-    final w = want.width.isFinite
-        ? want.width.clamp(widgetMinSize.width, widgetMaxSize.width).toDouble()
-        : widgetSize.width;
-    size = Size(w, w / widgetAspect);
-  } else {
-    size = Size(
-      math.max(want.width, dashboardMinSize.width),
-      math.max(want.height, dashboardMinSize.height),
+  for (final l in layouts.values.toList().reversed) {
+    final p = SavedPlace.fromList(l[mode]);
+    if (p != null) return p;
+  }
+  return null;
+}
+
+/// A point of the logical screen space windows had before 0.3.6
+/// (nativeapi's: the primary monitor at its physical origin, each monitor
+/// its physical size over its scale), as the monitor it is on and the
+/// physical point. Exact on the primary monitor; on others it stands as
+/// near as that space allows.
+(int, Offset) legacyPoint(Offset p, List<MonitorInfo> monitors) {
+  final ps = monitors[primaryIndex(monitors)].scale;
+  Rect logical(MonitorInfo m) => Rect.fromLTWH(
+    m.frame.left / ps,
+    m.frame.top / ps,
+    m.frame.width / m.scale,
+    m.frame.height / m.scale,
+  );
+  var best = -1;
+  for (var i = 0; i < monitors.length; i++) {
+    if (logical(monitors[i]).contains(p)) {
+      best = i;
+      break;
+    }
+  }
+  if (best < 0) {
+    var nearest = double.infinity;
+    for (var i = 0; i < monitors.length; i++) {
+      final d = (logical(monitors[i]).center - p).distance;
+      if (d < nearest) {
+        nearest = d;
+        best = i;
+      }
+    }
+  }
+  final m = monitors[best];
+  return (best, m.frame.topLeft + (p - logical(m).topLeft) * m.scale);
+}
+
+/// Where the window in mode [m] goes on the monitors [monitors] (layout
+/// [key]), as a visible rect in physical px:
+/// - placed on this layout before: there, at that size;
+/// - otherwise at the size last chosen on any layout (or before 0.3.6, or
+///   the default), at [current] (where Windows put it) when given, else
+///   where it was last put on another layout, scaled to this monitor;
+/// - the widget's default: the primary monitor's bottom right corner; the
+///   dashboard's: its centre.
+/// Always fitted into the work area of the monitor it lands on
+/// ([fitVisible]).
+Rect targetVisible(
+  WindowMode m,
+  List<MonitorInfo> monitors,
+  String key,
+  Settings s, {
+  Rect? current,
+}) {
+  final own = SavedPlace.fromList(s.layoutBounds[key]?[m.name]);
+  if (own != null && own.monitor < monitors.length) {
+    final mon = monitors[own.monitor];
+    return fitVisible(
+      own.rect.topLeft + mon.frame.topLeft,
+      own.logicalSize,
+      m,
+      mon,
     );
   }
-  final r = Rect.fromLTWH(current.left, current.top, size.width, size.height);
-  final area = _areaFor(r, workAreas);
-  if (area == null) return r;
-  final moved = Rect.fromLTWH(
-    r.left.clamp(area.left, math.max(area.left, area.right - r.width)),
-    r.top.clamp(area.top, math.max(area.top, area.bottom - r.height)),
-    r.width,
-    r.height,
-  );
-  return fitToWorkAreas(moved, [area], keepAspect: m == WindowMode.widget) ??
-      moved;
-}
-
-/// Whether the window is somewhere else than where a mode switch put it
-/// ([placed]), beyond rounding to physical pixels.
-bool movedSince(Rect placed, Rect now) =>
-    (placed.left - now.left).abs() > 1 ||
-    (placed.top - now.top).abs() > 1 ||
-    (placed.width - now.width).abs() > 1 ||
-    (placed.height - now.height).abs() > 1;
-
-/// The widget's size from saved bounds `[x, y, w, h]`: the saved width
-/// within [widgetMinSize]..[widgetMaxSize], the height from
-/// [widgetAspect]. The default size when nothing usable is saved.
-Size widgetSizeFrom(List<double>? b) {
-  if (b == null || b.length < 4 || !b[2].isFinite || b[2] <= 0) {
-    return widgetSize;
+  final recent = recentPlace(s.layoutBounds, m.name);
+  final old = recent == null ? s.bounds[m.name] : null;
+  final legacy = old != null && old.length == 4 && old[2] > 0 && old[3] > 0
+      ? old
+      : null;
+  final Size want;
+  if (recent != null) {
+    want = recent.logicalSize;
+  } else if (legacy != null) {
+    // A window rect then: the widget's card is inset in it.
+    want = m == WindowMode.widget
+        ? Size(legacy[2] * (1 - 2 * widgetInsetRatio), 0)
+        : Size(legacy[2], legacy[3]);
+  } else {
+    want = m == WindowMode.widget ? Size.zero : dashboardSize;
   }
-  final w = b[2].clamp(widgetMinSize.width, widgetMaxSize.width).toDouble();
-  return Size(w, w / widgetAspect);
+  if (current != null) {
+    final mon = monitors[monitorIndexFor(current, monitors)];
+    return fitVisible(current.topLeft, want, m, mon);
+  }
+  if (recent != null) {
+    final i = recent.monitor < monitors.length
+        ? recent.monitor
+        : primaryIndex(monitors);
+    final mon = monitors[i];
+    final at = recent.rect.topLeft * (mon.dpi / recent.dpi);
+    return fitVisible(mon.frame.topLeft + at, want, m, mon);
+  }
+  if (legacy != null) {
+    final (i, at) = legacyPoint(Offset(legacy[0], legacy[1]), monitors);
+    final mon = monitors[i];
+    final inset = m == WindowMode.widget
+        ? legacy[2] * widgetInsetRatio * mon.scale
+        : 0.0;
+    return fitVisible(at + Offset(inset, inset), want, m, mon);
+  }
+  final mon = monitors[primaryIndex(monitors)];
+  final size = visibleLogicalSize(want, m) * mon.scale;
+  final work = mon.work;
+  final at = m == WindowMode.widget
+      ? Offset(
+          work.right - size.width - 28 * mon.scale,
+          work.bottom - size.height - 28 * mon.scale,
+        )
+      : work.center - Offset(size.width / 2, size.height / 2);
+  return fitVisible(at, want, m, mon);
 }
 
-/// Whether the window's rect in mode [m] is saved: not while minimized,
-/// and not for a dashboard that is maximized or snapped (arranged: vertical,
-/// half or quarter screen), which comes back at its last normal rect, as
-/// Windows does when unsnapping.
-bool keepsBounds(
-  WindowMode m, {
-  required bool maximized,
-  required bool arranged,
-  required bool minimized,
-}) => !minimized && (m != WindowMode.dashboard || (!maximized && !arranged));
-
-/// One monitor as a display layout key sees it: its rect in the app's
-/// logical screen space, its scale factor, whether it is the primary.
-typedef MonitorShape = ({Rect frame, double scale, bool primary});
-
-/// A key for the arrangement of the monitors: how many there are, where
-/// they are, their sizes in physical pixels and their scale factors.
-/// Nothing that names a monitor or the PC. The same arrangement gives the
-/// same key in any order; another resolution, scale or arrangement (a
-/// monitor turned off, a laptop docked) another key. The work areas are
-/// not part of it: moving the taskbar keeps the layout.
-String layoutKeyOf(Iterable<MonitorShape> monitors) {
-  final list = monitors.toList()
-    ..sort((a, b) {
-      final x = a.frame.left.compareTo(b.frame.left);
-      return x != 0 ? x : a.frame.top.compareTo(b.frame.top);
-    });
-  return [
-    for (final m in list)
-      '${m.frame.left.round()},${m.frame.top.round()},'
-          '${(m.frame.width * m.scale).round()}x'
-          '${(m.frame.height * m.scale).round()}'
-          '@${(m.scale * 100).round()}${m.primary ? 'p' : ''}',
-  ].join(';');
-}
-
-/// [layouts] with [mode]'s rect [b] saved for the layout [key], that
+/// [layouts] with [mode]'s place [b] saved for the layout [key], that
 /// layout now the most recent (last); the oldest are dropped beyond
 /// [maxRememberedLayouts].
 Map<String, Map<String, List<double>>> rememberLayoutBounds(
@@ -265,8 +198,17 @@ List<(String, bool)> pinSteps(WidgetPin pin) => pin == WidgetPin.alwaysOnTop
     ? const [('bottom', false), ('top', true)]
     : const [('top', false), ('bottom', true)];
 
+/// Starts a one-shot timer (tests pass their own clock).
+typedef Schedule = Timer Function(Duration after, void Function() run);
+
 /// Switches the single app window between dashboard and widget mode,
-/// applies the widget pin and remembers bounds per mode.
+/// applies the widget pin and remembers its place per display layout.
+///
+/// Who moved the window is the runner's to say, not a matter of time:
+/// only a drag or resize by the user (a move-size loop, or a keyboard move
+/// with the Windows key: "userPlaced") and the user's own commands (a
+/// size reset) are saved. Windows moving it after a display change, and
+/// every placement of the controller's own, never are.
 class WindowController {
   WindowController(
     this._window, {
@@ -275,47 +217,14 @@ class WindowController {
     required this.readSettings,
     required this.writeSettings,
     required this.onVisibilityChanged,
-    Iterable<Rect> Function()? workAreas,
-    Rect? Function()? primaryWorkArea,
-    String Function()? layoutKey,
-  }) : _workAreas = workAreas ?? _displayWorkAreas,
-       _primaryArea = primaryWorkArea ?? _displayPrimaryWorkArea,
-       _layoutKey = layoutKey ?? _displayLayoutKey {
+    Schedule? schedule,
+  }) : _schedule = schedule ?? Timer.new {
     _listener = _window.addListener(_onEvent);
   }
 
-  static Iterable<Rect> _displayWorkAreas() => [
-    for (final d in na.DisplayManager.instance.getAll()) d.workArea.toRect(),
-  ];
-  static Rect? _displayPrimaryWorkArea() =>
-      na.DisplayManager.instance.getPrimary()?.workArea.toRect();
-  static String _displayLayoutKey() => layoutKeyOf([
-    for (final d in na.DisplayManager.instance.getAll())
-      (
-        frame: Rect.fromLTWH(
-          d.position.x,
-          d.position.y,
-          d.size.width,
-          d.size.height,
-        ),
-        scale: d.scaleFactor,
-        primary: d.isPrimary,
-      ),
-  ]);
-
-  /// The monitors' work areas and the primary's (tests pass their own).
-  final Iterable<Rect> Function() _workAreas;
-  final Rect? Function() _primaryArea;
-
-  /// The current display layout's key ([layoutKeyOf]).
-  final String Function() _layoutKey;
-
-  /// The layout the window was last placed on; a rect is saved for it
-  /// only while it is still the current one.
-  String? _layout;
-
   final Window _window;
   final NativeShell shell;
+  final Schedule _schedule;
 
   /// The frame for a mode with the current theme, caption and lock.
   final FrameSpec Function(WindowMode) frameFor;
@@ -326,20 +235,36 @@ class WindowController {
   late final na.ListenerId _listener;
   WindowMode? _mode;
 
-  /// Bumped on every mode switch; a timer from an older switch or an older
-  /// mode never touches the current one.
+  /// Bumped on every mode switch: a save or a display placement started
+  /// for an older mode never touches the current one.
   int _generation = 0;
-  bool _transitioning = false;
-  bool _disposed = false;
-  Timer? _transitionEnd;
-  Timer? _saveBounds;
-  WindowMode? _pendingSaveMode;
 
-  /// The displays changed: moves until the window is placed for the new
-  /// layout are Windows', not the user's, and are not saved.
-  bool _settling = false;
-  Timer? _relayoutTimer;
-  Timer? _settleEnd;
+  /// Bumped on every display change: only the latest one is placed for.
+  int _displayGeneration = 0;
+  bool _placing = false;
+  bool _disposed = false;
+
+  /// The layout the window was last placed on; a place is saved for it
+  /// only while it is still the current one.
+  String? _layout;
+
+  /// The displays changed and the window is not yet placed for them (it
+  /// is minimized, maximized, snapped or hidden, or the monitors cannot
+  /// be read yet): nothing is saved until it is.
+  bool _displayPending = false;
+  int _retries = 0;
+  Timer? _retry;
+
+  /// How often unreadable monitors are asked for again after a display
+  /// change, a second apart.
+  static const maxRetries = 5;
+
+  /// The user placed the window: saved by the next flush.
+  bool _saveRequested = false;
+
+  /// The save asked for comes from a drag: for a window held for a
+  /// display change, the layout it is on now is the one it is saved for.
+  bool _savedFromDrag = false;
 
   FrameSpec? _frame;
 
@@ -357,14 +282,14 @@ class WindowController {
   bool get trayHidden => _trayHidden && !_window.isVisible;
   bool _trayHidden = false;
 
-  /// A mode switch is placing the window ([place]) or settling after it.
-  bool get switching => _transitioning;
+  /// A mode switch is placing the window ([place]).
+  bool get switching => _placing;
 
   /// Called when the window is asked to close; the app decides between
   /// widget mode and quitting.
   VoidCallback? onClose;
 
-  /// Puts the (hidden) window into mode [m]: frame, flags and bounds, but
+  /// Puts the (hidden) window into mode [m]: frame, flags and place, but
   /// does not show it. The app shows it with [show] once the first frame of
   /// [m] is drawn at the new size, so neither a dashboard squeezed into the
   /// widget's bounds nor a widget with a title bar is ever on screen.
@@ -372,60 +297,51 @@ class WindowController {
     if (_mode == m) return;
     // Keep a placement the user just made in the mode being left.
     await flushBounds();
-    final gen = ++_generation;
-    Rect? placed;
-    _transitioning = true;
-    _transitionEnd?.cancel();
+    if (_disposed) return;
+    ++_generation;
+    _placing = true;
     try {
       // Hidden for the switch only: not a tray hide, so the app stays
       // "visible" (no paused UI, no auto-install).
       if (_window.isVisible) _window.hide();
-      final s = readSettings();
-      _layout = _layoutKey();
-      final saved = _savedRect(s, m);
       // The runner owns the frame (styles, DWM attributes, hit testing,
       // size limits). nativeapi's frameless/transparent switches are not
       // used: their DWM state outlived the widget and made the dashboard
       // flicker while resized.
       _mode = m;
       await _applyFrame(force: true);
+      final geo = await shell.geometry();
+      if (_disposed || _mode != m) return;
+      if (geo != null && geo.usable) {
+        final key = geo.layoutKey;
+        await shell.placeVisible(
+          targetVisible(m, geo.monitors, key, readSettings()),
+        );
+        _layout = key;
+        _cancelDisplayPending();
+      } else {
+        // No monitors to place against yet: left where it is, placed once
+        // they can be read.
+        _displayChanged();
+      }
       if (m == WindowMode.widget) {
-        _window.bounds = (saved ?? _defaultWidgetRect()).toNative();
         // A dashboard left snapped or maximized: Windows would show the
         // widget at the dashboard's restore rect otherwise.
         await shell.syncPlacement();
-        await applyPin(s.widgetPin);
+        await applyPin(readSettings().widgetPin);
+        maximized.value = false;
       } else {
         _window.isAlwaysOnBottom = false;
         _window.isAlwaysOnTop = false;
-        _window.bounds = (saved ?? _centered(dashboardSize)).toNative();
-      }
-      // Where the switch put it, read back (Windows may have adjusted it).
-      placed = _window.bounds.toRect();
-      if (m == WindowMode.dashboard) {
         _window.title = '토큰모리';
       }
-      if (m == WindowMode.widget) maximized.value = false;
     } finally {
-      // Moves caused by the switch itself are not user placements.
-      _transitionEnd = Timer(const Duration(milliseconds: 600), () {
-        if (gen != _generation) return;
-        _transitioning = false;
-        // A move or resize the user made during the switch was ignored
-        // above; keep it now.
-        final at = placed;
-        if (at != null &&
-            !_disposed &&
-            _mode == m &&
-            movedSince(at, _window.bounds.toRect())) {
-          _scheduleBoundsSave();
-        }
-      });
+      _placing = false;
     }
   }
 
   /// Sends the current mode's frame to the runner when it changed (theme,
-  /// caption layout, widget lock).
+  /// caption layout, widget lock, edge snapping).
   Future<void> refreshFrame() => _applyFrame();
 
   Future<void> _applyFrame({bool force = false}) async {
@@ -447,6 +363,8 @@ class WindowController {
   /// From the runner (WM_SIZE).
   void onMaximizedChanged(bool value) {
     maximized.value = _mode == WindowMode.dashboard && value;
+    // Back to normal: a placement held while maximized is made now.
+    if (!value && _displayPending) unawaited(_relayout(_displayGeneration));
   }
 
   /// Logical size of the client area Flutter draws into.
@@ -464,20 +382,19 @@ class WindowController {
     }
   }
 
-  void show() {
+  /// Shows the window, first placed for the displays as they are now
+  /// when they changed while it was hidden (or it hangs off them).
+  Future<void> show() async {
     _trayHidden = false;
     final m = _mode;
-    if (m != null && !_window.isVisible && !_window.isMaximized) {
-      // The displays may have changed while it was hidden: never shown
-      // off them or larger than they are.
-      final now = _window.bounds.toRect();
-      final to = settleRect(now, now.size, m, _workAreas());
-      if (movedSince(to, now)) _window.bounds = to.toNative();
+    if (m != null && !_window.isVisible) {
+      final gen = _generation;
+      await _settleHidden(m);
+      if (_disposed || gen != _generation) return;
     }
     if (_mode == WindowMode.widget) {
       _window.showInactive();
-      final pin = readSettings().widgetPin;
-      unawaited(applyPin(pin));
+      unawaited(applyPin(readSettings().widgetPin));
     } else {
       if (_window.isMinimized) _window.restore();
       _window.show();
@@ -486,13 +403,47 @@ class WindowController {
     onVisibilityChanged(true);
   }
 
+  /// Before showing the hidden window: placed for a display change it
+  /// missed, else kept within the work areas. A maximized or minimized
+  /// dashboard is Windows' to bring back.
+  Future<void> _settleHidden(WindowMode m) async {
+    final geo = await shell.geometry();
+    if (_disposed || _mode != m || geo == null || !geo.usable) return;
+    final w = geo.window;
+    if (w.maximized || w.minimized) return;
+    final key = geo.layoutKey;
+    final Rect to;
+    if (_displayPending || key != _layout) {
+      to = targetVisible(
+        m,
+        geo.monitors,
+        key,
+        readSettings(),
+        current: readSettings().layoutBounds[key]?[m.name] == null
+            ? w.visibleRect
+            : null,
+      );
+    } else {
+      final mon = geo.monitors[monitorIndexFor(w.visibleRect, geo.monitors)];
+      to = fitVisible(
+        w.visibleRect.topLeft,
+        w.visibleRect.size / mon.scale,
+        m,
+        mon,
+      );
+    }
+    if (_movedFrom(w.visibleRect, to)) await shell.placeVisible(to);
+    _layout = key;
+    _cancelDisplayPending();
+  }
+
   void hide() {
     _trayHidden = true;
     _window.hide();
     onVisibilityChanged(false);
   }
 
-  void toggleVisible() => isVisible ? hide() : show();
+  void toggleVisible() => isVisible ? hide() : unawaited(show());
 
   /// Moves the widget with the pointer, unless its position is locked.
   void startDragging() {
@@ -510,43 +461,53 @@ class WindowController {
         } else {
           unawaited(place(WindowMode.widget).then((_) => show()));
         }
-      case WindowMovedEvent() || WindowResizedEvent():
-        _scheduleBoundsSave();
       case WindowMinimizedEvent():
         onVisibilityChanged(false);
       case WindowRestoredEvent():
         onVisibilityChanged(true);
+        if (_displayPending) unawaited(_relayout(_displayGeneration));
       default:
         break;
     }
   }
 
-  void _scheduleBoundsSave() {
-    final m = _mode;
-    if (_transitioning || _settling || m == null || _disposed) return;
-    _saveBounds?.cancel();
-    _pendingSaveMode = m;
-    final gen = _generation;
-    _saveBounds = Timer(const Duration(milliseconds: 500), () {
-      if (gen != _generation || _mode != m) return;
-      unawaited(flushBounds());
-    });
+  /// From the runner: the user dragged or resized the window ([loop]: in a
+  /// move-size loop), or moved it with the keyboard (Windows key + arrows).
+  void onUserPlaced({required bool loop}) {
+    if (_disposed || _mode == null || _placing) return;
+    if (_displayPending && !loop) {
+      // A keyboard restore or move of a window held for a display change
+      // (maximized or snapped then): placed for the new displays first.
+      unawaited(_relayout(_displayGeneration));
+      return;
+    }
+    // A drag is the user's place, on whatever layout is current, once the
+    // window is normal (checked when saved).
+    if (loop) _savedFromDrag = true;
+    _saveRequested = true;
+    unawaited(flushBounds());
   }
 
-  /// "크기 초기화": the widget back to its default size, saved at once.
+  /// "크기 초기화": the widget back to its default size, its card's top
+  /// left kept, saved at once.
   Future<void> resetWidgetSize() async {
     if (_mode != WindowMode.widget || _disposed) return;
-    _window.bounds = resetWidgetRect(
-      _window.bounds.toRect(),
-      _workAreas(),
-    ).toNative();
-    _scheduleBoundsSave();
+    final gen = _generation;
+    final geo = await shell.geometry();
+    if (_disposed || gen != _generation || geo == null || !geo.usable) return;
+    final v = geo.window.visibleRect;
+    final mon = geo.monitors[monitorIndexFor(v, geo.monitors)];
+    await shell.placeVisible(
+      fitVisible(v.topLeft, Size.zero, WindowMode.widget, mon),
+    );
+    if (_disposed || gen != _generation) return;
+    _saveRequested = true;
     await flushBounds();
   }
 
   /// Writes a pending placement now (before a mode switch and on quit).
   /// One at a time: a mode switch waits for a write still asking the
-  /// runner, so the next mode's rect is never saved for the previous one.
+  /// runner, so the next mode's place is never saved for the previous one.
   Future<void> flushBounds() {
     final next = (_flushing ?? Future<void>.value()).then((_) => _flush());
     _flushing = next;
@@ -558,153 +519,127 @@ class WindowController {
   Future<void>? _flushing;
 
   Future<void> _flush() async {
-    final m = _pendingSaveMode;
-    _saveBounds?.cancel();
-    _saveBounds = null;
-    _pendingSaveMode = null;
-    if (m == null || m != _mode || _disposed) return;
+    if (!_saveRequested) return;
+    _saveRequested = false;
+    final drag = _savedFromDrag;
+    _savedFromDrag = false;
+    final m = _mode;
+    if (m == null || _disposed) return;
     final gen = _generation;
-    final arranged = m == WindowMode.dashboard && await shell.windowArranged();
+    final geo = await shell.geometry();
     // Switched or closed meanwhile: the window is no longer that mode's.
     if (gen != _generation || _mode != m || _disposed) return;
-    if (!keepsBounds(
-      m,
-      maximized: _window.isMaximized,
-      arranged: arranged,
-      minimized: _window.isMinimized,
-    )) {
+    if (geo == null || !geo.usable) return;
+    final w = geo.window;
+    // Minimized, maximized or snapped: Windows' arrangement, not a place
+    // of its own (it comes back at its last normal rect, as Windows does
+    // when unsnapping). Hidden: nothing the user sees.
+    if (!w.visible || w.managed) return;
+    final key = geo.layoutKey;
+    if (_displayPending) {
+      // Not yet placed for new displays: only a drag of the normal window
+      // is the user's, on the layout it is on now.
+      if (!drag) return;
+      _layout = key;
+      _cancelDisplayPending();
+    }
+    if (key != _layout) {
+      // The displays changed under the window: Windows moved it, the user
+      // did not. Nothing is saved; it is placed for the new layout.
+      _displayChanged();
       return;
     }
-    final layout = _layoutKey();
-    if (_settling) return;
-    if (layout != _layout) {
-      // The displays changed under the window (a monitor turned off, a new
-      // resolution or scale): Windows moved it, the user did not. Nothing
-      // is saved; it is placed for the new layout.
-      onDisplayChanged();
-      return;
-    }
-    final r = _window.bounds.toRect();
-    final b = [r.left, r.top, r.width, r.height];
     final s = readSettings();
     await writeSettings(
       s.copyWith(
-        bounds: {...s.bounds, m.name: b},
-        layoutBounds: rememberLayoutBounds(s.layoutBounds, layout, m.name, b),
+        // The pre-0.3.6 rect has served once a place is saved this way.
+        bounds: {...s.bounds}..remove(m.name),
+        layoutBounds: rememberLayoutBounds(
+          s.layoutBounds,
+          key,
+          m.name,
+          placeOf(w.visibleRect, geo.monitors).toList(),
+        ),
       ),
     );
   }
 
-  /// The runner reports a change of the displays (monitors, resolution,
-  /// scale, work area). Once they settle the window goes back to where
-  /// the user put it on this layout, if it was ever placed on it.
+  /// The runner reports a change of the monitors (count, place,
+  /// resolution, scale, work area). The window goes back to where the user
+  /// put it on this layout, if it was ever placed on it.
   void onDisplayChanged() {
     if (_disposed) return;
-    _saveBounds?.cancel();
-    _saveBounds = null;
-    _pendingSaveMode = null;
-    _settling = true;
-    _settleEnd?.cancel();
-    _relayoutTimer?.cancel();
-    _relayoutTimer = Timer(
-      const Duration(milliseconds: 500),
-      () => unawaited(_relayout()),
-    );
+    _displayChanged();
   }
 
-  Future<void> _relayout() async {
+  void _displayChanged() {
+    _saveRequested = false;
+    _displayPending = true;
+    _retries = 0;
+    _retry?.cancel();
+    unawaited(_relayout(++_displayGeneration));
+  }
+
+  void _cancelDisplayPending() {
+    _displayPending = false;
+    _retry?.cancel();
+    _retry = null;
+  }
+
+  Future<void> _relayout(int dgen) async {
     final m = _mode;
     if (m == null || _disposed) return;
     final gen = _generation;
-    try {
-      // A maximized or snapped dashboard is Windows' to arrange.
-      if (m == WindowMode.dashboard &&
-          (_window.isMaximized ||
-              _window.isMinimized ||
-              await shell.windowArranged())) {
-        return;
-      }
-      if (gen != _generation || _mode != m || _disposed) return;
-      final s = readSettings();
-      final saved = s.layoutBounds[_layoutKey()]?[m.name];
-      final now = _window.bounds.toRect();
-      // Placed on this layout before: there. Otherwise where Windows put
-      // it, at the size the user last chose.
-      final from = saved != null
-          ? Rect.fromLTWH(saved[0], saved[1], saved[2], saved[3])
-          : now;
-      final chosen = s.bounds[m.name];
-      final want = saved != null
-          ? from.size
-          : chosen != null
-          ? Size(chosen[2], chosen[3])
-          : now.size;
-      final to = settleRect(from, want, m, _workAreas());
-      if (movedSince(to, now)) _window.bounds = to.toNative();
-    } finally {
-      if (gen == _generation && !_disposed) {
-        _layout = _layoutKey();
-        // The move just made is not the user's either.
-        _settleEnd?.cancel();
-        _settleEnd = Timer(const Duration(milliseconds: 600), () {
-          _settling = false;
+    final geo = await shell.geometry();
+    if (dgen != _displayGeneration ||
+        gen != _generation ||
+        _mode != m ||
+        _disposed ||
+        !_displayPending) {
+      return;
+    }
+    if (geo == null || !geo.usable) {
+      // Monitors still being reconfigured: the last layout stays, nothing
+      // is saved; asked again a little later, a few times.
+      if (_retries++ < maxRetries) {
+        _retry?.cancel();
+        _retry = _schedule(const Duration(seconds: 1), () {
+          unawaited(_relayout(dgen));
         });
       }
+      return;
     }
-  }
-
-  Rect? _savedRect(Settings s, WindowMode m) {
-    final b = s.layoutBounds[_layout]?[m.name] ?? s.bounds[m.name];
-    if (b == null) return null;
-    return _fitSaved(b, m);
-  }
-
-  /// Saved bounds [b] of mode [m], in its size limits and inside a work
-  /// area; null when on none.
-  Rect? _fitSaved(List<double> b, WindowMode m) {
-    final size = m == WindowMode.widget
-        ? widgetSizeFrom(b)
-        : Size(
-            b[2] < dashboardMinSize.width ? dashboardSize.width : b[2],
-            b[3] < dashboardMinSize.height ? dashboardSize.height : b[3],
-          );
-    return fitToWorkAreas(
-      Rect.fromLTWH(b[0], b[1], size.width, size.height),
-      _workAreas(),
-      keepAspect: m == WindowMode.widget,
+    final w = geo.window;
+    // Minimized, maximized, snapped or hidden: held until it is normal and
+    // shown again (onMaximizedChanged, a restore, show).
+    if (!w.visible || w.managed) return;
+    final key = geo.layoutKey;
+    final s = readSettings();
+    // Placed on this layout before: there. Otherwise where Windows put it,
+    // at the size the user last chose.
+    final to = targetVisible(
+      m,
+      geo.monitors,
+      key,
+      s,
+      current: s.layoutBounds[key]?[m.name] == null ? w.visibleRect : null,
     );
+    if (_movedFrom(w.visibleRect, to)) await shell.placeVisible(to);
+    if (dgen != _displayGeneration || gen != _generation || _disposed) return;
+    _layout = key;
+    _cancelDisplayPending();
   }
 
-  Rect _primaryWorkArea() {
-    return _primaryArea() ?? const Rect.fromLTWH(0, 0, 1280, 720);
-  }
-
-  Rect _defaultWidgetRect() {
-    final a = _primaryWorkArea();
-    return Rect.fromLTWH(
-      a.right - widgetSize.width - 24,
-      a.bottom - widgetSize.height - 24,
-      widgetSize.width,
-      widgetSize.height,
-    );
-  }
-
-  Rect _centered(Size size) {
-    final a = _primaryWorkArea();
-    return Rect.fromCenter(
-      center: a.center,
-      width: size.width,
-      height: size.height,
-    );
-  }
+  static bool _movedFrom(Rect a, Rect b) =>
+      (a.left - b.left).abs() > 1 ||
+      (a.top - b.top).abs() > 1 ||
+      (a.width - b.width).abs() > 1 ||
+      (a.height - b.height).abs() > 1;
 
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    _saveBounds?.cancel();
-    _transitionEnd?.cancel();
-    _relayoutTimer?.cancel();
-    _settleEnd?.cancel();
+    _retry?.cancel();
     _window.removeListener(_listener);
     maximized.dispose();
   }

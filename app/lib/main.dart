@@ -224,6 +224,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       onMaximizedChanged: (v) => _window?.onMaximizedChanged(v),
       onMaxButton: (s) => _window?.maxButton.value = s,
       onDisplayChanged: () => _window?.onDisplayChanged(),
+      onUserPlaced: (loop) => _window?.onUserPlaced(loop: loop),
     );
     final reduce = await _shell.reduceMotion();
     if (!mounted) return;
@@ -497,7 +498,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       return;
     }
     if (w.mode == m && _renderMode == m) {
-      w.show();
+      await w.show();
       await _saveMode(m);
       return;
     }
@@ -522,7 +523,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       stderr.writeln('window: frame not confirmed, showing anyway');
     }
     if (!mounted || _quitting) return;
-    w.show();
+    await w.show();
     await _saveMode(m);
   }
 

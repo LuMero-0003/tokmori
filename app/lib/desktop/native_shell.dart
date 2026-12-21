@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 
 import '../shared/app_menu.dart' show MenuEntry;
+import 'window_geometry.dart';
 
 /// Tokenmori's own Apps & features entry, written by its installer.
 typedef UninstallEntry = ({String location, String version});
@@ -30,6 +31,7 @@ class NativeShell {
     void Function(bool maximized)? onMaximizedChanged,
     void Function(CaptionButtonState state)? onMaxButton,
     void Function()? onDisplayChanged,
+    void Function(bool loop)? onUserPlaced,
   }) {
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
@@ -49,6 +51,9 @@ class NativeShell {
           onMaximizedChanged?.call(call.arguments == true);
         case 'displayChanged':
           onDisplayChanged?.call();
+        case 'userPlaced':
+          final args = call.arguments;
+          onUserPlaced?.call(args is Map && args['loop'] == true);
         case 'maxButton':
           onMaxButton?.call(switch (call.arguments) {
             'hover' => CaptionButtonState.hover,
@@ -227,6 +232,46 @@ class NativeShell {
   /// Makes the hidden window's restore rect its current rect when Windows
   /// still holds it snapped or maximized (the runner's `PlacementAt`).
   Future<void> syncPlacement() => _command('syncPlacement');
+
+  /// The monitors (enumerated now) and the window, read together; null
+  /// without a runner or when its answer is not one.
+  Future<WindowGeometry?> geometry() async {
+    try {
+      return WindowGeometry.fromMap(
+        await _channel.invokeMethod<Object?>('geometry'),
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException catch (e) {
+      stderr.writeln('window: geometry not read: ${e.code}');
+      return null;
+    }
+  }
+
+  /// Places the window so that its visible rect (physical px) is
+  /// [visible], with the insets of the monitor it lands on; the visible
+  /// rect it got, or null without a runner.
+  Future<Rect?> placeVisible(Rect visible) async {
+    try {
+      final got = await _channel.invokeMapMethod<String, Object?>(
+        'placeVisible',
+        {
+          'l': visible.left,
+          't': visible.top,
+          'r': visible.right,
+          'b': visible.bottom,
+        },
+      );
+      if (got == null) return null;
+      double at(String k) => (got[k] as num).toDouble();
+      return Rect.fromLTRB(at('l'), at('t'), at('r'), at('b'));
+    } on MissingPluginException {
+      return null;
+    } on PlatformException catch (e) {
+      stderr.writeln('window: not placed: ${e.code}');
+      return null;
+    }
+  }
 
   Future<void> minimize() => _command('minimize');
 

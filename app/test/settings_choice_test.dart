@@ -125,7 +125,7 @@ void main() {
       initial: const Settings(
         layoutBounds: {
           'one': {
-            'widget': [10, 20, 320, 120],
+            'widget': [0, 10, 20, 312, 112, 96],
           },
         },
       ),
