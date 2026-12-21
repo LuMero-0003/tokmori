@@ -64,30 +64,30 @@ SavedPlace? recentPlace(
   return null;
 }
 
-/// A point of the logical screen space windows had before 0.3.6
-/// (nativeapi's: the primary monitor at its physical origin, each monitor
-/// its physical size over its scale), as the monitor it is on and the
-/// physical point. Exact on the primary monitor; on others it stands as
-/// near as that space allows.
-(int, Offset) legacyPoint(Offset p, List<MonitorInfo> monitors) {
-  final ps = monitors[primaryIndex(monitors)].scale;
-  Rect logical(MonitorInfo m) => Rect.fromLTWH(
-    m.frame.left / ps,
-    m.frame.top / ps,
+/// A rect of the logical screen space windows had before 0.3.6
+/// (nativeapi's: the primary monitor at its physical origin, the others
+/// laid out by an estimate that can overlap it with mixed scales), as the
+/// physical point of its top left, when it lies on the primary monitor,
+/// the only part of that space that is exact. Null elsewhere: such a rect
+/// is not trusted.
+Offset? legacyOnPrimary(Rect r, List<MonitorInfo> monitors) {
+  final m = monitors[primaryIndex(monitors)];
+  final logical = Rect.fromLTWH(
+    m.frame.left / m.scale,
+    m.frame.top / m.scale,
     m.frame.width / m.scale,
     m.frame.height / m.scale,
   );
-  var best = -1;
-  for (var i = 0; i < monitors.length; i++) {
-    if (logical(monitors[i]).contains(p)) {
-      best = i;
-      break;
-    }
+  if (!logical.inflate(0.5).contains(r.topLeft) ||
+      !logical.inflate(0.5).contains(r.bottomRight)) {
+    return null;
   }
-  if (best < 0) best = nearestIndex(p, [for (final m in monitors) logical(m)]);
-  final m = monitors[best];
-  return (best, m.frame.topLeft + (p - logical(m).topLeft) * m.scale);
+  return m.frame.topLeft + (r.topLeft - logical.topLeft) * m.scale;
 }
+
+/// The dashboard's invisible sizing border, in logical px, on the left,
+/// right and bottom of a window rect saved before 0.3.6.
+const legacyDashboardBorder = 7.0;
 
 /// Where the window in mode [m] goes on the monitors [monitors] (layout
 /// [key]), as a visible rect in physical px:
@@ -119,7 +119,15 @@ Rect targetVisible(
   final recent = recentPlace(s.layoutBounds, m.name);
   final old = recent == null ? s.bounds[m.name] : null;
   final legacy = old != null && old.length == 4 && old[2] > 0 && old[3] > 0
-      ? old
+      ? (m == WindowMode.dashboard
+            // The visible frame inside that window rect.
+            ? Rect.fromLTWH(
+                old[0] + legacyDashboardBorder,
+                old[1],
+                old[2] - 2 * legacyDashboardBorder,
+                old[3] - legacyDashboardBorder,
+              )
+            : Rect.fromLTWH(old[0], old[1], old[2], old[3]))
       : null;
   final Size want;
   if (recent != null) {
@@ -127,8 +135,8 @@ Rect targetVisible(
   } else if (legacy != null) {
     // A window rect then: the widget's card is inset in it.
     want = m == WindowMode.widget
-        ? Size(legacy[2] * (1 - 2 * widgetInsetRatio), 0)
-        : Size(legacy[2], legacy[3]);
+        ? Size(legacy.width * (1 - 2 * widgetInsetRatio), 0)
+        : legacy.size;
   } else {
     want = m == WindowMode.widget ? Size.zero : dashboardSize;
   }
@@ -144,24 +152,24 @@ Rect targetVisible(
     final at = recent.rect.topLeft * (mon.dpi / recent.dpi);
     return fitVisible(mon.frame.topLeft + at, want, m, mon);
   }
-  if (legacy != null) {
-    final (i, at) = legacyPoint(Offset(legacy[0], legacy[1]), monitors);
-    final mon = monitors[i];
+  final at = legacy == null ? null : legacyOnPrimary(legacy, monitors);
+  if (legacy != null && at != null) {
+    final mon = monitors[primaryIndex(monitors)];
     final inset = m == WindowMode.widget
-        ? legacy[2] * widgetInsetRatio * mon.scale
+        ? legacy.width * widgetInsetRatio * mon.scale
         : 0.0;
     return fitVisible(at + Offset(inset, inset), want, m, mon);
   }
   final mon = monitors[primaryIndex(monitors)];
   final size = visibleLogicalSize(want, m) * mon.scale;
   final work = mon.work;
-  final at = m == WindowMode.widget
+  final place = m == WindowMode.widget
       ? Offset(
           work.right - size.width - 28 * mon.scale,
           work.bottom - size.height - 28 * mon.scale,
         )
       : work.center - Offset(size.width / 2, size.height / 2);
-  return fitVisible(at, want, m, mon);
+  return fitVisible(place, want, m, mon);
 }
 
 /// [layouts] with [mode]'s place [b] saved for the layout [key], that

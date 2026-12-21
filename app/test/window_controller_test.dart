@@ -165,19 +165,68 @@ void main() {
     });
   });
 
-  group('legacyPoint', () {
-    test('exact on the primary monitor', () {
-      final hi = monitor(const Rect.fromLTWH(0, 0, 3840, 2160), dpi: 144);
-      final (i, p) = legacyPoint(const Offset(100, 200), [hi]);
-      expect(i, 0);
-      expect(p, const Offset(150, 300));
+  group('legacyOnPrimary (bounds saved before 0.3.6)', () {
+    // nativeapi's logical space: exact on the primary monitor only.
+    final hi = monitor(const Rect.fromLTWH(0, 0, 3840, 2160), dpi: 144);
+    test('a rect on the primary monitor is exact', () {
+      expect(
+        legacyOnPrimary(const Rect.fromLTWH(100, 200, 300, 100), [hi]),
+        const Offset(150, 300),
+      );
     });
-    test('on a monitor beside it, from that monitor\'s corner', () {
-      final hi = monitor(const Rect.fromLTWH(0, 0, 3840, 2160), dpi: 144);
-      final side = monitor(const Rect.fromLTWH(3840, 0, 1440, 2560));
-      final (i, p) = legacyPoint(const Offset(2560 + 10, 20), [hi, side]);
-      expect(i, 1);
-      expect(p, const Offset(3850, 20));
+    // A 100% monitor left of a 150% primary: its estimated logical rect
+    // overlaps the primary's, so nothing off the primary is trusted.
+    final left = monitor(const Rect.fromLTWH(-1920, 0, 1920, 1080));
+    final above = monitor(const Rect.fromLTWH(0, -1440, 2560, 1440));
+    final side = monitor(const Rect.fromLTWH(3840, 0, 1440, 2560));
+    for (final (name, mons, r) in [
+      ('left', [left, hi], const Rect.fromLTWH(-1500, 100, 300, 100)),
+      ('above', [above, hi], const Rect.fromLTWH(100, -900, 300, 100)),
+      ('beside', [hi, side], const Rect.fromLTWH(2570, 20, 300, 100)),
+      ('across', [left, hi], const Rect.fromLTWH(-100, 100, 300, 100)),
+    ]) {
+      test('off the primary ($name): not trusted', () {
+        expect(legacyOnPrimary(r, mons), isNull);
+      });
+    }
+    test('on the primary beside a mixed-scale monitor on its left', () {
+      expect(
+        legacyOnPrimary(const Rect.fromLTWH(100, 200, 300, 100), [left, hi]),
+        const Offset(150, 300),
+      );
+    });
+  });
+
+  group('targetVisible from bounds saved before 0.3.6', () {
+    final hi = monitor(const Rect.fromLTWH(0, 0, 3840, 2160), dpi: 144);
+    final left = monitor(const Rect.fromLTWH(-1920, 0, 1920, 1080));
+    test('off the primary: the default place on the primary, at that '
+        'size', () {
+      const s = Settings(
+        bounds: {
+          'dashboard': [-1500, 100, 914, 567],
+        },
+      );
+      final key = layoutKeyOf([left, hi]);
+      final got = targetVisible(WindowMode.dashboard, [left, hi], key, s);
+      final def = targetVisible(
+        WindowMode.dashboard,
+        [left, hi],
+        key,
+        const Settings(),
+      );
+      expect(got.size, const Size(900 * 1.5, 560 * 1.5));
+      expect(got.center, def.center);
+    });
+    test('the dashboard\'s window rect then is turned into its visible '
+        'rect (no invisible borders)', () {
+      const s = Settings(
+        bounds: {
+          'dashboard': [100, 200, 914, 567],
+        },
+      );
+      final got = targetVisible(WindowMode.dashboard, [hi], 'k', s);
+      expect(got, const Rect.fromLTWH(161, 300, 1350, 840));
     });
   });
 

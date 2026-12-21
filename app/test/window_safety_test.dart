@@ -65,8 +65,10 @@ void main() {
       final i = monitorIndexFor(r, [left, primary]);
       expect(i, inInclusiveRange(0, 1));
     }
-    final (i, _) = legacyPoint(const Offset(1e200, 0), [left, primary]);
-    expect(i, inInclusiveRange(0, 1));
+    expect(
+      legacyOnPrimary(const Rect.fromLTWH(1e200, 0, 10, 10), [left, primary]),
+      isNull,
+    );
   });
 
   test('a placement that throws still ends in a visible window', () async {
