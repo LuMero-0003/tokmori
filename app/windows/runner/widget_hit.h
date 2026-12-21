@@ -121,6 +121,17 @@ inline RECT AspectSized(RECT r, WPARAM edge, double aspect, SIZE max) {
   return r;
 }
 
+// The widget's rect for a new display scale (WM_DPICHANGED, on a scale
+// change or a drag onto a monitor with another one): Windows' suggestion
+// [s] (the size scaled by the change, each side rounded on its own), back
+// in the widget's proportions ([aspect]) and never larger than [max]
+// (WidgetMaxTrack on the monitor it lands on, which can be smaller than
+// the scaled size). Its top left is kept.
+inline RECT DpiChangedWidgetRect(RECT s, double aspect, SIZE max) {
+  if (aspect <= 0) return s;
+  return AspectSized(s, WMSZ_BOTTOMRIGHT, aspect, max);
+}
+
 // How much of the widget's card stays inside a work area while it is
 // dragged or after the monitors change: a third of its width and half of
 // its height. Either end (Mori or the reset time) plus part of the rings

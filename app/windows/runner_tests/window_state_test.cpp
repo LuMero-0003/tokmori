@@ -343,3 +343,39 @@ int WidgetReachableTests() {
         "no monitors");
   return failures;
 }
+
+int WidgetDpiTests() {
+  int failures = 0;
+  auto check = [&](bool ok, const char* what) {
+    if (!ok) {
+      std::printf("FAIL widget_dpi: %s\n", what);
+      ++failures;
+    }
+  };
+  const double aspect = 320.0 / 120.0;
+  {
+    // 1280x480 at 100 % dragged (or rescaled) to a 1920x1080 monitor at
+    // 175 %: Windows suggests 2240x840, wider than the 1920x1032 work area.
+    const SIZE max = WidgetMaxTrack(2240, 840, 1920, 1032, aspect);
+    const RECT r =
+        DpiChangedWidgetRect(RECT{100, 50, 100 + 2240, 50 + 840}, aspect, max);
+    check(r.left == 100 && r.top == 50, "larger than the monitor: top left");
+    check(r.right - r.left == 1920 && r.bottom - r.top == 720,
+          "larger than the monitor: shrunk to 1920x720");
+  }
+  {
+    // 400x150 at 125 % to 150 %: 480x180, as suggested.
+    const SIZE max = WidgetMaxTrack(1920, 720, 2560, 1392, aspect);
+    const RECT r = DpiChangedWidgetRect(RECT{0, 0, 480, 180}, aspect, max);
+    check(r.right == 480 && r.bottom == 180, "fits: as suggested");
+  }
+  {
+    // Each side rounded on its own: back in proportion.
+    const SIZE max = WidgetMaxTrack(1920, 720, 2560, 1392, aspect);
+    const RECT r = DpiChangedWidgetRect(RECT{0, 0, 467, 174}, aspect, max);
+    const double h = (r.right - r.left) / aspect;
+    check(std::abs((r.bottom - r.top) - h) <= 0.5, "rounding: in proportion");
+    check(r.right == 467, "rounding: width kept");
+  }
+  return failures;
+}

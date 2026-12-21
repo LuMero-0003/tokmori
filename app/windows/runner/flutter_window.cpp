@@ -993,6 +993,34 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         }
         return 0;
       }
+      case WM_DPICHANGED: {
+        if (frame_mode_ != FrameMode::kWidget || aspect_ <= 0 ||
+            max_width_ <= 0 || max_height_ <= 0) {
+          break;
+        }
+        // Windows' suggested rect keeps the logical size, but nothing
+        // keeps it within the new monitor (a popup gets no min/max track
+        // clamp) or exactly in proportion: both are applied here.
+        const RECT* suggested = reinterpret_cast<const RECT*>(lparam);
+        const double s = LOWORD(wparam) / 96.0;
+        const LONG max_w = static_cast<LONG>(std::lround(max_width_ * s));
+        const LONG max_h = static_cast<LONG>(std::lround(max_height_ * s));
+        MONITORINFO mi{sizeof(mi)};
+        const bool work = ::GetMonitorInfoW(
+            ::MonitorFromRect(suggested, MONITOR_DEFAULTTONEAREST), &mi);
+        const SIZE max = WidgetMaxTrack(
+            max_w, max_h, work ? mi.rcWork.right - mi.rcWork.left : max_w,
+            work ? mi.rcWork.bottom - mi.rcWork.top : max_h, aspect_);
+        const RECT r = DpiChangedWidgetRect(*suggested, aspect_, max);
+        // The engine reads the new displays from this message too.
+        if (flutter_controller_) {
+          flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
+                                                        lparam);
+        }
+        ::SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left,
+                       r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+      }
       case WM_MOVING: {
         if (frame_mode_ != FrameMode::kWidget) break;
         // Dragged: never so far off the monitors that it cannot be

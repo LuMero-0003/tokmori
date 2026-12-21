@@ -1,4 +1,3 @@
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nativeapi/nativeapi.dart' as na;
@@ -163,6 +162,116 @@ void main() {
     t.desk.works = [_left];
     await t.c.place(WindowMode.widget);
     expect(t.w.rect, const Rect.fromLTWH(900, 700, 320, 120));
+  });
+
+  group('after the displays change', () {
+    test('a dashboard larger than the new resolution is shrunk into it, '
+        'never below its minimum', () async {
+      final t = make();
+      await t.c.place(WindowMode.dashboard);
+      await _settle();
+      await _moved(t.w, const Rect.fromLTWH(300, 200, 1400, 820));
+      await _settle();
+      // 1920x1080 -> 1280x720: Windows leaves the window as it was.
+      t.desk.works = [const Rect.fromLTWH(0, 0, 1280, 680)];
+      t.c.onDisplayChanged();
+      await _displaysSettled();
+      expect(t.w.rect, const Rect.fromLTWH(0, 0, 1280, 680));
+      // Saved size kept for its layout: back to it when the layout returns.
+      t.desk.works = [_left, _right];
+      t.c.onDisplayChanged();
+      await _displaysSettled();
+      expect(t.w.rect, const Rect.fromLTWH(300, 200, 1400, 820));
+    });
+
+    test('a widget hanging off a work area that changed is brought fully '
+        'inside, on the monitor it is on', () async {
+      final t = make();
+      await t.c.place(WindowMode.widget);
+      await _settle();
+      await _moved(t.w, const Rect.fromLTWH(4100, 1250, 400, 150));
+      await _settle();
+      // The right monitor's taskbar grows (same layout key).
+      t.desk.works = [_left, const Rect.fromLTWH(1920, 0, 2560, 1300)];
+      t.c.onDisplayChanged();
+      await _displaysSettled();
+      expect(t.w.rect, const Rect.fromLTWH(4080, 1150, 400, 150));
+    });
+
+    test(
+      'a widget on a layout it was never placed on keeps the size the '
+      'user chose, within its limits, at the place Windows gave it',
+      () async {
+        final t = make(
+          initial: const Settings(
+            bounds: {
+              'widget': [3000, 800, 480, 180],
+            },
+          ),
+        );
+        t.desk.works = [_left];
+        await t.c.place(WindowMode.widget);
+        await _settle();
+        // A scale change left it a little off its size and partly off screen.
+        t.w.rect = const Rect.fromLTWH(1700, 900, 479, 181);
+        t.desk.works = [const Rect.fromLTWH(0, 0, 1536, 832)];
+        t.c.onDisplayChanged();
+        await _displaysSettled();
+        expect(t.w.rect, const Rect.fromLTWH(1056, 652, 480, 180));
+      },
+    );
+
+    test('a window shown from the tray is brought inside first', () async {
+      final t = make();
+      await t.c.place(WindowMode.widget);
+      await _settle();
+      t.c.hide();
+      // Moved while hidden, onto a place now off the screens.
+      t.w.rect = const Rect.fromLTWH(5000, 300, 320, 120);
+      t.c.show();
+      expect(t.w.rect, const Rect.fromLTWH(4160, 300, 320, 120));
+    });
+
+    test('settleRect: the widget at its saved width, the dashboard at its '
+        'size unless the screen is smaller', () {
+      const area = Rect.fromLTWH(0, 0, 1000, 600);
+      expect(
+        settleRect(
+          const Rect.fromLTWH(10, 10, 300, 100),
+          const Size(5000, 10),
+          WindowMode.widget,
+          [area],
+        ),
+        Rect.fromLTWH(0, 10, 1000, 1000 / widgetAspect),
+      );
+      expect(
+        settleRect(
+          const Rect.fromLTWH(10, 10, 300, 100),
+          const Size(100, 10),
+          WindowMode.widget,
+          [area],
+        ).size,
+        widgetMinSize,
+      );
+      expect(
+        settleRect(
+          const Rect.fromLTWH(10, 10, 300, 100),
+          const Size(500, 300),
+          WindowMode.dashboard,
+          [area],
+        ),
+        Rect.fromLTWH(10, 10, dashboardMinSize.width, dashboardMinSize.height),
+      );
+      expect(
+        settleRect(
+          const Rect.fromLTWH(-3000, 0, 900, 560),
+          const Size(900, 560),
+          WindowMode.dashboard,
+          [const Rect.fromLTWH(0, 0, 600, 400)],
+        ),
+        const Rect.fromLTWH(0, 0, 600, 400),
+      );
+    });
   });
 
   group('layoutKeyOf', () {

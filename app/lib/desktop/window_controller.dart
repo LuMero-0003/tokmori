@@ -110,26 +110,7 @@ Rect resetWidgetRect(Rect current, Iterable<Rect> workAreas) {
     widgetSize.width,
     widgetSize.height,
   );
-  Rect? area;
-  var best = 0.0;
-  for (final a in workAreas) {
-    final o = a.intersect(current);
-    if (o.width <= 0 || o.height <= 0) continue;
-    if (o.width * o.height > best) {
-      best = o.width * o.height;
-      area = a;
-    }
-  }
-  if (area == null) {
-    var nearest = double.infinity;
-    for (final a in workAreas) {
-      final d = (a.center - current.center).distance;
-      if (d < nearest) {
-        nearest = d;
-        area = a;
-      }
-    }
-  }
+  final area = _areaFor(current, workAreas);
   if (area == null) return r;
   // Into that area first, so the fit below keeps it there (and shrinks it
   // only when the area is smaller than the widget).
@@ -140,6 +121,68 @@ Rect resetWidgetRect(Rect current, Iterable<Rect> workAreas) {
     r.height,
   );
   return fitToWorkAreas(moved, [area], keepAspect: true) ?? moved;
+}
+
+/// The work area [r] overlaps most, or the nearest one when it is on none
+/// (a monitor since removed); null without work areas.
+Rect? _areaFor(Rect r, Iterable<Rect> workAreas) {
+  Rect? area;
+  var best = 0.0;
+  for (final a in workAreas) {
+    final o = a.intersect(r);
+    if (o.width <= 0 || o.height <= 0) continue;
+    if (o.width * o.height > best) {
+      best = o.width * o.height;
+      area = a;
+    }
+  }
+  if (area != null) return area;
+  var nearest = double.infinity;
+  for (final a in workAreas) {
+    final d = (a.center - r.center).distance;
+    if (d < nearest) {
+      nearest = d;
+      area = a;
+    }
+  }
+  return area;
+}
+
+/// Where the window in mode [m], now at [current], goes after the
+/// displays changed (or when shown): at the size [want] the user chose,
+/// the widget's width within its limits in its proportions and the
+/// dashboard never below its minimum, both shrunk to the work area when
+/// it is smaller; fully inside the work area it is on (the one it
+/// overlaps most, or the nearest), its top left kept where it can be.
+Rect settleRect(
+  Rect current,
+  Size want,
+  WindowMode m,
+  Iterable<Rect> workAreas,
+) {
+  final Size size;
+  if (m == WindowMode.widget) {
+    final w = want.width.isFinite
+        ? want.width.clamp(widgetMinSize.width, widgetMaxSize.width).toDouble()
+        : widgetSize.width;
+    size = Size(w, w / widgetAspect);
+  } else {
+    size = Size(
+      math.max(want.width, dashboardMinSize.width),
+      math.max(want.height, dashboardMinSize.height),
+    );
+  }
+  final r = Rect.fromLTWH(current.left, current.top, size.width, size.height);
+  final area = _areaFor(r, workAreas);
+  if (area == null) return r;
+  final moved = Rect.fromLTWH(
+    r.left.clamp(area.left, math.max(area.left, area.right - r.width)),
+    r.top.clamp(area.top, math.max(area.top, area.bottom - r.height)),
+    r.width,
+    r.height,
+  );
+  return fitToWorkAreas(moved, [area], keepAspect: m == WindowMode.widget) ??
+      moved;
 }
 
 /// Whether the window is somewhere else than where a mode switch put it
@@ -423,6 +466,14 @@ class WindowController {
 
   void show() {
     _trayHidden = false;
+    final m = _mode;
+    if (m != null && !_window.isVisible && !_window.isMaximized) {
+      // The displays may have changed while it was hidden: never shown
+      // off them or larger than they are.
+      final now = _window.bounds.toRect();
+      final to = settleRect(now, now.size, m, _workAreas());
+      if (movedSince(to, now)) _window.bounds = to.toNative();
+    }
     if (_mode == WindowMode.widget) {
       _window.showInactive();
       final pin = readSettings().widgetPin;
@@ -574,13 +625,22 @@ class WindowController {
         return;
       }
       if (gen != _generation || _mode != m || _disposed) return;
-      final key = _layoutKey();
-      final saved = readSettings().layoutBounds[key]?[m.name];
-      if (saved == null) return;
-      final to = _fitSaved(saved, m);
-      if (to != null && movedSince(to, _window.bounds.toRect())) {
-        _window.bounds = to.toNative();
-      }
+      final s = readSettings();
+      final saved = s.layoutBounds[_layoutKey()]?[m.name];
+      final now = _window.bounds.toRect();
+      // Placed on this layout before: there. Otherwise where Windows put
+      // it, at the size the user last chose.
+      final from = saved != null
+          ? Rect.fromLTWH(saved[0], saved[1], saved[2], saved[3])
+          : now;
+      final chosen = s.bounds[m.name];
+      final want = saved != null
+          ? from.size
+          : chosen != null
+          ? Size(chosen[2], chosen[3])
+          : now.size;
+      final to = settleRect(from, want, m, _workAreas());
+      if (movedSince(to, now)) _window.bounds = to.toNative();
     } finally {
       if (gen == _generation && !_disposed) {
         _layout = _layoutKey();
