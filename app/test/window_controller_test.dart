@@ -183,12 +183,29 @@ void main() {
       ('left', [left, hi], const Rect.fromLTWH(-1500, 100, 300, 100)),
       ('above', [above, hi], const Rect.fromLTWH(100, -900, 300, 100)),
       ('beside', [hi, side], const Rect.fromLTWH(2570, 20, 300, 100)),
-      ('across', [left, hi], const Rect.fromLTWH(-100, 100, 300, 100)),
+      (
+        'across, mostly off',
+        [left, hi],
+        const Rect.fromLTWH(-250, 100, 300, 100),
+      ),
     ]) {
       test('off the primary ($name): not trusted', () {
         expect(legacyOnPrimary(r, mons), isNull);
       });
     }
+    test('a widget whose window (with its transparent margin) reaches a '
+        'hair past the primary\'s edge is still on it', () {
+      final hi2 = monitor(const Rect.fromLTWH(0, 0, 3840, 2160), dpi: 144);
+      const s = Settings(
+        bounds: {
+          'widget': [2021.3333, 1190.6667, 539.3333, 202.0],
+        },
+      );
+      final got = targetVisible(WindowMode.widget, [hi2], 'k', s);
+      // The card inside that window rect, as it was.
+      expect(got.left, closeTo(2021.3333 * 1.5 + 539.3333 * 1.5 / 80, 1.5));
+      expect(got.top, closeTo(1190.6667 * 1.5 + 539.3333 * 1.5 / 80, 1.5));
+    });
     test('on the primary beside a mixed-scale monitor on its left', () {
       expect(
         legacyOnPrimary(const Rect.fromLTWH(100, 200, 300, 100), [left, hi]),

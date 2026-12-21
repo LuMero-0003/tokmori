@@ -69,9 +69,9 @@ SavedPlace? recentPlace(
 /// A rect of the logical screen space windows had before 0.3.6
 /// (nativeapi's: the primary monitor at its physical origin, the others
 /// laid out by an estimate that can overlap it with mixed scales), as the
-/// physical point of its top left, when it lies on the primary monitor,
-/// the only part of that space that is exact. Null elsewhere: such a rect
-/// is not trusted.
+/// physical point of its top left, when its centre is on the primary
+/// monitor, the only part of that space that is exact (the window is
+/// then kept inside it). Null elsewhere: such a rect is not trusted.
 Offset? legacyOnPrimary(Rect r, List<MonitorInfo> monitors) {
   final m = monitors[primaryIndex(monitors)];
   final logical = Rect.fromLTWH(
@@ -80,10 +80,7 @@ Offset? legacyOnPrimary(Rect r, List<MonitorInfo> monitors) {
     m.frame.width / m.scale,
     m.frame.height / m.scale,
   );
-  if (!logical.inflate(0.5).contains(r.topLeft) ||
-      !logical.inflate(0.5).contains(r.bottomRight)) {
-    return null;
-  }
+  if (!logical.contains(r.center)) return null;
   return m.frame.topLeft + (r.topLeft - logical.topLeft) * m.scale;
 }
 
