@@ -74,4 +74,25 @@ void main() {
     expect(settings.layoutBounds, isEmpty);
     expect(settings.bounds, isEmpty);
   });
+
+  test('"창 위치 초기화" puts the window at its default place now, and '
+      'that placement is not saved', () async {
+    final desk = FakeDesk();
+    final t = makeController(desk);
+    addTearDown(t.c.dispose);
+    await shown(t.c, WindowMode.dashboard);
+    desk.userMoves(const Rect.fromLTWH(300, 180, 886, 553));
+    t.c.onUserPlaced(desk.userPlacement());
+    await settle();
+    await t.c.forgetPlaces();
+    await settle();
+    final def = targetVisible(
+      WindowMode.dashboard,
+      desk.monitors,
+      layoutKeyOf(desk.monitors),
+      const Settings(),
+    );
+    expect(desk.visibleRect, def);
+    expect(t.s().layoutBounds, isEmpty);
+  });
 }

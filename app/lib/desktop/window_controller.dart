@@ -549,8 +549,8 @@ class WindowController {
   }
 
   /// "창 위치 초기화": every saved place forgotten, including ones still
-  /// queued; the window stays where it is.
-  Future<void> forgetPlaces() {
+  /// queued, and the window put at its default place (not saved).
+  Future<void> forgetPlaces() async {
     ++_epoch;
     _writes = _writes.then((_) async {
       if (_disposed) return;
@@ -558,7 +558,12 @@ class WindowController {
         readSettings().copyWith(bounds: const {}, layoutBounds: const {}),
       );
     });
-    return flushBounds();
+    await flushBounds();
+    if (_disposed || _mode == null) return;
+    ++_generation;
+    _need = _Need.initial;
+    _retries = 0;
+    await _settle();
   }
 
   /// Waits for the places being written (before a mode switch and on
