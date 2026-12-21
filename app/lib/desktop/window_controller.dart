@@ -172,6 +172,49 @@ bool keepsBounds(
   required bool minimized,
 }) => !minimized && (m != WindowMode.dashboard || (!maximized && !arranged));
 
+/// One monitor as a display layout key sees it: its rect in the app's
+/// logical screen space, its scale factor, whether it is the primary.
+typedef MonitorShape = ({Rect frame, double scale, bool primary});
+
+/// A key for the arrangement of the monitors: how many there are, where
+/// they are, their sizes in physical pixels and their scale factors.
+/// Nothing that names a monitor or the PC. The same arrangement gives the
+/// same key in any order; another resolution, scale or arrangement (a
+/// monitor turned off, a laptop docked) another key. The work areas are
+/// not part of it: moving the taskbar keeps the layout.
+String layoutKeyOf(Iterable<MonitorShape> monitors) {
+  final list = monitors.toList()
+    ..sort((a, b) {
+      final x = a.frame.left.compareTo(b.frame.left);
+      return x != 0 ? x : a.frame.top.compareTo(b.frame.top);
+    });
+  return [
+    for (final m in list)
+      '${m.frame.left.round()},${m.frame.top.round()},'
+          '${(m.frame.width * m.scale).round()}x'
+          '${(m.frame.height * m.scale).round()}'
+          '@${(m.scale * 100).round()}${m.primary ? 'p' : ''}',
+  ].join(';');
+}
+
+/// [layouts] with [mode]'s rect [b] saved for the layout [key], that
+/// layout now the most recent (last); the oldest are dropped beyond
+/// [maxRememberedLayouts].
+Map<String, Map<String, List<double>>> rememberLayoutBounds(
+  Map<String, Map<String, List<double>>> layouts,
+  String key,
+  String mode,
+  List<double> b,
+) {
+  final next = {...layouts};
+  final own = {...?next.remove(key), mode: b};
+  next[key] = own;
+  while (next.length > maxRememberedLayouts) {
+    next.remove(next.keys.first);
+  }
+  return next;
+}
+
 /// The order in which the two pin flags are written. On Windows, clearing
 /// "always on bottom" also clears "topmost", so the flag being turned on
 /// must come last.
@@ -191,8 +234,10 @@ class WindowController {
     required this.onVisibilityChanged,
     Iterable<Rect> Function()? workAreas,
     Rect? Function()? primaryWorkArea,
+    String Function()? layoutKey,
   }) : _workAreas = workAreas ?? _displayWorkAreas,
-       _primaryArea = primaryWorkArea ?? _displayPrimaryWorkArea {
+       _primaryArea = primaryWorkArea ?? _displayPrimaryWorkArea,
+       _layoutKey = layoutKey ?? _displayLayoutKey {
     _listener = _window.addListener(_onEvent);
   }
 
@@ -201,10 +246,30 @@ class WindowController {
   ];
   static Rect? _displayPrimaryWorkArea() =>
       na.DisplayManager.instance.getPrimary()?.workArea.toRect();
+  static String _displayLayoutKey() => layoutKeyOf([
+    for (final d in na.DisplayManager.instance.getAll())
+      (
+        frame: Rect.fromLTWH(
+          d.position.x,
+          d.position.y,
+          d.size.width,
+          d.size.height,
+        ),
+        scale: d.scaleFactor,
+        primary: d.isPrimary,
+      ),
+  ]);
 
   /// The monitors' work areas and the primary's (tests pass their own).
   final Iterable<Rect> Function() _workAreas;
   final Rect? Function() _primaryArea;
+
+  /// The current display layout's key ([layoutKeyOf]).
+  final String Function() _layoutKey;
+
+  /// The layout the window was last placed on; a rect is saved for it
+  /// only while it is still the current one.
+  String? _layout;
 
   final Window _window;
   final NativeShell shell;
@@ -226,6 +291,12 @@ class WindowController {
   Timer? _transitionEnd;
   Timer? _saveBounds;
   WindowMode? _pendingSaveMode;
+
+  /// The displays changed: moves until the window is placed for the new
+  /// layout are Windows', not the user's, and are not saved.
+  bool _settling = false;
+  Timer? _relayoutTimer;
+  Timer? _settleEnd;
 
   FrameSpec? _frame;
 
@@ -267,6 +338,7 @@ class WindowController {
       // "visible" (no paused UI, no auto-install).
       if (_window.isVisible) _window.hide();
       final s = readSettings();
+      _layout = _layoutKey();
       final saved = _savedRect(s, m);
       // The runner owns the frame (styles, DWM attributes, hit testing,
       // size limits). nativeapi's frameless/transparent switches are not
@@ -400,7 +472,7 @@ class WindowController {
 
   void _scheduleBoundsSave() {
     final m = _mode;
-    if (_transitioning || m == null || _disposed) return;
+    if (_transitioning || _settling || m == null || _disposed) return;
     _saveBounds?.cancel();
     _pendingSaveMode = m;
     final gen = _generation;
@@ -452,21 +524,84 @@ class WindowController {
     )) {
       return;
     }
+    final layout = _layoutKey();
+    if (_settling) return;
+    if (layout != _layout) {
+      // The displays changed under the window (a monitor turned off, a new
+      // resolution or scale): Windows moved it, the user did not. Nothing
+      // is saved; it is placed for the new layout.
+      onDisplayChanged();
+      return;
+    }
     final r = _window.bounds.toRect();
+    final b = [r.left, r.top, r.width, r.height];
     final s = readSettings();
     await writeSettings(
       s.copyWith(
-        bounds: {
-          ...s.bounds,
-          m.name: [r.left, r.top, r.width, r.height],
-        },
+        bounds: {...s.bounds, m.name: b},
+        layoutBounds: rememberLayoutBounds(s.layoutBounds, layout, m.name, b),
       ),
     );
   }
 
+  /// The runner reports a change of the displays (monitors, resolution,
+  /// scale, work area). Once they settle the window goes back to where
+  /// the user put it on this layout, if it was ever placed on it.
+  void onDisplayChanged() {
+    if (_disposed) return;
+    _saveBounds?.cancel();
+    _saveBounds = null;
+    _pendingSaveMode = null;
+    _settling = true;
+    _settleEnd?.cancel();
+    _relayoutTimer?.cancel();
+    _relayoutTimer = Timer(
+      const Duration(milliseconds: 500),
+      () => unawaited(_relayout()),
+    );
+  }
+
+  Future<void> _relayout() async {
+    final m = _mode;
+    if (m == null || _disposed) return;
+    final gen = _generation;
+    try {
+      // A maximized or snapped dashboard is Windows' to arrange.
+      if (m == WindowMode.dashboard &&
+          (_window.isMaximized ||
+              _window.isMinimized ||
+              await shell.windowArranged())) {
+        return;
+      }
+      if (gen != _generation || _mode != m || _disposed) return;
+      final key = _layoutKey();
+      final saved = readSettings().layoutBounds[key]?[m.name];
+      if (saved == null) return;
+      final to = _fitSaved(saved, m);
+      if (to != null && movedSince(to, _window.bounds.toRect())) {
+        _window.bounds = to.toNative();
+      }
+    } finally {
+      if (gen == _generation && !_disposed) {
+        _layout = _layoutKey();
+        // The move just made is not the user's either.
+        _settleEnd?.cancel();
+        _settleEnd = Timer(const Duration(milliseconds: 600), () {
+          _settling = false;
+        });
+      }
+    }
+  }
+
   Rect? _savedRect(Settings s, WindowMode m) {
-    final b = s.bounds[m.name];
+    final b = s.layoutBounds[_layout]?[m.name] ?? s.bounds[m.name];
     if (b == null) return null;
+    return _fitSaved(b, m);
+  }
+
+  /// Saved bounds [b] of mode [m], in its size limits and inside a work
+  /// area; null when on none.
+  Rect? _fitSaved(List<double> b, WindowMode m) {
     final size = m == WindowMode.widget
         ? widgetSizeFrom(b)
         : Size(
@@ -508,6 +643,8 @@ class WindowController {
     _disposed = true;
     _saveBounds?.cancel();
     _transitionEnd?.cancel();
+    _relayoutTimer?.cancel();
+    _settleEnd?.cancel();
     _window.removeListener(_listener);
     maximized.dispose();
   }

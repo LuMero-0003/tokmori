@@ -117,6 +117,10 @@ class FlutterWindow : public Win32Window {
   bool reduce_motion_ = false;
   // Last maximized state sent to Dart ("maximizedChanged").
   bool maximized_ = false;
+  // Inside a move or resize loop (WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE): a
+  // DPI change then is the user's drag onto another monitor, not a change
+  // of the displays.
+  bool in_size_move_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

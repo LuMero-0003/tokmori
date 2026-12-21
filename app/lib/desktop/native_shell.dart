@@ -29,6 +29,7 @@ class NativeShell {
     void Function(bool reduce)? onReduceMotionChanged,
     void Function(bool maximized)? onMaximizedChanged,
     void Function(CaptionButtonState state)? onMaxButton,
+    void Function()? onDisplayChanged,
   }) {
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
@@ -46,6 +47,8 @@ class NativeShell {
           onReduceMotionChanged?.call(call.arguments == true);
         case 'maximizedChanged':
           onMaximizedChanged?.call(call.arguments == true);
+        case 'displayChanged':
+          onDisplayChanged?.call();
         case 'maxButton':
           onMaxButton?.call(switch (call.arguments) {
             'hover' => CaptionButtonState.hover,

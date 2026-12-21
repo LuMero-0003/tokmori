@@ -40,8 +40,15 @@ class Settings {
   final Set<ProviderId> enabled;
   final WindowMode lastMode;
 
-  /// Per mode name: `[x, y, w, h]` in logical pixels.
+  /// Per mode name: `[x, y, w, h]` in logical pixels, where the user last
+  /// put the window on any display layout. A layout not in [layoutBounds]
+  /// starts from these.
   final Map<String, List<double>> bounds;
+
+  /// Per display layout ([layoutKeyOf] in window_controller.dart), per
+  /// mode name: `[x, y, w, h]` in logical pixels, chosen on that layout.
+  /// At most [maxRememberedLayouts], the most recently used last.
+  final Map<String, Map<String, List<double>>> layoutBounds;
   final UpdatePolicy updatePolicy;
 
   /// Last release version the user chose to skip in notify-only mode.
@@ -83,6 +90,7 @@ class Settings {
     },
     this.lastMode = WindowMode.dashboard,
     this.bounds = const {},
+    this.layoutBounds = const {},
     this.updatePolicy = UpdatePolicy.auto,
     this.skippedVersion,
     this.closeToWidget = true,
@@ -106,6 +114,7 @@ class Settings {
     Set<ProviderId>? enabled,
     WindowMode? lastMode,
     Map<String, List<double>>? bounds,
+    Map<String, Map<String, List<double>>>? layoutBounds,
     UpdatePolicy? updatePolicy,
     Object? skippedVersion = _unset,
     bool? closeToWidget,
@@ -127,6 +136,7 @@ class Settings {
     enabled: enabled ?? this.enabled,
     lastMode: lastMode ?? this.lastMode,
     bounds: bounds ?? this.bounds,
+    layoutBounds: layoutBounds ?? this.layoutBounds,
     updatePolicy: updatePolicy ?? this.updatePolicy,
     skippedVersion: identical(skippedVersion, _unset)
         ? this.skippedVersion
@@ -158,6 +168,7 @@ class Settings {
     'enabled': [for (final id in visibleProviders) id.name],
     'lastMode': lastMode.name,
     'bounds': bounds,
+    'layoutBounds': layoutBounds,
     'updatePolicy': updatePolicy.name,
     if (skippedVersion != null) 'skippedVersion': skippedVersion,
     'closeToWidget': closeToWidget,
@@ -189,15 +200,22 @@ class Settings {
                 ProviderId.values.asNameMap()[e]!,
           }
         : {...d.enabled};
-    final rawBounds = json['bounds'];
-    final bounds = <String, List<double>>{};
-    if (rawBounds is Map) {
-      for (final e in rawBounds.entries) {
-        final v = e.value;
-        if (e.key is! String || v is! List || v.length != 4) continue;
-        if (!v.every((n) => n is num && n.isFinite)) continue;
-        bounds[e.key as String] = [for (final n in v) (n as num).toDouble()];
+    final bounds = _readBounds(json['bounds']);
+    final rawLayouts = json['layoutBounds'];
+    final layoutBounds = <String, Map<String, List<double>>>{};
+    if (rawLayouts is Map) {
+      for (final e in rawLayouts.entries) {
+        final key = e.key;
+        if (key is! String || key.isEmpty || key.length > maxLayoutKeyLength) {
+          continue;
+        }
+        final b = _readBounds(e.value);
+        if (b.isNotEmpty) layoutBounds[key] = b;
       }
+    }
+    // The most recent ones, should a file hold more.
+    while (layoutBounds.length > maxRememberedLayouts) {
+      layoutBounds.remove(layoutBounds.keys.first);
     }
     final skipped = json['skippedVersion'];
     final consent = flag(json['deepseekConsent'], d.deepseekConsent);
@@ -225,6 +243,7 @@ class Settings {
       enabled: enabled,
       lastMode: pick(WindowMode.values, json['lastMode'], d.lastMode),
       bounds: bounds,
+      layoutBounds: layoutBounds,
       updatePolicy: pick(
         UpdatePolicy.values,
         json['updatePolicy'],
@@ -260,6 +279,7 @@ class Settings {
       other.enabled.containsAll(enabled) &&
       other.lastMode == lastMode &&
       _boundsEq(other.bounds, bounds) &&
+      _layoutsEq(other.layoutBounds, layoutBounds) &&
       other.updatePolicy == updatePolicy &&
       other.skippedVersion == skippedVersion &&
       other.closeToWidget == closeToWidget &&
@@ -282,8 +302,11 @@ class Settings {
     showRemaining,
     Object.hashAllUnordered(enabled),
     lastMode,
-    Object.hashAllUnordered(
-      bounds.entries.map((e) => Object.hash(e.key, Object.hashAll(e.value))),
+    Object.hash(
+      Object.hashAllUnordered(
+        bounds.entries.map((e) => Object.hash(e.key, Object.hashAll(e.value))),
+      ),
+      Object.hashAll(layoutBounds.keys),
     ),
     updatePolicy,
     skippedVersion,
@@ -386,6 +409,39 @@ bool _listEq<T>(List<T> a, List<T> b) {
   if (a.length != b.length) return false;
   for (var i = 0; i < a.length; i++) {
     if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+/// How many display layouts keep their own window places.
+const maxRememberedLayouts = 8;
+
+/// Longer layout keys in a file are not read (a key describes a few
+/// monitors in well under this).
+const maxLayoutKeyLength = 400;
+
+/// `{mode: [x, y, w, h]}`, only well-formed entries.
+Map<String, List<double>> _readBounds(Object? raw) {
+  final bounds = <String, List<double>>{};
+  if (raw is! Map) return bounds;
+  for (final e in raw.entries) {
+    final v = e.value;
+    if (e.key is! String || v is! List || v.length != 4) continue;
+    if (!v.every((n) => n is num && n.isFinite)) continue;
+    bounds[e.key as String] = [for (final n in v) (n as num).toDouble()];
+  }
+  return bounds;
+}
+
+/// Equal entries in the same order (the order is the layouts' recency).
+bool _layoutsEq(
+  Map<String, Map<String, List<double>>> a,
+  Map<String, Map<String, List<double>>> b,
+) {
+  if (a.length != b.length) return false;
+  final ak = a.keys.toList(), bk = b.keys.toList();
+  for (var i = 0; i < ak.length; i++) {
+    if (ak[i] != bk[i] || !_boundsEq(a[ak[i]]!, b[bk[i]]!)) return false;
   }
   return true;
 }

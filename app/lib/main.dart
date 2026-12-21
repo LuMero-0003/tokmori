@@ -223,6 +223,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
           ref.read(reduceMotionProvider.notifier).set(v),
       onMaximizedChanged: (v) => _window?.onMaximizedChanged(v),
       onMaxButton: (s) => _window?.maxButton.value = s,
+      onDisplayChanged: () => _window?.onDisplayChanged(),
     );
     final reduce = await _shell.reduceMotion();
     if (!mounted) return;

@@ -12,13 +12,17 @@ import 'package:tokmori_core/tokmori_core.dart';
 import 'support/fixtures.dart';
 
 void main() {
-  Future<SharedPreferences> pumpSettings(WidgetTester t, Size size) async {
+  Future<SharedPreferences> pumpSettings(
+    WidgetTester t,
+    Size size, {
+    Settings initial = const Settings(),
+  }) async {
     t.view.physicalSize = size;
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
-    await writeSettings(prefs, const Settings());
+    await writeSettings(prefs, initial);
     final snaps = allSnaps();
     final collectors = <UsageCollector>[
       for (final s in snaps.values) FakeCollector(s),
@@ -93,5 +97,25 @@ void main() {
     await t.tap(find.text('항상 위'));
     await t.pumpAndSettle();
     expect(readSettings(prefs).widgetPin, WidgetPin.alwaysOnTop);
+  });
+
+  testWidgets('창 위치 초기화 forgets the places on every display layout', (t) async {
+    final prefs = await pumpSettings(
+      t,
+      const Size(900, 3000),
+      initial: const Settings(
+        layoutBounds: {
+          'one': {
+            'widget': [10, 20, 320, 120],
+          },
+        },
+      ),
+    );
+    final reset = find.widgetWithText(OutlinedButton, '창 위치 초기화');
+    expect(t.widget<OutlinedButton>(reset).onPressed, isNotNull);
+    await t.tap(reset);
+    await t.pumpAndSettle();
+    expect(readSettings(prefs).layoutBounds, isEmpty);
+    expect(readSettings(prefs).bounds, isEmpty);
   });
 }

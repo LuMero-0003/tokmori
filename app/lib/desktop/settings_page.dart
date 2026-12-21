@@ -313,9 +313,14 @@ class SettingsPage extends ConsumerWidget {
                       child: const Text('위젯 모드로 전환'),
                     ),
                   OutlinedButton(
-                    onPressed: s.bounds.isEmpty
+                    onPressed: s.bounds.isEmpty && s.layoutBounds.isEmpty
                         ? null
-                        : () => change((s) => s.copyWith(bounds: const {})),
+                        : () => change(
+                            (s) => s.copyWith(
+                              bounds: const {},
+                              layoutBounds: const {},
+                            ),
+                          ),
                     child: const Text('창 위치 초기화'),
                   ),
                 ],

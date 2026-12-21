@@ -773,11 +773,17 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
     return 0;
   }
+  if (message == WM_ENTERSIZEMOVE) in_size_move_ = true;
+  if (message == WM_EXITSIZEMOVE) in_size_move_ = false;
   if (message == WM_DISPLAYCHANGE ||
-      (message == WM_SETTINGCHANGE && wparam == SPI_SETWORKAREA)) {
-    // A monitor removed or rearranged, a resolution or taskbar change:
-    // checked once the new layout is in place.
+      (message == WM_SETTINGCHANGE && wparam == SPI_SETWORKAREA) ||
+      (message == WM_DPICHANGED && !in_size_move_)) {
+    // A monitor removed or rearranged, a resolution, scale or taskbar
+    // change: checked once the new layout is in place. Dart places the
+    // window for the new layout and does not save the moves Windows
+    // makes meanwhile.
     ::PostMessageW(hwnd, kKeepReachableMessage, 0, 0);
+    if (channel_) channel_->InvokeMethod("displayChanged", nullptr);
   }
   if (message == WM_EXITSIZEMOVE && frame_mode_ == FrameMode::kWidget) {
     // A resize keeps the opposite edge where it was, which may be off the
