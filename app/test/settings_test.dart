@@ -32,6 +32,7 @@ void main() {
     expect(s.closeToWidget, isTrue);
     expect(s.statsEnabled, isTrue);
     expect(s.diagnosticsExpanded, isFalse);
+    expect(s.widgetPeriod, WidgetPeriod.fiveHour);
   });
 
   test('round-trips through JSON', () {
@@ -55,9 +56,11 @@ void main() {
       closeToWidget: false,
       statsEnabled: false,
       diagnosticsExpanded: true,
+      widgetPeriod: WidgetPeriod.weekly,
     );
     expect(Settings.fromJson(s.toJson()), s);
     expect(s, isNot(s.copyWith(diagnosticsExpanded: false)));
+    expect(s, isNot(s.copyWith(widgetPeriod: WidgetPeriod.fiveHour)));
     expect(s, isNot(s.copyWith(closeToWidget: true)));
     expect(s, isNot(s.copyWith(statsEnabled: true)));
   });

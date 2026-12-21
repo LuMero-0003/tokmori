@@ -13,6 +13,9 @@ enum WidgetPin { desktop, alwaysOnTop }
 
 enum UpdatePolicy { auto, notifyOnly }
 
+/// Which limit the widget's rings and reset clock show.
+enum WidgetPeriod { fiveHour, weekly }
+
 const allowedPollMinutes = [1, 5, 15];
 const settingsKey = 'settings.v1';
 
@@ -81,6 +84,9 @@ class Settings {
   /// Settings' "진단" section is unfolded.
   final bool diagnosticsExpanded;
 
+  /// The widget shows the 5-hour or the weekly limits.
+  final WidgetPeriod widgetPeriod;
+
   const Settings({
     this.pollMinutes = 5,
     this.thresholds = const [80, 95],
@@ -109,6 +115,7 @@ class Settings {
     this.deepseekConsent = false,
     this.deepseekHintDismissed = false,
     this.diagnosticsExpanded = false,
+    this.widgetPeriod = WidgetPeriod.fiveHour,
   });
 
   Settings copyWith({
@@ -135,6 +142,7 @@ class Settings {
     bool? deepseekConsent,
     bool? deepseekHintDismissed,
     bool? diagnosticsExpanded,
+    WidgetPeriod? widgetPeriod,
   }) => Settings(
     pollMinutes: pollMinutes ?? this.pollMinutes,
     thresholds: thresholds ?? this.thresholds,
@@ -161,6 +169,7 @@ class Settings {
     deepseekConsent: deepseekConsent ?? this.deepseekConsent,
     deepseekHintDismissed: deepseekHintDismissed ?? this.deepseekHintDismissed,
     diagnosticsExpanded: diagnosticsExpanded ?? this.diagnosticsExpanded,
+    widgetPeriod: widgetPeriod ?? this.widgetPeriod,
   );
 
   /// Providers to show, in the fixed display order.
@@ -193,6 +202,7 @@ class Settings {
     'deepseekConsent': deepseekConsent,
     'deepseekHintDismissed': deepseekHintDismissed,
     'diagnosticsExpanded': diagnosticsExpanded,
+    'widgetPeriod': widgetPeriod.name,
   };
 
   factory Settings.fromJson(Map<String, dynamic> json) {
@@ -282,6 +292,11 @@ class Settings {
         json['diagnosticsExpanded'],
         d.diagnosticsExpanded,
       ),
+      widgetPeriod: pick(
+        WidgetPeriod.values,
+        json['widgetPeriod'],
+        d.widgetPeriod,
+      ),
     );
   }
 
@@ -311,7 +326,8 @@ class Settings {
       other.providersChecked == providersChecked &&
       other.deepseekConsent == deepseekConsent &&
       other.deepseekHintDismissed == deepseekHintDismissed &&
-      other.diagnosticsExpanded == diagnosticsExpanded;
+      other.diagnosticsExpanded == diagnosticsExpanded &&
+      other.widgetPeriod == widgetPeriod;
 
   @override
   int get hashCode => Object.hash(
@@ -340,7 +356,7 @@ class Settings {
     statsEnabled,
     providersChecked,
     deepseekConsent,
-    Object.hash(deepseekHintDismissed, diagnosticsExpanded),
+    Object.hash(deepseekHintDismissed, diagnosticsExpanded, widgetPeriod),
   );
 }
 

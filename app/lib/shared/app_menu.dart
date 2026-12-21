@@ -21,7 +21,8 @@ enum MenuAction {
   installUpdate(10),
   switchToWidget(11),
   openStats(12),
-  openSettings(13);
+  openSettings(13),
+  showWeekly(14);
 
   const MenuAction(this.id);
   final int id;
@@ -140,9 +141,16 @@ MenuEntry _mute(MenuContext c) => MenuEntry(
   checked: c.muted,
 );
 
-/// 바탕화면에 붙이기 / 항상 위 (one of them is always checked), 위치 고정,
-/// 크기 초기화 (not while the position is locked).
+/// 주간 사용량 보기 (the widget's 5시간 / 주간 view), 바탕화면에 붙이기 /
+/// 항상 위 (one of them is always checked), 위치 고정, 크기 초기화 (not
+/// while the position is locked).
 List<MenuEntry> _widgetGroup(MenuContext c) => [
+  MenuEntry(
+    MenuAction.showWeekly,
+    '주간 사용량 보기',
+    icon: 0xE787,
+    checked: c.settings.widgetPeriod == WidgetPeriod.weekly,
+  ),
   MenuEntry(
     MenuAction.pinDesktop,
     '바탕화면에 붙이기',
@@ -175,6 +183,7 @@ List<MenuEntry> _widgetGroup(MenuContext c) => [
 typedef MenuChoice = ({MenuAction action, bool? turnOn});
 
 const _widgetOnly = {
+  MenuAction.showWeekly,
   MenuAction.pinDesktop,
   MenuAction.pinTop,
   MenuAction.lockPosition,
@@ -201,6 +210,10 @@ MenuChoice? menuChoice(MenuAction action, MenuContext shown, MenuContext now) {
     MenuAction.showRemaining => (
       action: action,
       turnOn: !shown.settings.showRemaining,
+    ),
+    MenuAction.showWeekly => (
+      action: action,
+      turnOn: shown.settings.widgetPeriod != WidgetPeriod.weekly,
     ),
     MenuAction.resetSize when now.settings.widgetLocked => null,
     MenuAction.openStats when !now.settings.statsEnabled => null,

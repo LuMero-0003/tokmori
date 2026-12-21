@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tokmori/shared/provider_meta.dart';
 import 'package:tokmori/app_state.dart';
 import 'package:tokmori/desktop/widget_page.dart';
+import 'package:tokmori/settings.dart' show WidgetPeriod;
 import 'package:tokmori/shared/refresh_glyph.dart';
 import 'package:tokmori/shared/theme.dart';
 import 'package:tokmori/shared/usage_ring.dart';
@@ -24,6 +25,7 @@ Future<void> pumpWidgetPage(
   VoidCallback? onDragStart,
   double textScale = 1,
   double dpr = 1,
+  WidgetPeriod period = WidgetPeriod.fiveHour,
 }) async {
   t.view.physicalSize = size * dpr;
   t.view.devicePixelRatio = dpr;
@@ -40,6 +42,7 @@ Future<void> pumpWidgetPage(
         theme: tokTheme(Brightness.light),
         home: WidgetPage(
           providers: providers,
+          period: period,
           onRingTap: onRingTap,
           onResetTap: onResetTap,
           onDoubleTap: onDoubleTap,
@@ -87,7 +90,9 @@ void main() {
     expect(find.text('G'), findsOneWidget);
     expect(find.text('42%'), findsOneWidget);
     expect(find.text('87%'), findsOneWidget);
-    expect(find.text('20%'), findsOneWidget);
+    // The 5시간 view: Antigravity has a weekly limit only.
+    expect(find.text('20%'), findsNothing);
+    expect(find.text('—'), findsOneWidget);
     // The reset clock shows the time only, and whose reset it is.
     expect(find.text('리셋'), findsNothing);
     expect(find.text('35분'), findsOneWidget);
@@ -102,8 +107,8 @@ void main() {
     );
     expect(find.text('X'), findsNothing);
     expect(find.text('87%'), findsNothing);
-    // Without Codex the soonest window at 50 %+ is Claude's weekly.
-    expect(find.text('3일 8시간'), findsOneWidget);
+    // Without Codex no 5-hour window is at 50 %+: the soonest one.
+    expect(find.text('2시간 10분'), findsOneWidget);
   });
 
   group('clicks', () {
@@ -292,6 +297,7 @@ void main() {
       snaps,
       providers: const [ProviderId.antigravity],
       size: const Size(240, 90),
+      period: WidgetPeriod.weekly,
     );
     expect(t.takeException(), isNull);
     final clock = t.getRect(find.byKey(const ValueKey('widget-reset')));
@@ -310,8 +316,22 @@ void main() {
           ProviderId.codex: codexSnap(fiveHour: 100, week: 100),
           ProviderId.antigravity: agySnap(week: 100),
         };
-        await pumpWidgetPage(t, full, size: size, textScale: scale);
+        await pumpWidgetPage(
+          t,
+          full,
+          size: size,
+          textScale: scale,
+          period: WidgetPeriod.weekly,
+        );
         expect(t.takeException(), isNull);
+        // The 주간 label stays above the circles.
+        final label = t.getRect(find.text('주간'));
+        for (final r in find.byKey(const ValueKey('ring-circle')).evaluate()) {
+          expect(
+            label.bottom,
+            lessThanOrEqualTo(t.getRect(find.byWidget(r.widget)).top + 0.01),
+          );
+        }
         final rings = find.byType(UsageRing);
         final numbers = find.text('100%');
         expect(numbers, findsNWidgets(3));

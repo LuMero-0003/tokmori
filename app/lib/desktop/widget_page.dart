@@ -6,18 +6,27 @@ import '../app_state.dart';
 import '../shared/motion.dart';
 import '../shared/provider_meta.dart';
 import '../shared/refresh_glyph.dart';
+import '../settings.dart' show WidgetPeriod;
 import '../shared/theme.dart';
 import '../shared/usage_motion.dart';
+import '../shared/usage_period.dart';
 import '../shared/usage_ring.dart';
 import 'window_controller.dart' show widgetSize;
 
-/// The reset the widget shows: the soonest among windows at 50 % or more,
-/// else the soonest overall; null when no window has a reset time.
+/// The reset the widget shows: among reset times still ahead at [now], the
+/// soonest of windows at 50 % or more, else the soonest overall (review
+/// A5: one already past is never picked over them); only when every one
+/// has passed, the soonest of those ("갱신 대기"). Null when no window has
+/// a reset time.
 ({ProviderSnapshot owner, DateTime at})? widgetReset(
   Iterable<ProviderSnapshot> snaps,
+  DateTime now,
 ) {
   ({ProviderSnapshot owner, DateTime at})? hot;
   ({ProviderSnapshot owner, DateTime at})? any;
+  ({ProviderSnapshot owner, DateTime at})? past;
+  bool sooner(DateTime r, ({ProviderSnapshot owner, DateTime at})? than) =>
+      than == null || r.isBefore(than.at);
   for (final s in snaps) {
     if (s.status != SnapshotStatus.ok && s.status != SnapshotStatus.stale) {
       continue;
@@ -25,18 +34,20 @@ import 'window_controller.dart' show widgetSize;
     for (final w in s.windows) {
       final r = w.resetAt;
       if (r == null) continue;
-      if (any == null || r.isBefore(any.at)) any = (owner: s, at: r);
-      if (w.usedPercent >= 50 && (hot == null || r.isBefore(hot.at))) {
-        hot = (owner: s, at: r);
+      if (!r.isAfter(now)) {
+        if (sooner(r, past)) past = (owner: s, at: r);
+        continue;
       }
+      if (sooner(r, any)) any = (owner: s, at: r);
+      if (w.usedPercent >= 50 && sooner(r, hot)) hot = (owner: s, at: r);
     }
   }
-  return hot ?? any;
+  return hot ?? any ?? past;
 }
 
 /// "리셋 35분" for [widgetReset]; "" when there is none.
 String widgetCountdown(Iterable<ProviderSnapshot> snaps, DateTime now) {
-  final pick = widgetReset(snaps);
+  final pick = widgetReset(snaps, now);
   if (pick == null) return '';
   final text = formatCountdown(pick.at, now);
   return text == resetSoonText || text == resetPassedText ? text : '리셋 $text';
@@ -81,6 +92,8 @@ class WidgetPage extends ConsumerStatefulWidget {
     super.key,
     this.providers = limitProviderIds,
     this.showRemaining = false,
+    this.period = WidgetPeriod.fiveHour,
+    this.onPeriodTap,
     this.mori,
     this.onDoubleTap,
     this.onSecondaryTap,
@@ -93,6 +106,12 @@ class WidgetPage extends ConsumerStatefulWidget {
 
   final List<ProviderId> providers;
   final bool showRemaining;
+
+  /// The rings and the reset clock show only limits of this length.
+  final WidgetPeriod period;
+
+  /// Click on the "5시간" / "주간" label over the rings (switches [period]).
+  final VoidCallback? onPeriodTap;
 
   /// Mori's slot on the left; omitted when Mori is off.
   final Widget? mori;
@@ -124,13 +143,17 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
     final now = ref.watch(nowProvider).toUtc();
-    final snaps = ref.watch(snapshotsProvider).value ?? const {};
+    final all = ref.watch(snapshotsProvider).value ?? const {};
+    // Only the windows of the viewed period, everywhere below.
+    final snaps = {
+      for (final e in all.entries) e.key: periodView(e.value, widget.period),
+    };
     final busy = ref.watch(refreshingProvider);
     final visible = [
       for (final id in widget.providers)
         if (snaps[id] != null) snaps[id]!,
     ];
-    final reset = widgetReset(visible);
+    final reset = widgetReset(visible, now);
     final cached = reset != null && reset.owner.status != SnapshotStatus.ok;
     final n = widget.providers.length;
     final slotW = n >= 5
@@ -267,6 +290,13 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
                         key: ValueKey(widget.providers[i]),
                         provider: widget.providers[i],
                         snapshot: snaps[widget.providers[i]],
+                        missing:
+                            _missing(
+                              all[widget.providers[i]],
+                              snaps[widget.providers[i]],
+                            )
+                            ? '${periodLabel(widget.period)} 한도 없음'
+                            : null,
                         showRemaining: widget.showRemaining,
                         now: now,
                         fillDelay: Motion.step * i,
@@ -323,6 +353,29 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
               ],
             ),
             rings,
+            // "5시간" / "주간" over the rings, on the line of the provider
+            // name over the clock: a column as tall as the clock's, its
+            // first line in the same style.
+            if (n > 0)
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _PeriodLabel(
+                    period: widget.period,
+                    onTap: widget.onPeriodTap,
+                    style: smallStyle,
+                    hoverStyle: smallStyle.copyWith(color: palette.text),
+                    hoverColor: palette.track,
+                  ),
+                  const SizedBox(
+                    height:
+                        WidgetLayout.clockLabel -
+                        _PeriodLabel.height +
+                        WidgetLayout.ring +
+                        WidgetLayout.clockLabel,
+                  ),
+                ],
+              ),
             if (widget.updateVersion != null)
               Positioned(
                 top: 0,
@@ -396,6 +449,131 @@ class _WidgetPageState extends ConsumerState<WidgetPage> {
   }
 }
 
+/// [all] has values the period's view [shown] leaves out entirely.
+bool _missing(ProviderSnapshot? all, ProviderSnapshot? shown) =>
+    all != null &&
+    shown != null &&
+    all.windows.isNotEmpty &&
+    shown.windows.isEmpty &&
+    shown.balances.isEmpty;
+
+/// The widget's "5시간" / "주간" label: a button that switches the view
+/// (click, Enter or Space), with a hover and focus state. A drag that
+/// starts on it does not move the window.
+class _PeriodLabel extends StatefulWidget {
+  const _PeriodLabel({
+    required this.period,
+    required this.onTap,
+    required this.style,
+    required this.hoverStyle,
+    required this.hoverColor,
+  });
+
+  /// The text line (13, as the provider name over the clock) and the gap
+  /// below it, which is part of the click target.
+  static const height = 13.0;
+  static const width = 56.0;
+
+  final WidgetPeriod period;
+  final VoidCallback? onTap;
+  final TextStyle style;
+  final TextStyle hoverStyle;
+  final Color hoverColor;
+
+  @override
+  State<_PeriodLabel> createState() => _PeriodLabelState();
+}
+
+class _PeriodLabelState extends State<_PeriodLabel> {
+  bool _hover = false;
+  bool _focus = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final onTap = widget.onTap;
+    final label = periodLabel(widget.period);
+    final other = widget.period == WidgetPeriod.weekly ? '5시간 보기' : '주간 보기';
+    final lit = onTap != null && (_hover || _focus);
+    final style = lit ? widget.hoverStyle : widget.style;
+    final text = AnimatedSwitcher(
+      duration: Motion.of(context, Motion.base),
+      switchInCurve: Motion.blend,
+      switchOutCurve: Motion.blend,
+      child: SizedBox(
+        key: ValueKey(widget.period),
+        height: _PeriodLabel.height,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(label, maxLines: 1, softWrap: false, style: style),
+        ),
+      ),
+    );
+    final box = SizedBox(
+      width: _PeriodLabel.width,
+      height: _PeriodLabel.height,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.center,
+        children: [
+          if (lit)
+            Positioned(
+              left: 6,
+              right: 6,
+              top: -2,
+              bottom: -2,
+              child: DecoratedBox(
+                key: const ValueKey('period-hover'),
+                decoration: BoxDecoration(
+                  color: widget.hoverColor,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+              ),
+            ),
+          text,
+        ],
+      ),
+    );
+    if (onTap == null) return box;
+    return Semantics(
+      container: true,
+      button: true,
+      label: label,
+      tooltip: other,
+      excludeSemantics: true,
+      child: Tooltip(
+        message: other,
+        excludeFromSemantics: true,
+        child: FocusableActionDetector(
+          mouseCursor: SystemMouseCursors.click,
+          // Hover from the pointer itself: the focus manager's highlight
+          // mode (touch after a tap) does not matter for a mouse over it.
+          onShowFocusHighlight: (v) => setState(() => _focus = v),
+          actions: {
+            ActivateIntent: CallbackAction<ActivateIntent>(
+              onInvoke: (_) {
+                onTap();
+                return null;
+              },
+            ),
+          },
+          child: MouseRegion(
+            onEnter: (_) => setState(() => _hover = true),
+            onExit: (_) => setState(() => _hover = false),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              // Claims a drag that starts here, so the widget's own drag
+              // (the window move) never sees it: the label is a control.
+              onPanStart: (_) {},
+              child: box,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Physical pixels per layout pixel inside a box laid out [layoutWidth]
 /// wide and scaled to [width] logical pixels on a [dpr] screen.
 double scaledPixelRatio(double dpr, double width, double layoutWidth) =>
@@ -409,11 +587,16 @@ class _MiniRing extends StatelessWidget {
     required this.showRemaining,
     required this.now,
     required this.fillDelay,
+    this.missing,
     this.size = WidgetLayout.ring,
   });
 
   final ProviderId provider;
   final ProviderSnapshot? snapshot;
+
+  /// The snapshot has values, but none of the widget's period: an empty
+  /// ring with "—" (read out as this), never another period's number.
+  final String? missing;
   final bool showRemaining;
   final DateTime now;
   final Duration fillDelay;
@@ -423,7 +606,19 @@ class _MiniRing extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
     final snap = snapshot;
-    final outer = snap == null ? null : selectRings(snap.windows).outer;
+    final picked = snap == null ? null : selectRings(snap.windows).outer;
+    // One id for whatever window the ring shows, so switching between
+    // 5시간 and 주간 moves the ring from the old value to the new one.
+    final outer = picked == null
+        ? null
+        : UsageWindow(
+            id: 'ring',
+            label: picked.label,
+            duration: picked.duration,
+            usedPercent: picked.usedPercent,
+            resetAt: picked.resetAt,
+          );
+    final empty = snap == null || missing != null;
     final stale = snap != null && showsStale(snap, now);
     final copy = snap == null ? null : statusCopy(snap, now);
     final balance = snap?.balances.firstOrNull;
@@ -458,7 +653,7 @@ class _MiniRing extends StatelessWidget {
           ),
         ),
       );
-    } else if (snap != null && outer == null) {
+    } else if (snap != null && outer == null && missing == null) {
       slot = Icon(copy!.icon, size: 20, color: palette.mutedText);
     } else {
       slot = Stack(
@@ -467,10 +662,11 @@ class _MiniRing extends StatelessWidget {
           UsageRing(
             selection: RingSelection(outer: outer),
             stale: stale,
-            loading: snap == null,
+            loading: empty,
+            emptyLabel: missing,
             showRemaining: showRemaining,
             size: size,
-            stroke: snap == null ? 2 : 4.5,
+            stroke: empty ? 2 : 4.5,
             showCenter: false,
           ),
           // One line inside the ring at any text size: shrunk, not wrapped.
@@ -507,35 +703,41 @@ class _MiniRing extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             SizedBox.square(
+              key: const ValueKey('ring-circle'),
               dimension: size,
               child: Center(child: slot),
             ),
             const SizedBox(height: 2),
-            // Shrinks in a narrow (four service) slot at large text.
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    providerInitial(provider),
-                    style: TextStyle(
-                      fontSize: 11,
-                      height: 14 / 11,
-                      fontWeight: FontWeight.w700,
-                      color: palette.text,
-                    ),
-                  ),
-                  if (copy != null && (outer != null || balance != null))
-                    Padding(
-                      padding: const EdgeInsets.only(left: 2),
-                      child: Icon(
-                        copy.icon,
-                        size: 12,
-                        color: palette.mutedText,
+            // Shrinks in a narrow (four service) slot and at large text:
+            // a fixed line, so the circles stay on the centre line under
+            // the 5시간 / 주간 label.
+            SizedBox(
+              height: WidgetLayout.labelBelow - 2,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      providerInitial(provider),
+                      style: TextStyle(
+                        fontSize: 11,
+                        height: 14 / 11,
+                        fontWeight: FontWeight.w700,
+                        color: palette.text,
                       ),
                     ),
-                ],
+                    if (copy != null && (outer != null || balance != null))
+                      Padding(
+                        padding: const EdgeInsets.only(left: 2),
+                        child: Icon(
+                          copy.icon,
+                          size: 12,
+                          color: palette.mutedText,
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ],

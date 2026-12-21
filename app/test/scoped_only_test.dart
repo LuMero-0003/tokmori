@@ -40,9 +40,19 @@ void main() {
   });
 
   testWidgets('the widget ring shows the fullest scoped limit', (t) async {
-    await pumpWidgetPage(t, {ProviderId.claude: scopedOnlySnap()});
+    await pumpWidgetPage(t, {
+      ProviderId.claude: scopedOnlySnap(),
+    }, period: WidgetPeriod.weekly);
     expect(t.takeException(), isNull);
     expect(find.text('40%'), findsOneWidget);
+    // Weekly limits only: nothing in the 5시간 view.
+    await pumpWidgetPage(
+      t,
+      {ProviderId.claude: scopedOnlySnap()},
+      providers: const [ProviderId.claude],
+    );
+    expect(find.text('40%'), findsNothing);
+    expect(find.text('—'), findsOneWidget);
   });
 
   test('tray tooltip, tray menu line and Mori name the scoped limit', () {

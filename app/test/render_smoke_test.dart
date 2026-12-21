@@ -213,6 +213,33 @@ void main() {
     await t.pump(const Duration(seconds: 5));
   });
 
+  testWidgets('widget: the 5시간 / 주간 label switches the view, is '
+      'remembered, and Mori follows it', (t) async {
+    await pumpApp(
+      t,
+      const Size(320, 120),
+      const Settings(lastMode: WindowMode.widget),
+    );
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('5시간'));
+    await t.pumpAndSettle(const Duration(milliseconds: 100));
+    final container = ProviderScope.containerOf(
+      t.element(find.byType(WidgetPage)),
+    );
+    expect(container.read(settingsProvider).widgetPeriod, WidgetPeriod.weekly);
+    expect(
+      readSettings(container.read(sharedPrefsProvider)).widgetPeriod,
+      WidgetPeriod.weekly,
+    );
+    expect(find.text('주간'), findsOneWidget);
+    expect(find.text('55%'), findsOneWidget);
+    await t.tap(find.text('C'));
+    await t.pump(const Duration(milliseconds: 400));
+    await t.pump(const Duration(milliseconds: 900));
+    expect(find.textContaining('Claude 주간 55% 사용'), findsOneWidget);
+    await t.pump(const Duration(seconds: 5));
+  });
+
   testWidgets('without Mori, cards and rings are not buttons', (t) async {
     await pumpApp(t, const Size(900, 560), const Settings(showMori: false));
     await t.pump(const Duration(seconds: 1));
@@ -232,14 +259,20 @@ void main() {
     );
     await t.pump(const Duration(seconds: 1));
     expect(find.bySemanticsLabel('리셋 시각'), findsNothing);
+    // Only the 5시간 / 주간 switch (it needs no Mori).
+    final clickable = find.byWidgetPredicate(
+      (w) => w is MouseRegion && w.cursor == SystemMouseCursors.click,
+    );
+    expect(
+      find.descendant(of: find.byType(WidgetPage), matching: clickable),
+      findsOneWidget,
+    );
     expect(
       find.descendant(
-        of: find.byType(WidgetPage),
-        matching: find.byWidgetPredicate(
-          (w) => w is MouseRegion && w.cursor == SystemMouseCursors.click,
-        ),
+        of: find.byWidgetPredicate((w) => w is Tooltip && w.message == '주간 보기'),
+        matching: clickable,
       ),
-      findsNothing,
+      findsOneWidget,
     );
   });
 

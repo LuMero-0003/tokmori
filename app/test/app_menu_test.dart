@@ -43,6 +43,7 @@ void main() {
         MenuAction.showRemaining,
         MenuAction.mute,
         null,
+        MenuAction.showWeekly,
         MenuAction.pinDesktop,
         MenuAction.pinTop,
         MenuAction.lockPosition,
@@ -108,6 +109,46 @@ void main() {
     });
   });
 
+  group('5시간 / 주간', () {
+    test('a checked item, first among the widget items, in both menus', () {
+      for (final period in WidgetPeriod.values) {
+        final c = ctx(settings: Settings(widgetPeriod: period));
+        for (final e in [widgetMenu(c), trayMenu(c)]) {
+          final item = e.firstWhere((x) => x.action == MenuAction.showWeekly);
+          expect(item.label, '주간 사용량 보기');
+          expect(item.checked, period == WidgetPeriod.weekly);
+          expect(item.enabled, isTrue);
+        }
+      }
+      expect(MenuAction.fromId(14), MenuAction.showWeekly);
+    });
+
+    test('it does what the menu showed, and only in widget mode', () {
+      final weekly = ctx(
+        settings: const Settings(widgetPeriod: WidgetPeriod.weekly),
+      );
+      expect(menuChoice(MenuAction.showWeekly, ctx(), ctx()), (
+        action: MenuAction.showWeekly,
+        turnOn: true,
+      ));
+      expect(menuChoice(MenuAction.showWeekly, weekly, ctx()), (
+        action: MenuAction.showWeekly,
+        turnOn: false,
+      ));
+      // Locked: still works (it moves nothing).
+      final locked = ctx(settings: const Settings(widgetLocked: true));
+      expect(menuChoice(MenuAction.showWeekly, locked, locked), isNotNull);
+      expect(
+        menuChoice(
+          MenuAction.showWeekly,
+          ctx(),
+          ctx(mode: WindowMode.dashboard),
+        ),
+        isNull,
+      );
+    });
+  });
+
   group('tray menu', () {
     test('widget mode: header, switch, actions, the widget group, quit', () {
       final e = trayMenu(ctx(offered: '0.3.2'));
@@ -122,6 +163,7 @@ void main() {
         MenuAction.openStats,
         MenuAction.openSettings,
         null,
+        MenuAction.showWeekly,
         MenuAction.pinDesktop,
         MenuAction.pinTop,
         MenuAction.lockPosition,
@@ -140,6 +182,7 @@ void main() {
       expect(a, contains(MenuAction.switchToWidget));
       expect(a, isNot(contains(MenuAction.openDashboard)));
       for (final w in [
+        MenuAction.showWeekly,
         MenuAction.pinDesktop,
         MenuAction.pinTop,
         MenuAction.lockPosition,

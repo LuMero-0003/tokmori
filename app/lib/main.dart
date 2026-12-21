@@ -38,6 +38,7 @@ import 'shared/motion.dart';
 import 'shared/summary.dart';
 import 'shared/theme.dart';
 import 'shared/usage_lines.dart';
+import 'shared/usage_period.dart';
 import 'opencode_state.dart';
 import 'stats_state.dart';
 
@@ -395,6 +396,41 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       if (snaps[id] != null) id: snaps[id]!,
   };
 
+  /// The mode on screen (on the desktop switched by [_applyMode]; tests
+  /// follow the saved mode directly).
+  WindowMode _modeShown(Settings s) =>
+      widget.desktop ? _renderMode : s.lastMode;
+
+  /// What Mori looks at: [_shown], in the widget only the windows of its
+  /// 5시간 / 주간 view (as its rings).
+  Map<ProviderId, ProviderSnapshot> _moriView(
+    Settings s,
+    Map<ProviderId, ProviderSnapshot> snaps,
+  ) {
+    final shown = _shown(s, snaps);
+    if (_modeShown(s) != WindowMode.widget) return shown;
+    return {
+      for (final e in shown.entries) e.key: periodView(e.value, s.widgetPeriod),
+    };
+  }
+
+  /// Mori's reactions compare samples of one view: a change of the mode
+  /// or the widget's period only starts a new baseline.
+  (WindowMode, WidgetPeriod)? _reactionBasis;
+
+  /// The widget's 5시간 / 주간 label (and its menu item).
+  void _togglePeriod() => unawaited(
+    ref
+        .read(settingsProvider.notifier)
+        .update(
+          (s) => s.copyWith(
+            widgetPeriod: s.widgetPeriod == WidgetPeriod.weekly
+                ? WidgetPeriod.fiveHour
+                : WidgetPeriod.weekly,
+          ),
+        ),
+  );
+
   void _evaluateAlerts() {
     final a = _alerts;
     if (a == null) return;
@@ -637,8 +673,18 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
   /// Mori tells the clicked provider's usage.
   void _onCardTap(ProviderId id) => _tell(id, providerSummary);
 
-  /// Mori tells the window the clicked widget ring shows.
-  void _onRingTap(ProviderId id) => _tell(id, ringSummary);
+  /// Mori tells the window the clicked widget ring shows (of the widget's
+  /// 5시간 / 주간 view).
+  void _onRingTap(ProviderId id) => _tell(
+    id,
+    (id, snap, now, {showRemaining = false}) => periodRingSummary(
+      id,
+      snap,
+      ref.read(settingsProvider).widgetPeriod,
+      now,
+      showRemaining: showRemaining,
+    ),
+  );
 
   void _tell(
     ProviderId id,
@@ -667,11 +713,15 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     );
   }
 
-  /// Mori lists the reset times of the shown providers (widget clock).
+  /// Mori lists the reset times of the shown providers (widget clock),
+  /// of the widget's 5시간 / 주간 view.
   void _onResetTap() {
     final s = ref.read(settingsProvider);
     if (!s.showMori) return;
-    final snaps = ref.read(snapshotsProvider).value ?? const {};
+    final snaps = {
+      for (final e in (ref.read(snapshotsProvider).value ?? const {}).entries)
+        e.key: periodView(e.value, s.widgetPeriod),
+    };
     setState(
       () => _say = MoriSay(
         ++_sayIds,
@@ -918,6 +968,12 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
         await settings.update((s) => s.copyWith(widgetLocked: on));
       case MenuAction.showRemaining:
         await settings.update((s) => s.copyWith(showRemaining: on));
+      case MenuAction.showWeekly:
+        await settings.update(
+          (s) => s.copyWith(
+            widgetPeriod: on! ? WidgetPeriod.weekly : WidgetPeriod.fiveHour,
+          ),
+        );
       case MenuAction.mute:
         ref.read(alertMuteProvider.notifier).set(on: on!);
       case MenuAction.resetSize:
@@ -962,11 +1018,15 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       final snaps = next.value;
       if (snaps == null) return;
       final s = ref.read(settingsProvider);
+      final basis = (_modeShown(s), s.widgetPeriod);
+      final rebased = _reactionBasis != null && _reactionBasis != basis;
+      _reactionBasis = basis;
       final r = _reactions.update(
-        _shown(s, snaps),
+        _moriView(s, snaps),
         ref.read(clockProvider)().toUtc(),
         // No reactions nobody would see, or to changes made on purpose.
         suppressed:
+            rebased ||
             !ref.read(appVisibleProvider) ||
             !s.showMori ||
             (_settingsRoute?.isActive ?? false),
@@ -1031,7 +1091,7 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
 
     final providers = settings.visibleProviders;
     final snaps = ref.watch(snapshotsProvider).value ?? const {};
-    final shown = _shown(settings, snaps);
+    final shown = _moriView(settings, snaps);
     final stage = moriStageFor(shown.values);
     final summary = moriSummary(
       shown,
@@ -1064,6 +1124,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
               child: WidgetPage(
                 providers: providers,
                 showRemaining: settings.showRemaining,
+                period: settings.widgetPeriod,
+                onPeriodTap: _togglePeriod,
                 mori: settings.showMori
                     ? Mori(
                         stage: stage,

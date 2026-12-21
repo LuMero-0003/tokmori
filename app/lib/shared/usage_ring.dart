@@ -31,6 +31,7 @@ class UsageRing extends StatelessWidget {
     this.size = 120,
     this.showCenter = true,
     this.loading = false,
+    this.emptyLabel,
     this.stroke,
   });
 
@@ -44,6 +45,11 @@ class UsageRing extends StatelessWidget {
 
   /// No data yet: a dashed track and "—" instead of a 0 %.
   final bool loading;
+
+  /// Read out for a [loading] ring that has no value for another reason
+  /// (the widget's view has no window of its period); "불러오는 중"
+  /// otherwise.
+  final String? emptyLabel;
 
   /// Outer stroke; by default 14 at 180 px, scaled with [size].
   final double? stroke;
@@ -143,7 +149,7 @@ class _RingView extends StatelessWidget {
 
     return Semantics(
       label: outer == null
-          ? (ring.loading ? '불러오는 중' : null)
+          ? (ring.loading ? ring.emptyLabel ?? '불러오는 중' : null)
           : '$label ${percentText(outer.usedPercent, showRemaining: ring.showRemaining)}'
                 '${ring.showRemaining ? '' : ' 사용'}${ring.stale ? ', 이전 값' : ''}',
       excludeSemantics: true,
