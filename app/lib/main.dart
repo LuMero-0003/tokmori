@@ -326,7 +326,14 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     // The widget a sign-in launch opens is not the user's choice: the next
     // manual launch still opens the last mode the user used.
     if (start != settings.lastMode) _notRemembered = start;
-    await _switchMode(start);
+    try {
+      await _switchMode(start);
+    } on Object catch (e, st) {
+      // Whatever went wrong placing it, the app is never left running
+      // without a window (and the tray below is still set up).
+      stderr.writeln('window: first placement failed: $e\n$st');
+      await c.showAtDefault();
+    }
     return true;
   }
 

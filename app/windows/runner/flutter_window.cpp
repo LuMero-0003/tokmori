@@ -258,8 +258,9 @@ bool FlutterWindow::OnCreate() {
           AllowCloseAndClose();
         } else if (method == "hwnd") {
           // Dart is up and decides when the window is shown (once its
-          // first frame in the saved mode is drawn).
-          ::KillTimer(GetHandle(), kShowFallbackTimer);
+          // first frame in the saved mode is drawn). The fallback show
+          // stays armed until the window is shown: should Dart fail to
+          // place it, it still appears.
           result->Success(flutter::EncodableValue(
               static_cast<int64_t>(reinterpret_cast<intptr_t>(GetHandle()))));
         } else if (method == "waitForFrame") {
@@ -1072,6 +1073,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     return 0;
   }
   if (message == WM_SHOWWINDOW && wparam == TRUE) {
+    ::KillTimer(hwnd, kShowFallbackTimer);
     // Any show (Dart's, nativeapi's show/showInactive, the fallback timer)
     // before the frame it waited for: repaint when that frame comes.
     frame_gate_.Shown();

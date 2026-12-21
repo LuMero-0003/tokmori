@@ -199,9 +199,17 @@ int monitorIndexFor(Rect r, List<MonitorInfo> monitors) {
     }
   }
   if (best >= 0) return best;
+  return nearestIndex(r.center, [for (final m in monitors) m.frame]);
+}
+
+/// The index of the rect in [rects] whose centre is nearest [p]; the first
+/// when distances cannot be told apart (a point so far off that they
+/// overflow). Never -1 for a non-empty list.
+int nearestIndex(Offset p, List<Rect> rects) {
+  var best = 0;
   var nearest = double.infinity;
-  for (var i = 0; i < monitors.length; i++) {
-    final d = (monitors[i].frame.center - r.center).distance;
+  for (var i = 0; i < rects.length; i++) {
+    final d = (rects[i].center - p).distance;
     if (d < nearest) {
       nearest = d;
       best = i;

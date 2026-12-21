@@ -101,8 +101,16 @@ class FakeDesk extends NativeShell {
     );
   }
 
+  /// Thrown by the next placements, while set.
+  Object? placeThrows;
+
+  @override
+  Future<void> show() async => visible = true;
+
   @override
   Future<Rect?> placeVisible(Rect r) async {
+    final e = placeThrows;
+    if (e != null) throw e;
     placed.add(r);
     placedVisible.add(visible);
     visibleRect = Rect.fromLTWH(

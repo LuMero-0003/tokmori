@@ -84,16 +84,7 @@ SavedPlace? recentPlace(
       break;
     }
   }
-  if (best < 0) {
-    var nearest = double.infinity;
-    for (var i = 0; i < monitors.length; i++) {
-      final d = (logical(monitors[i]).center - p).distance;
-      if (d < nearest) {
-        nearest = d;
-        best = i;
-      }
-    }
-  }
+  if (best < 0) best = nearestIndex(p, [for (final m in monitors) logical(m)]);
   final m = monitors[best];
   return (best, m.frame.topLeft + (p - logical(m).topLeft) * m.scale);
 }
@@ -435,6 +426,26 @@ class WindowController {
     if (_movedFrom(w.visibleRect, to)) await shell.placeVisible(to);
     _layout = key;
     _cancelDisplayPending();
+  }
+
+  /// After a placement failed: the window shown at the default place of
+  /// its mode on the primary monitor, or wherever it is when even that
+  /// cannot be worked out.
+  Future<void> showAtDefault() async {
+    final m = _mode;
+    try {
+      final geo = await shell.geometry();
+      if (m != null && geo != null && geo.usable && !_disposed) {
+        await shell.placeVisible(
+          targetVisible(m, geo.monitors, geo.layoutKey, const Settings()),
+        );
+      }
+    } on Object catch (e) {
+      stderr.writeln('window: default place not set: $e');
+    }
+    if (_disposed) return;
+    await shell.show();
+    onVisibilityChanged(true);
   }
 
   void hide() {

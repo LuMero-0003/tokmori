@@ -435,6 +435,25 @@ const maxRememberedLayouts = 8;
 const maxLayoutKeyLength = 400;
 
 /// `{mode: [x, y, w, h]}`, only well-formed entries.
+/// Beyond any desktop Windows can arrange (px, either sign).
+const _maxCoordinate = 100000.0;
+
+/// A saved place that could be a window on a real desktop: `[x, y, w, h]`
+/// (logical, before 0.3.6), or `[monitor, x, y, w, h, dpi]`.
+bool _plausible(List<double> v) {
+  final r = v.length == 6 ? v.sublist(1, 5) : v;
+  if (r.any((n) => n.abs() > _maxCoordinate)) return false;
+  if (r[2] <= 0 || r[3] <= 0) return false;
+  if (v.length == 6) {
+    final monitor = v[0], dpi = v[5];
+    if (monitor < 0 || monitor > 31 || monitor != monitor.roundToDouble()) {
+      return false;
+    }
+    if (dpi < 48 || dpi > 960) return false;
+  }
+  return true;
+}
+
 Map<String, List<double>> _readBounds(Object? raw, {int length = 4}) {
   final bounds = <String, List<double>>{};
   if (raw is! Map) return bounds;
@@ -442,7 +461,10 @@ Map<String, List<double>> _readBounds(Object? raw, {int length = 4}) {
     final v = e.value;
     if (e.key is! String || v is! List || v.length != length) continue;
     if (!v.every((n) => n is num && n.isFinite)) continue;
-    bounds[e.key as String] = [for (final n in v) (n as num).toDouble()];
+    final b = [for (final n in v) (n as num).toDouble()];
+    // Saved by something else, or damaged: never a place to put a window.
+    if (!_plausible(b)) continue;
+    bounds[e.key as String] = b;
   }
   return bounds;
 }
