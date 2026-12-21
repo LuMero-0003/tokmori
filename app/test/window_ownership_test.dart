@@ -203,7 +203,7 @@ void main() {
       final placed = t.desk.placed.length;
       await userPlaces(t.c, t.desk, const Rect.fromLTWH(500, 400, 886, 553));
       expect(t.desk.placed.length, placed);
-      expect(t.s().layoutBounds[layoutKeyOf([_left])]!['dashboard'], [
+      expect(place(t.s().layoutBounds[layoutKeyOf([_left])]!['dashboard']), [
         0,
         500,
         400,

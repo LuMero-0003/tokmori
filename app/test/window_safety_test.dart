@@ -47,12 +47,18 @@ void main() {
           'size': {
             'widget': [0, 0, 0, 312, 1e9, 96],
           },
+          'seq': {
+            'widget': [0, 0, 0, 312, 112, 96, -1],
+          },
           'ok': {
             'widget': [1, -40, 20, 312, 112, 144],
           },
+          'okSeq': {
+            'widget': [1, -40, 20, 312, 112, 144, 3],
+          },
         },
       });
-      expect(s.layoutBounds.keys, ['ok']);
+      expect(s.layoutBounds.keys, ['ok', 'okSeq']);
     });
   });
 

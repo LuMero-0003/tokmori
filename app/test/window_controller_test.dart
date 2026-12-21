@@ -296,8 +296,11 @@ void main() {
       primary,
       right,
     ]);
-    expect(p.toList(), [1, 80, 50, 312, 112, 96]);
+    expect(p.toList(), [1, 80, 50, 312, 112, 96, 0]);
     expect(SavedPlace.fromList(p.toList())!.rect, p.rect);
+    // Before the sequence number: six values, seq 0.
+    expect(SavedPlace.fromList(const [1, 80, 50, 312, 112, 96])!.seq, 0);
+    expect(SavedPlace.fromList(const [1, 80, 50, 312, 112, 96, 4])!.seq, 4);
     expect(SavedPlace.fromList(const [1, 2, 3, 4]), isNull);
     expect(SavedPlace.fromList(const [0.5, 2, 3, 4, 5, 96]), isNull);
   });

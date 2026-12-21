@@ -264,3 +264,6 @@ Future<void> settle() async {
     await Future<void>.delayed(Duration.zero);
   }
 }
+
+/// A saved place without its sequence number (the per-mode recency).
+List<double>? place(List<double>? v) => v?.take(6).toList();

@@ -220,7 +220,7 @@ class Settings {
           continue;
         }
         // Layouts saved in an earlier format (four values) are dropped.
-        final b = _readBounds(e.value, length: 6);
+        final b = _readBounds(e.value, lengths: const {6, 7});
         if (b.isNotEmpty) layoutBounds[key] = b;
       }
     }
@@ -439,12 +439,17 @@ const maxLayoutKeyLength = 400;
 const _maxCoordinate = 100000.0;
 
 /// A saved place that could be a window on a real desktop: `[x, y, w, h]`
-/// (logical, before 0.3.6), or `[monitor, x, y, w, h, dpi]`.
+/// (logical, before 0.3.6), or `[monitor, x, y, w, h, dpi]` with an
+/// optional per-mode sequence number.
 bool _plausible(List<double> v) {
-  final r = v.length == 6 ? v.sublist(1, 5) : v;
+  final r = v.length >= 6 ? v.sublist(1, 5) : v;
   if (r.any((n) => n.abs() > _maxCoordinate)) return false;
   if (r[2] <= 0 || r[3] <= 0) return false;
-  if (v.length == 6) {
+  if (v.length == 7) {
+    final seq = v[6];
+    if (seq < 0 || seq > 1e9 || seq != seq.roundToDouble()) return false;
+  }
+  if (v.length >= 6) {
     final monitor = v[0], dpi = v[5];
     if (monitor < 0 || monitor > 31 || monitor != monitor.roundToDouble()) {
       return false;
@@ -454,12 +459,17 @@ bool _plausible(List<double> v) {
   return true;
 }
 
-Map<String, List<double>> _readBounds(Object? raw, {int length = 4}) {
+Map<String, List<double>> _readBounds(
+  Object? raw, {
+  Set<int> lengths = const {4},
+}) {
   final bounds = <String, List<double>>{};
   if (raw is! Map) return bounds;
   for (final e in raw.entries) {
     final v = e.value;
-    if (e.key is! String || v is! List || v.length != length) continue;
+    if (e.key is! String || v is! List || !lengths.contains(v.length)) {
+      continue;
+    }
     if (!v.every((n) => n is num && n.isFinite)) continue;
     final b = [for (final n in v) (n as num).toDouble()];
     // Saved by something else, or damaged: never a place to put a window.

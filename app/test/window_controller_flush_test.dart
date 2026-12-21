@@ -56,7 +56,7 @@ void main() {
     t.release();
     await switching;
     expect(t.c.mode, WindowMode.widget);
-    expect(t.s().layoutBounds.values.single['dashboard'], [
+    expect(place(t.s().layoutBounds.values.single['dashboard']), [
       0,
       300,
       180,
@@ -81,7 +81,7 @@ void main() {
     await settle();
     t.release();
     await t.c.flushBounds();
-    expect(t.s().layoutBounds[left.geometry!.layoutKey]!['dashboard'], [
+    expect(place(t.s().layoutBounds[left.geometry!.layoutKey]!['dashboard']), [
       0,
       300,
       180,

@@ -57,11 +57,13 @@ SavedPlace? recentPlace(
   Map<String, Map<String, List<double>>> layouts,
   String mode,
 ) {
+  SavedPlace? best;
+  // The highest seq; among equal ones (saved before it) the latest layout.
   for (final l in layouts.values.toList().reversed) {
     final p = SavedPlace.fromList(l[mode]);
-    if (p != null) return p;
+    if (p != null && (best == null || p.seq > best.seq)) best = p;
   }
-  return null;
+  return best;
 }
 
 /// A rect of the logical screen space windows had before 0.3.6
@@ -527,11 +529,13 @@ class WindowController {
   /// before it.
   void _save(WindowMode m, WindowGeometry geo) {
     final key = geo.layoutKey;
-    final place = placeOf(geo.window.visibleRect, geo.monitors).toList();
+    final at = placeOf(geo.window.visibleRect, geo.monitors);
     final epoch = _epoch;
     _writes = _writes.then((_) async {
       if (_disposed || epoch != _epoch) return;
       final s = readSettings();
+      final seq = (recentPlace(s.layoutBounds, m.name)?.seq ?? 0) + 1;
+      final place = SavedPlace(at.monitor, at.rect, at.dpi, seq).toList();
       await writeSettings(
         s.copyWith(
           // The pre-0.3.6 rect has served once a place is saved this way.

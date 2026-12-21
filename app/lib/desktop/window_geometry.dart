@@ -171,11 +171,16 @@ String layoutKeyOf(Iterable<MonitorInfo> monitors) => [
 /// and that monitor's DPI then.
 @immutable
 class SavedPlace {
-  const SavedPlace(this.monitor, this.rect, this.dpi);
+  const SavedPlace(this.monitor, this.rect, this.dpi, [this.seq = 0]);
 
   final int monitor;
   final Rect rect;
   final int dpi;
+
+  /// Saved after every place of its mode with a lower one: which of a
+  /// mode's places is its most recent, whatever layout the other mode used
+  /// last.
+  final int seq;
 
   /// Its size in logical px.
   Size get logicalSize => rect.size / (dpi / 96);
@@ -187,17 +192,19 @@ class SavedPlace {
     rect.width,
     rect.height,
     dpi.toDouble(),
+    seq.toDouble(),
   ];
 
-  /// From [toList]; null for anything else (an older format).
+  /// From [toList] (six values before [seq]); null for anything else.
   static SavedPlace? fromList(List<double>? b) {
-    if (b == null || b.length != 6) return null;
+    if (b == null || (b.length != 6 && b.length != 7)) return null;
     if (b[0] < 0 || b[0] != b[0].roundToDouble()) return null;
     if (b[3] <= 0 || b[4] <= 0 || b[5] <= 0) return null;
     return SavedPlace(
       b[0].toInt(),
       Rect.fromLTWH(b[1], b[2], b[3], b[4]),
       b[5].round(),
+      b.length == 7 ? b[6].round() : 0,
     );
   }
 }

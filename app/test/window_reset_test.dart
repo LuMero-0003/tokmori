@@ -22,7 +22,7 @@ void main() {
     await settle();
     t.c.hide();
     await t.c.resetWidgetSize();
-    expect(t.s().layoutBounds.values.single['widget'], [
+    expect(place(t.s().layoutBounds.values.single['widget']), [
       0,
       800,
       600,

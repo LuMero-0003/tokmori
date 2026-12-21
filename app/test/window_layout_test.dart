@@ -61,7 +61,14 @@ void main() {
     await displaysChange(t.c, t.desk, [_left, _right]);
     expect(t.desk.visibleRect, chosen);
     expect(t.s().layoutBounds.keys, [two]);
-    expect(t.s().layoutBounds[two]!['widget'], [1, 1080, 800, 468, 168, 96]);
+    expect(place(t.s().layoutBounds[two]!['widget']), [
+      1,
+      1080,
+      800,
+      468,
+      168,
+      96,
+    ]);
   });
 
   test('a place the user chooses on each layout comes back with it', () async {
@@ -75,7 +82,7 @@ void main() {
     // On one monitor the user moves it again: saved for that layout.
     const onOne = Rect.fromLTWH(40, 300, 886, 553);
     await userPlaces(t.c, t.desk, onOne);
-    expect(t.s().layoutBounds[layoutKeyOf([_left])]!['dashboard'], [
+    expect(place(t.s().layoutBounds[layoutKeyOf([_left])]!['dashboard']), [
       0,
       40,
       300,
@@ -192,7 +199,7 @@ void main() {
     await t.c.show();
     await settle();
     await userPlaces(t.c, t.desk, const Rect.fromLTWH(500, 500, 468, 168));
-    expect(t.s().layoutBounds[layoutKeyOf([_left])]?['widget'], [
+    expect(place(t.s().layoutBounds[layoutKeyOf([_left])]?['widget']), [
       0,
       500,
       500,
@@ -208,7 +215,7 @@ void main() {
     final t = make(monitors: [hi, _right.copyAt(3840)]);
     await shown(t.c, WindowMode.dashboard);
     await userPlaces(t.c, t.desk, const Rect.fromLTWH(4000, 100, 886, 553));
-    expect(t.s().layoutBounds.values.single['dashboard'], [
+    expect(place(t.s().layoutBounds.values.single['dashboard']), [
       1,
       160,
       100,
@@ -264,14 +271,10 @@ void main() {
       await userPlaces(t.c, t.desk, const Rect.fromLTWH(30, 30, 886, 553));
       expect(t.desk.visibleRect, const Rect.fromLTWH(30, 30, 886, 553));
       expect(t.desk.placed.length, placed, reason: 'not moved back');
-      expect(t.s().layoutBounds[layoutKeyOf([_left, _right])]!['dashboard'], [
-        0,
-        30,
-        30,
-        886,
-        553,
-        96,
-      ]);
+      expect(
+        place(t.s().layoutBounds[layoutKeyOf([_left, _right])]!['dashboard']),
+        [0, 30, 30, 886, 553, 96],
+      );
     });
   });
 
@@ -433,13 +436,37 @@ void main() {
     expect(t.desk.visibleRect.bottom, _left.work.bottom);
   });
 
+  test('the size last chosen on another layout is that mode\'s own most '
+      'recent one, not the one of the layout used last by the other '
+      'mode', () async {
+    final t = make(monitors: [_left]);
+    await shown(t.c, WindowMode.widget);
+    // Layout A: widget size A.
+    await userPlaces(t.c, t.desk, const Rect.fromLTWH(800, 600, 468, 168));
+    // Layout B: widget size B.
+    await displaysChange(t.c, t.desk, [_left, _right]);
+    await userPlaces(t.c, t.desk, const Rect.fromLTWH(2000, 600, 624, 224));
+    // Back on A, only the dashboard is moved.
+    await displaysChange(t.c, t.desk, [_left]);
+    await t.c.place(WindowMode.dashboard);
+    await t.c.show();
+    await userPlaces(t.c, t.desk, const Rect.fromLTWH(100, 100, 886, 553));
+    // An unseen layout: the widget at size B.
+    await t.c.place(WindowMode.widget);
+    await t.c.show();
+    await displaysChange(t.c, t.desk, [
+      monitor(const Rect.fromLTWH(0, 0, 2560, 1440)),
+    ]);
+    expect(t.desk.visibleRect.size, const Size(624, 224));
+  });
+
   test('the size reset is saved at once', () async {
     final t = make();
     await shown(t.c, WindowMode.widget);
     await userPlaces(t.c, t.desk, const Rect.fromLTWH(800, 600, 936, 336));
     await t.c.resetWidgetSize();
     expect(t.desk.visibleRect, const Rect.fromLTWH(800, 600, 312, 112));
-    expect(t.s().layoutBounds.values.single['widget'], [
+    expect(place(t.s().layoutBounds.values.single['widget']), [
       0,
       800,
       600,
