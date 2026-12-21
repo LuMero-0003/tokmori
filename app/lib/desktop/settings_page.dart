@@ -12,6 +12,7 @@ import 'deepseek_ui.dart';
 import 'diagnostics_section.dart';
 import 'opencode_ui.dart';
 import 'secret_store.dart';
+import '../shared/fold_section.dart';
 import '../shared/choice_bar.dart';
 import '../shared/motion.dart';
 import '../shared/provider_meta.dart';
@@ -116,7 +117,14 @@ class SettingsPage extends ConsumerWidget {
     void change(Settings Function(Settings) f) => notifier.update(f);
     final palette = TokPalette.of(context);
 
-    Widget section(String title, List<Widget> children) => Padding(
+    final titleStyle = TextStyle(
+      fontSize: 14,
+      height: 20 / 14,
+      fontWeight: FontWeight.w700,
+      color: palette.mutedText,
+    );
+
+    Widget card(Widget child) => Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: DecoratedBox(
         decoration: BoxDecoration(
@@ -125,23 +133,19 @@ class SettingsPage extends ConsumerWidget {
         ),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 14,
-                  height: 20 / 14,
-                  fontWeight: FontWeight.w700,
-                  color: palette.mutedText,
-                ),
-              ),
-              const SizedBox(height: 6),
-              ...children,
-            ],
-          ),
+          child: child,
         ),
+      ),
+    );
+
+    Widget section(String title, List<Widget> children) => card(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(title, style: titleStyle),
+          const SizedBox(height: 6),
+          ...children,
+        ],
       ),
     );
 
@@ -403,7 +407,17 @@ class SettingsPage extends ConsumerWidget {
             ),
             ?extra,
           ]),
-          section('진단', const [DiagnosticsSection()]),
+          // Folded by default; while folded nothing of it is built.
+          card(
+            FoldSection(
+              title: '진단',
+              titleStyle: titleStyle,
+              expanded: s.diagnosticsExpanded,
+              onChanged: (v) =>
+                  change((s) => s.copyWith(diagnosticsExpanded: v)),
+              builder: (_) => const DiagnosticsSection(),
+            ),
+          ),
         ],
       ),
     );

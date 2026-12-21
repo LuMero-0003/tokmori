@@ -31,6 +31,7 @@ void main() {
     expect(s.updatePolicy, UpdatePolicy.auto);
     expect(s.closeToWidget, isTrue);
     expect(s.statsEnabled, isTrue);
+    expect(s.diagnosticsExpanded, isFalse);
   });
 
   test('round-trips through JSON', () {
@@ -53,8 +54,10 @@ void main() {
       updatePolicy: UpdatePolicy.notifyOnly,
       closeToWidget: false,
       statsEnabled: false,
+      diagnosticsExpanded: true,
     );
     expect(Settings.fromJson(s.toJson()), s);
+    expect(s, isNot(s.copyWith(diagnosticsExpanded: false)));
     expect(s, isNot(s.copyWith(closeToWidget: true)));
     expect(s, isNot(s.copyWith(statsEnabled: true)));
   });

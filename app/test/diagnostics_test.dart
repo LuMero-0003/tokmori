@@ -10,6 +10,7 @@ import 'package:tokmori/desktop/settings_page.dart';
 import 'package:tokmori/opencode_state.dart';
 import 'package:tokmori/settings.dart';
 import 'package:tokmori/shared/diagnostics.dart';
+import 'package:tokmori/shared/fold_section.dart';
 import 'package:tokmori/shared/theme.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
@@ -148,6 +149,11 @@ void main() {
     );
     await t.pump(const Duration(seconds: 1));
     expect(find.text('진단'), findsOneWidget);
+    // Folded by default: nothing of it is built.
+    expect(find.text('출처: Claude Code 로그인 · 사용량 API'), findsNothing);
+    expect(find.text('진단 정보 복사'), findsNothing);
+    await t.tap(find.text('진단'));
+    await t.pumpAndSettle();
     expect(find.text('출처: Claude Code 로그인 · 사용량 API'), findsOneWidget);
     expect(find.textContaining('실패: 요청이 잠시 제한됐어요'), findsOneWidget);
     await t.tap(find.text('진단 정보 복사'));
@@ -168,7 +174,10 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     await writeSettings(
       prefs,
-      const Settings().copyWith(enabled: {ProviderId.claude}),
+      const Settings().copyWith(
+        enabled: {ProviderId.claude},
+        diagnosticsExpanded: true,
+      ),
     );
     var clock = fixedNow;
     final collectors = <UsageCollector>[
@@ -231,6 +240,118 @@ void main() {
       ),
     );
     await t.pump(const Duration(seconds: 3));
+  });
+
+  group('folding', () {
+    Future<SharedPreferences> pumpPage(
+      WidgetTester t, {
+      bool expanded = false,
+      bool reduce = false,
+    }) async {
+      t.view.physicalSize = const Size(760, 4000);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      await writeSettings(
+        prefs,
+        const Settings().copyWith(
+          enabled: {ProviderId.claude},
+          diagnosticsExpanded: expanded,
+        ),
+      );
+      final collectors = <UsageCollector>[
+        _Scripted(ProviderId.claude, [(_) => claudeSnap()]),
+      ];
+      final poller = UsagePoller(collectors: collectors, clock: () => fixedNow);
+      for (final id in ProviderId.values) {
+        poller.setEnabled(id, id == ProviderId.claude);
+      }
+      addTearDown(poller.dispose);
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sharedPrefsProvider.overrideWithValue(prefs),
+            pollerProvider.overrideWithValue(poller),
+            collectorsProvider.overrideWithValue(collectors),
+            snapshotsProvider.overrideWith(
+              (ref) => Stream.value(poller.current),
+            ),
+            clockProvider.overrideWithValue(() => fixedNow),
+            userAgentProvider.overrideWithValue('tokenmori/0.3.5'),
+            deepSeekHintProvider.overrideWith((ref) async => DeepSeekHint.none),
+          ],
+          child: MediaQuery(
+            data: MediaQueryData(disableAnimations: reduce),
+            child: MaterialApp(
+              theme: tokTheme(Brightness.light),
+              home: const SettingsPage(),
+            ),
+          ),
+        ),
+      );
+      await t.pump(const Duration(seconds: 1));
+      return prefs;
+    }
+
+    Finder header() => find.bySemanticsLabel('진단');
+
+    testWidgets('a header with a chevron, folded by default; unfolding is '
+        'remembered and animated', (t) async {
+      final prefs = await pumpPage(t);
+      expect(
+        t.getSemantics(header()),
+        isSemantics(isButton: true, hasExpandedState: true, isExpanded: false),
+      );
+      expect(find.byIcon(Icons.expand_more_rounded), findsOneWidget);
+      expect(find.text('진단 정보 복사'), findsNothing);
+      await t.tap(find.text('진단'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 90));
+      // Half way: built, but not yet at its full height.
+      final mid = t.getSize(find.byType(FoldSection)).height;
+      await t.pumpAndSettle();
+      final full = t.getSize(find.byType(FoldSection)).height;
+      expect(mid, lessThan(full));
+      expect(find.text('진단 정보 복사'), findsOneWidget);
+      expect(t.getSemantics(header()), isSemantics(isExpanded: true));
+      expect(readSettings(prefs).diagnosticsExpanded, isTrue);
+      // Folded again: once the animation ends nothing of it is left.
+      await t.tap(find.text('진단'));
+      await t.pumpAndSettle();
+      expect(find.text('진단 정보 복사'), findsNothing);
+      expect(find.textContaining('출처:'), findsNothing);
+      expect(readSettings(prefs).diagnosticsExpanded, isFalse);
+    });
+
+    testWidgets('Enter and Space on the focused header fold and unfold it', (
+      t,
+    ) async {
+      await pumpPage(t);
+      final focus = Focus.of(t.element(find.text('진단')));
+      focus.requestFocus();
+      await t.pump();
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(find.text('진단 정보 복사'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.space);
+      await t.pumpAndSettle();
+      expect(find.text('진단 정보 복사'), findsNothing);
+    });
+
+    testWidgets('reduced motion: it snaps open', (t) async {
+      await pumpPage(t, reduce: true);
+      await t.tap(find.text('진단'));
+      await t.pump();
+      await t.pump();
+      expect(find.text('진단 정보 복사'), findsOneWidget);
+      expect(t.hasRunningAnimations, isFalse);
+    });
+
+    testWidgets('opened before: open at once', (t) async {
+      await pumpPage(t, expanded: true);
+      expect(find.text('진단 정보 복사'), findsOneWidget);
+    });
   });
 }
 

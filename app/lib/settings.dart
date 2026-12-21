@@ -78,6 +78,9 @@ class Settings {
   /// The dashboard's "DeepSeek을 연결할 수 있어요" notice was closed.
   final bool deepseekHintDismissed;
 
+  /// Settings' "진단" section is unfolded.
+  final bool diagnosticsExpanded;
+
   const Settings({
     this.pollMinutes = 5,
     this.thresholds = const [80, 95],
@@ -105,6 +108,7 @@ class Settings {
     this.providersChecked = true,
     this.deepseekConsent = false,
     this.deepseekHintDismissed = false,
+    this.diagnosticsExpanded = false,
   });
 
   Settings copyWith({
@@ -130,6 +134,7 @@ class Settings {
     bool? providersChecked,
     bool? deepseekConsent,
     bool? deepseekHintDismissed,
+    bool? diagnosticsExpanded,
   }) => Settings(
     pollMinutes: pollMinutes ?? this.pollMinutes,
     thresholds: thresholds ?? this.thresholds,
@@ -155,6 +160,7 @@ class Settings {
     providersChecked: providersChecked ?? this.providersChecked,
     deepseekConsent: deepseekConsent ?? this.deepseekConsent,
     deepseekHintDismissed: deepseekHintDismissed ?? this.deepseekHintDismissed,
+    diagnosticsExpanded: diagnosticsExpanded ?? this.diagnosticsExpanded,
   );
 
   /// Providers to show, in the fixed display order.
@@ -186,6 +192,7 @@ class Settings {
     'providersChecked': providersChecked,
     'deepseekConsent': deepseekConsent,
     'deepseekHintDismissed': deepseekHintDismissed,
+    'diagnosticsExpanded': diagnosticsExpanded,
   };
 
   factory Settings.fromJson(Map<String, dynamic> json) {
@@ -271,6 +278,10 @@ class Settings {
         json['deepseekHintDismissed'],
         d.deepseekHintDismissed,
       ),
+      diagnosticsExpanded: flag(
+        json['diagnosticsExpanded'],
+        d.diagnosticsExpanded,
+      ),
     );
   }
 
@@ -299,7 +310,8 @@ class Settings {
       other.statsEnabled == statsEnabled &&
       other.providersChecked == providersChecked &&
       other.deepseekConsent == deepseekConsent &&
-      other.deepseekHintDismissed == deepseekHintDismissed;
+      other.deepseekHintDismissed == deepseekHintDismissed &&
+      other.diagnosticsExpanded == diagnosticsExpanded;
 
   @override
   int get hashCode => Object.hash(
@@ -328,7 +340,7 @@ class Settings {
     statsEnabled,
     providersChecked,
     deepseekConsent,
-    deepseekHintDismissed,
+    Object.hash(deepseekHintDismissed, diagnosticsExpanded),
   );
 }
 
