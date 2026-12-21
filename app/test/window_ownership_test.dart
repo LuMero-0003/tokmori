@@ -241,6 +241,21 @@ void main() {
       expect(t.desk.visibleRect, _onTwo);
     });
 
+    test('a switch to the widget from a maximized or snapped dashboard '
+        'places the widget', () async {
+      for (final arrange in [
+        (FakeDesk d) => d.maximized = true,
+        (FakeDesk d) => d.arranged = true,
+      ]) {
+        final t = make();
+        await shown(t.c, WindowMode.dashboard);
+        arrange(t.desk);
+        final placed = t.desk.placed.length;
+        await t.c.place(WindowMode.widget);
+        expect(t.desk.placed.length, placed + 1);
+      }
+    });
+
     test('a hidden snapped dashboard is not placed when shown; it is once '
         'unsnapped', () async {
       final t = make();

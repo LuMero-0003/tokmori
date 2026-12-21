@@ -617,7 +617,9 @@ class WindowController {
     final w = geo.window;
     // Windows' arrangement (snapped, maximized, minimized) or the user's
     // drag under way: held until it is over (onWindowNormal, onUserPlaced).
-    if (w.managed || w.inMoveLoop) return;
+    // A mode switch places the hidden window regardless: the widget is
+    // never arranged, and syncPlacement then drops the dashboard's state.
+    if ((w.managed && !_placing) || w.inMoveLoop) return;
     // Hidden by the user: placed when shown.
     if (!w.visible && !showing) return;
     final need = _need ?? (showing ? _Need.fit : null);
