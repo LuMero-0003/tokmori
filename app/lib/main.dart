@@ -731,6 +731,9 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
       reduced: reduced,
       builder: (_) => SettingsPage(
         onSwitchToWidget: () => _switchMode(WindowMode.widget),
+        onResetPlaces: _window == null
+            ? null
+            : () => unawaited(_window?.forgetPlaces()),
         extra: const UpdateSettingsTile(),
       ),
     );

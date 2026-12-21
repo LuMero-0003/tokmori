@@ -266,6 +266,9 @@ class WindowController {
   /// Writes of places, one at a time, in order.
   Future<void> _writes = Future<void>.value();
 
+  /// Bumped by [forgetPlaces]: a place queued before it is not written.
+  int _epoch = 0;
+
   FrameSpec? _frame;
 
   /// Whether the dashboard is maximized (the caption's restore button).
@@ -504,8 +507,9 @@ class WindowController {
   void _save(WindowMode m, WindowGeometry geo) {
     final key = geo.layoutKey;
     final place = placeOf(geo.window.visibleRect, geo.monitors).toList();
+    final epoch = _epoch;
     _writes = _writes.then((_) async {
-      if (_disposed) return;
+      if (_disposed || epoch != _epoch) return;
       final s = readSettings();
       await writeSettings(
         s.copyWith(
@@ -520,6 +524,19 @@ class WindowController {
         ),
       );
     });
+  }
+
+  /// "창 위치 초기화": every saved place forgotten, including ones still
+  /// queued; the window stays where it is.
+  Future<void> forgetPlaces() {
+    ++_epoch;
+    _writes = _writes.then((_) async {
+      if (_disposed) return;
+      await writeSettings(
+        readSettings().copyWith(bounds: const {}, layoutBounds: const {}),
+      );
+    });
+    return flushBounds();
   }
 
   /// Waits for the places being written (before a mode switch and on

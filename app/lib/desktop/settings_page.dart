@@ -92,9 +92,19 @@ Route<void> settingsRoute({
 /// Every [Settings] field. Changes are saved immediately; the app root
 /// applies them (poll interval, providers, autostart, pin, theme).
 class SettingsPage extends ConsumerWidget {
-  const SettingsPage({super.key, this.onSwitchToWidget, this.extra});
+  const SettingsPage({
+    super.key,
+    this.onSwitchToWidget,
+    this.onResetPlaces,
+    this.extra,
+  });
 
   final VoidCallback? onSwitchToWidget;
+
+  /// "창 위치 초기화" through the window controller, so that places still
+  /// being written are dropped too; without one the settings are cleared
+  /// directly.
+  final VoidCallback? onResetPlaces;
 
   /// Extra section at the bottom (update status, version).
   final Widget? extra;
@@ -320,12 +330,13 @@ class SettingsPage extends ConsumerWidget {
                   OutlinedButton(
                     onPressed: s.bounds.isEmpty && s.layoutBounds.isEmpty
                         ? null
-                        : () => change(
-                            (s) => s.copyWith(
-                              bounds: const {},
-                              layoutBounds: const {},
-                            ),
-                          ),
+                        : onResetPlaces ??
+                              () => change(
+                                (s) => s.copyWith(
+                                  bounds: const {},
+                                  layoutBounds: const {},
+                                ),
+                              ),
                     child: const Text('창 위치 초기화'),
                   ),
                 ],
