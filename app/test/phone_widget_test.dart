@@ -1,0 +1,200 @@
+// The home-screen widget's model, and the test vectors that hold its
+// Kotlin rules (WidgetRules.kt) to the app's.
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tokmori/mobile/phone_copy.dart';
+import 'package:tokmori/mobile/phone_state.dart';
+import 'package:tokmori/mobile/phone_widget.dart';
+import 'package:tokmori/settings.dart' show WidgetPeriod;
+import 'package:tokmori/shared/provider_meta.dart';
+import 'package:tokmori/shared/widget_reset.dart';
+import 'package:tokmori_core/tokmori_core.dart';
+
+import 'support/fixtures.dart';
+
+SyncPayload payload(List<ProviderSnapshot> snaps) =>
+    SyncPayload.of(snaps, uploadedAt: fixedNow);
+
+void main() {
+  Map<String, Object> model(
+    PhoneContent? content, {
+    WidgetPeriod period = WidgetPeriod.fiveHour,
+    bool showRemaining = false,
+  }) => homeWidgetModel(content, period: period, showRemaining: showRemaining);
+
+  test('what there is to say without values', () {
+    String title(PhoneContent? c) =>
+        (model(c)['message']! as Map)['title'] as String;
+    final p = payload([claudeSnap()]);
+    expect(title(null), contains('연결해'));
+    expect(
+      title(PhoneContent(payload: p, problem: PhoneProblem.gone)),
+      contains('끊어졌어요'),
+    );
+    expect(
+      title(PhoneContent(payload: p, problem: PhoneProblem.newer)),
+      contains('업데이트'),
+    );
+    expect(title(const PhoneContent()), contains('아직'));
+    expect(
+      title(PhoneContent(payload: payload(const []))),
+      contains('서비스가 없어요'),
+    );
+    // Values that could be read stay.
+    expect(
+      model(PhoneContent(payload: p, problem: PhoneProblem.unreadable)),
+      contains('rings'),
+    );
+  });
+
+  test('rings and resets of the chosen period', () {
+    final c = PhoneContent(
+      payload: payload([
+        claudeSnap(fiveHour: 42),
+        codexSnap().copyWith(status: SnapshotStatus.stale),
+        ProviderSnapshot(
+          provider: ProviderId.antigravity,
+          windows: const [],
+          fetchedAt: fixedNow,
+          status: SnapshotStatus.needsLogin,
+        ),
+      ]),
+    );
+    final five = model(c);
+    expect(five['period'], '5시간');
+    expect(five['uploadedAt'], fixedNow.millisecondsSinceEpoch);
+    final rings = five['rings']! as List<Map<String, Object>>;
+    expect(rings.map((r) => r['initial']), ['C', 'X', 'G']);
+    expect(rings[0]['text'], '42%');
+    expect(rings[0]['share'], 42.0);
+    expect(rings[0]['level'], 'low');
+    expect(rings[1]['level'], 'stale');
+    expect(rings[2].containsKey('text'), isFalse);
+    expect(rings[2].containsKey('level'), isFalse);
+    final left = model(c, showRemaining: true)['rings']! as List;
+    expect((left[0] as Map)['text'], '58%');
+    expect((left[0] as Map)['share'], 58.0);
+    final week = model(c, period: WidgetPeriod.weekly);
+    expect(week['period'], '주간');
+    expect(week['resets'], isNot(five['resets']));
+  });
+
+  test('widget_rules.tsv is what the rules here say', () {
+    final now = fixedNow.toUtc();
+    int ms(DateTime t) => t.millisecondsSinceEpoch;
+    const second = Duration(seconds: 1);
+    const minute = Duration(minutes: 1);
+    const hour = Duration(hours: 1);
+    const day = Duration(days: 1);
+    final lines = <String>[];
+    for (final ago in [
+      -day,
+      -minute * 5 - second,
+      -minute * 5,
+      -second,
+      Duration.zero,
+      minute - second,
+      minute,
+      minute * 30,
+      minute * 30 + second,
+      hour - second,
+      hour,
+      day - second,
+      day,
+      day * 40,
+    ]) {
+      final at = now.subtract(ago);
+      lines.add(
+        [
+          'updated',
+          ms(at),
+          ms(now),
+          phoneUpdatedText(at, now),
+          phoneIsOld(at, now) ? 'old' : 'new',
+        ].join('\t'),
+      );
+    }
+    String countdown(DateTime at) {
+      final text = formatCountdown(at, now);
+      return text == resetPassedText ? phoneResetPassed : text;
+    }
+
+    for (final left in [
+      -day,
+      Duration.zero,
+      const Duration(milliseconds: 1),
+      minute - second,
+      minute,
+      minute * 35 + second * 59,
+      hour,
+      hour * 2 + minute * 10,
+      day - second,
+      day,
+      day + minute * 59,
+      day * 3 + hour * 4,
+    ]) {
+      final at = now.add(left);
+      lines.add(['countdown', ms(at), ms(now), countdown(at)].join('\t'));
+    }
+    const ids = [ProviderId.claude, ProviderId.codex, ProviderId.opencodeGo];
+    for (final resets in <List<(int, double)>>[
+      [],
+      [(35, 10)],
+      [(120, 80), (35, 49.9)],
+      [(120, 50), (35, 49.9)],
+      [(120, 80), (35, 90), (10, 0)],
+      [(-10, 99), (35, 1)],
+      [(-10, 99), (-20, 1)],
+      [(0, 50)],
+      [(35, 60), (35, 70)],
+      [(-5, 100), (200, 10), (100, 10)],
+    ]) {
+      final snaps = [
+        for (final (i, (minutes, used)) in resets.indexed)
+          ProviderSnapshot(
+            provider: ids[i],
+            fetchedAt: now,
+            status: SnapshotStatus.ok,
+            windows: [
+              UsageWindow(
+                id: '5h',
+                label: '5시간',
+                usedPercent: used,
+                resetAt: now.add(minute * minutes),
+              ),
+            ],
+          ),
+      ];
+      final pick = widgetReset(snaps, now);
+      final text = pick == null
+          ? ''
+          : '${providerName(pick.owner.provider)} '
+                '${widgetCountdown(snaps, now).replaceAll(resetPassedText, phoneResetPassed)}';
+      lines.add(
+        [
+          'next',
+          ms(now),
+          [
+            for (final s in snaps)
+              '${providerName(s.provider)},'
+                  '${ms(s.windows.single.resetAt!)},'
+                  '${s.windows.single.usedPercent}',
+          ].join(' '),
+          text,
+        ].join('\t'),
+      );
+    }
+    final file = File('android/app/src/test/resources/widget_rules.tsv');
+    if (Platform.environment['TOKMORI_WRITE_VECTORS'] == '1') {
+      file.writeAsStringSync('${lines.join('\n')}\n');
+    }
+    expect(
+      file.readAsStringSync().replaceAll('\r\n', '\n').trim().split('\n'),
+      lines,
+      reason:
+          'A rule changed: run this test with TOKMORI_WRITE_VECTORS=1, then '
+          'gradlew :app:testDebugUnitTest, and change WidgetRules.kt to match',
+    );
+  });
+}

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'mobile/camera_scanner.dart';
+import 'mobile/home_widget_host.dart';
 import 'mobile/phone_app.dart';
 import 'mobile/qr_scanner.dart';
 import 'settings.dart' show sharedPrefsProvider;
@@ -19,6 +20,7 @@ Future<void> main() async {
     ProviderScope(
       overrides: [
         sharedPrefsProvider.overrideWithValue(prefs),
+        homeWidgetProvider.overrideWithValue(updateHomeWidget),
         qrScannerProvider.overrideWithValue(const CameraQrScanner()),
       ],
       child: const TokmoriPhoneApp(),

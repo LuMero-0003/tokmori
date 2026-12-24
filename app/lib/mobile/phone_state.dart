@@ -5,7 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
-import '../settings.dart' show readStringPref, sharedPrefsProvider;
+import '../settings.dart'
+    show WidgetPeriod, readStringPref, sharedPrefsProvider;
 import '../shared/clock_state.dart';
 import 'phone_sync.dart';
 
@@ -20,16 +21,24 @@ class PhoneSettings {
   const PhoneSettings({
     this.themeMode = ThemeMode.system,
     this.showRemaining = false,
+    this.widgetPeriod = WidgetPeriod.fiveHour,
   });
 
   final ThemeMode themeMode;
   final bool showRemaining;
 
-  PhoneSettings copyWith({ThemeMode? themeMode, bool? showRemaining}) =>
-      PhoneSettings(
-        themeMode: themeMode ?? this.themeMode,
-        showRemaining: showRemaining ?? this.showRemaining,
-      );
+  /// Which limits the home-screen widget shows.
+  final WidgetPeriod widgetPeriod;
+
+  PhoneSettings copyWith({
+    ThemeMode? themeMode,
+    bool? showRemaining,
+    WidgetPeriod? widgetPeriod,
+  }) => PhoneSettings(
+    themeMode: themeMode ?? this.themeMode,
+    showRemaining: showRemaining ?? this.showRemaining,
+    widgetPeriod: widgetPeriod ?? this.widgetPeriod,
+  );
 
   static PhoneSettings read(SharedPreferences prefs) {
     final Object? json;
@@ -43,12 +52,19 @@ class PhoneSettings {
       themeMode:
           ThemeMode.values.asNameMap()[json['themeMode']] ?? ThemeMode.system,
       showRemaining: json['showRemaining'] == true,
+      widgetPeriod:
+          WidgetPeriod.values.asNameMap()[json['widgetPeriod']] ??
+          WidgetPeriod.fiveHour,
     );
   }
 
   Future<void> write(SharedPreferences prefs) => prefs.setString(
     phoneSettingsKey,
-    jsonEncode({'themeMode': themeMode.name, 'showRemaining': showRemaining}),
+    jsonEncode({
+      'themeMode': themeMode.name,
+      'showRemaining': showRemaining,
+      'widgetPeriod': widgetPeriod.name,
+    }),
   );
 }
 

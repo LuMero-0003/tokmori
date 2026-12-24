@@ -2,7 +2,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../shared/choice_bar.dart';
+import '../settings.dart' show WidgetPeriod;
 import '../shared/theme.dart';
+import '../shared/usage_period.dart';
 import 'phone_state.dart';
 
 class PhoneSettingsPage extends ConsumerWidget {
@@ -80,6 +82,17 @@ class PhoneSettingsPage extends ConsumerWidget {
                 value: s.showRemaining,
                 onChanged: (v) =>
                     notifier.update((s) => s.copyWith(showRemaining: v)),
+              ),
+            ),
+            section(
+              '홈 화면 위젯',
+              ChoiceBar<WidgetPeriod>(
+                choices: [
+                  for (final p in WidgetPeriod.values) (p, periodLabel(p)),
+                ],
+                value: s.widgetPeriod,
+                onChanged: (v) =>
+                    notifier.update((s) => s.copyWith(widgetPeriod: v)),
               ),
             ),
             section(

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_description">PC의 AI 코딩 도구 사용량</string>
+    <string name="widget_not_linked">PC와 연결해 주세요</string>
+    <string name="widget_not_linked_detail">눌러서 연결 코드를 입력하면 사용량이 보여요</string>
+</resources>
