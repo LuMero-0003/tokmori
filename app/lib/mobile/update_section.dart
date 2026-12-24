@@ -133,7 +133,20 @@ class PhoneUpdateSection extends ConsumerWidget {
             ),
           ),
         ),
-        if (s.available != null) const ReleasePageLink(),
+        if (s.available != null) ...[
+          const SizedBox(height: 4),
+          // What Android answers then is not known: said beforehand.
+          Text(
+            '갤럭시에서 설치가 막히면 설정 → 보안 및 개인정보 보호 → '
+            '보안 위험 자동 차단을 잠시 꺼 주세요.',
+            style: TextStyle(
+              fontSize: 13,
+              height: 19 / 13,
+              color: palette.mutedText,
+            ),
+          ),
+          const ReleasePageLink(),
+        ],
       ],
     );
   }

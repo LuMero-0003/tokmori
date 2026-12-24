@@ -1131,6 +1131,17 @@ void main() {
       });
     }
 
+    testWidgets("Samsung's Auto Blocker is named once there is an update", (
+      t,
+    ) async {
+      const help = '갤럭시에서 설치가 막히면 설정 → 보안 및 개인정보 보호 → 보안 위험 자동 차단을 잠시 꺼 주세요.';
+      await openSettings(t);
+      expect(find.text(help), findsNothing);
+      release('v0.5.0');
+      await press(t, '업데이트 확인');
+      expect(find.text(help), findsOneWidget);
+    });
+
     testWidgets('the section fits a small phone with large text', (t) async {
       release('v0.5.0');
       await open(t, size: const Size(360, 640), textScale: 2);
