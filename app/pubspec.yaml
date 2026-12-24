@@ -109,3 +109,10 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+# nativeapi (tray and menus) is only called on Windows: its C++ library is not
+# built into the phone's APK.
+hooks:
+  user_defines:
+    cnativeapi:
+      skip_platforms: [android, ios]
