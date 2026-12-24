@@ -212,6 +212,7 @@ void main() {
       final info = read('$res/xml/${name}_info.xml');
       // Neither a home screen's (1) nor Android's own lock screen (2).
       expect(info, contains('android:widgetCategory="0x2000"'));
+      // With "colorful" One UI took another app's off its list.
       expect(info, contains('app:widgetStyle="monotone"'));
       expect(info, contains('android:minWidth="${width}dp"'));
       expect(info, contains('android:minHeight="56dp"'));

@@ -159,6 +159,13 @@ class PhoneSettingsPage extends ConsumerWidget {
                     '놓았다면 켠 뒤 잠금화면을 확인해 주세요.',
                     style: noteStyle,
                   ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Galaxy S26 Ultra에서는 "토큰모리 잠금화면" 위젯이 '
+                    '잠금화면 시계와 같은 색으로 보였어요. 잘 안 보이면 '
+                    '잠금화면 편집에서 색을 바꿔 보세요.',
+                    style: noteStyle,
+                  ),
                 ],
               ),
             ),
