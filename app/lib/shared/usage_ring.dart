@@ -111,11 +111,15 @@ class _RingView extends StatelessWidget {
                             '—',
                             style: _numberStyle(size, palette.mutedText),
                           )
-                        : UsagePercent(
-                            outer.id,
-                            style: _numberStyle(
-                              size,
-                              muted ? palette.mutedText : palette.text,
+                        : FittedBox(
+                            // Large text: smaller, never on two lines.
+                            fit: BoxFit.scaleDown,
+                            child: UsagePercent(
+                              outer.id,
+                              style: _numberStyle(
+                                size,
+                                muted ? palette.mutedText : palette.text,
+                              ),
                             ),
                           ),
                     if (label.isNotEmpty)

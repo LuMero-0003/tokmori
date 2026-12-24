@@ -87,6 +87,8 @@ class ProviderCard extends StatefulWidget {
     this.refreshing = false,
     this.onSecondaryTap,
     this.failPulse,
+    this.copyOf = statusCopy,
+    this.resetPassed = resetPassedText,
   }) : assert(snapshot != null || provider != null),
        _provider = provider;
 
@@ -132,6 +134,13 @@ class ProviderCard extends StatefulWidget {
   /// Changes when a manual refresh ended with this provider still failing:
   /// the status line pulses once (not under reduced motion).
   final int? failPulse;
+
+  /// The wording for a snapshot without fresh values; the phone has its
+  /// own.
+  final StatusCopy? Function(ProviderSnapshot s, DateTime now) copyOf;
+
+  /// Shown for a limit whose reset time has passed.
+  final String resetPassed;
 
   ProviderId get provider => snapshot?.provider ?? _provider!;
 
@@ -193,7 +202,7 @@ class _ProviderCardState extends State<ProviderCard>
     final compact = widget.compact;
     final stale = snap != null && showsStale(snap, now);
     final sel = selectRings(snap?.windows ?? const []);
-    final copy = snap == null ? null : statusCopy(snap, now);
+    final copy = snap == null ? null : widget.copyOf(snap, now);
     final hint = snap == null ? null : graceHint(snap, now);
     final hasValues = sel.outer != null;
     // A prepaid balance (DeepSeek): amounts instead of a ring.
@@ -401,6 +410,7 @@ class _ProviderCardState extends State<ProviderCard>
           stale: stale,
           showRemaining: widget.showRemaining,
           now: now,
+          resetPassed: widget.resetPassed,
         ),
       );
       if (inner != null) {
@@ -413,6 +423,7 @@ class _ProviderCardState extends State<ProviderCard>
               stale: stale,
               showRemaining: widget.showRemaining,
               now: now,
+              resetPassed: widget.resetPassed,
             ),
           );
       } else if (sel.extras.isEmpty) {
@@ -441,6 +452,7 @@ class _ProviderCardState extends State<ProviderCard>
             stale: stale,
             showRemaining: widget.showRemaining,
             now: now,
+            resetPassed: widget.resetPassed,
             extra: true,
           ),
         );
@@ -654,6 +666,7 @@ class _LimitRow extends StatelessWidget {
     required this.stale,
     required this.showRemaining,
     required this.now,
+    required this.resetPassed,
     this.extra = false,
   });
 
@@ -661,6 +674,7 @@ class _LimitRow extends StatelessWidget {
   final bool stale;
   final bool showRemaining;
   final DateTime now;
+  final String resetPassed;
 
   /// A model-specific limit under the rings: smaller and muted.
   final bool extra;
@@ -675,7 +689,7 @@ class _LimitRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
-    final time = resetText(window, now);
+    final time = resetText(window, now, passed: resetPassed);
     final label = showRemaining && !extra ? '${window.label} 남음' : window.label;
     final nameStyle = TextStyle(
       fontSize: extra ? 13 : 14,
@@ -750,11 +764,14 @@ class _LimitRow extends StatelessWidget {
 /// "리셋 2시간 10분", "곧 갱신", "갱신 대기" (the reset time has passed:
 /// the value waits for the next refresh) or "" without a reset time. Time
 /// never resets a value.
-String resetText(UsageWindow w, DateTime now) {
+String resetText(
+  UsageWindow w,
+  DateTime now, {
+  String passed = resetPassedText,
+}) {
   final left = formatCountdown(w.resetAt, now);
-  return left.isEmpty || left == resetSoonText || left == resetPassedText
-      ? left
-      : '리셋 $left';
+  if (left == resetPassedText) return passed;
+  return left.isEmpty || left == resetSoonText ? left : '리셋 $left';
 }
 
 /// A 16 px icon with a line or two of muted text (loading, old values).

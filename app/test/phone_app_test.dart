@@ -1,0 +1,555 @@
+// The phone app (shared Dart, no plugins): linking, refreshing, states and
+// layout. GitHub is a MockClient; nothing goes out.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tokmori/mobile/link_page.dart';
+import 'package:tokmori/mobile/phone_app.dart';
+import 'package:tokmori/mobile/phone_copy.dart';
+import 'package:tokmori/mobile/phone_dashboard.dart';
+import 'package:tokmori/mobile/phone_state.dart';
+import 'package:tokmori/mobile/qr_scanner.dart';
+import 'package:tokmori/settings.dart' show sharedPrefsProvider;
+import 'package:tokmori/shared/clock_state.dart';
+import 'package:tokmori/shared/provider_card.dart';
+import 'package:tokmori/shared/usage_ring.dart';
+import 'package:tokmori_core/tokmori_core.dart';
+
+import 'support/fixtures.dart';
+
+const gistId = '0123456789abcdef0123456789abcdef';
+
+/// A pretend api.github.com.
+class FakeGitHub {
+  final asked = <http.BaseRequest>[];
+  FutureOr<http.Response> Function(http.Request r) answer = (_) =>
+      http.Response('', 404);
+
+  late final client = MockClient((r) async {
+    asked.add(r);
+    return answer(r);
+  });
+
+  void text(String content, {String etag = '"1"'}) => answer = (r) =>
+      r.headers['If-None-Match'] == etag
+      ? http.Response('', 304)
+      : http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'files': {
+                syncFileName: {'content': content},
+              },
+            }),
+          ),
+          200,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'etag': etag,
+          },
+        );
+
+  void status(int code, {Map<String, String> headers = const {}}) =>
+      answer = (_) => http.Response('', code, headers: headers);
+
+  void offline() => answer = (_) => throw http.ClientException('offline');
+}
+
+class FakeScanner implements QrScanner {
+  FakeScanner(this.result);
+  final String? result;
+  @override
+  bool get available => true;
+  @override
+  Future<String?> scan(BuildContext context) async => result;
+}
+
+String payload({
+  Iterable<ProviderSnapshot>? snaps,
+  Duration ago = const Duration(minutes: 3),
+}) => encodeSyncPayload(
+  snaps ?? [claudeSnap(), codexSnap(), agySnap()],
+  uploadedAt: fixedNow.subtract(ago),
+);
+
+Future<bool> loadFonts() async {
+  const w = r'C:\Windows\Fonts\';
+  final icons = File(
+    '${File(Platform.resolvedExecutable).parent.parent.parent.path}'
+    r'\material_fonts\materialicons-regular.otf',
+  );
+  final files = {
+    'Roboto': ['${w}segoeui.ttf', '${w}segoeuib.ttf'],
+    'Segoe UI': ['${w}segoeui.ttf', '${w}segoeuib.ttf'],
+    'Malgun Gothic': ['${w}malgun.ttf', '${w}malgunbd.ttf'],
+    if (icons.existsSync()) 'MaterialIcons': [icons.path],
+  };
+  if (!files.values.expand((f) => f).every((f) => File(f).existsSync())) {
+    return false;
+  }
+  for (final e in files.entries) {
+    final l = FontLoader(e.key);
+    for (final f in e.value) {
+      l.addFont(Future.value(ByteData.sublistView(File(f).readAsBytesSync())));
+    }
+    await l.load();
+  }
+  return true;
+}
+
+void main() {
+  late FakeGitHub github;
+  late SharedPreferences prefs;
+  late DateTime now;
+  var realFonts = false;
+  setUpAll(() async => realFonts = await loadFonts());
+  setUp(() async {
+    github = FakeGitHub();
+    now = fixedNow;
+    SharedPreferences.setMockInitialValues({});
+    prefs = await SharedPreferences.getInstance();
+  });
+
+  Future<void> linked([String? content]) async {
+    await prefs.setString(phoneLinkKey, gistId);
+    if (content != null) await prefs.setString(phonePayloadKey, content);
+  }
+
+  final shot = GlobalKey();
+  Future<ProviderContainer> open(
+    WidgetTester t, {
+    Size size = const Size(360, 800),
+    double dpr = 1,
+    double textScale = 1,
+    QrScanner scanner = const NoQrScanner(),
+  }) async {
+    t.view.physicalSize = size * dpr;
+    t.view.devicePixelRatio = dpr;
+    t.platformDispatcher.textScaleFactorTestValue = textScale;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearAllTestValues);
+    await t.pumpWidget(
+      RepaintBoundary(
+        key: shot,
+        child: ProviderScope(
+          overrides: [
+            sharedPrefsProvider.overrideWithValue(prefs),
+            httpClientProvider.overrideWithValue(github.client),
+            clockProvider.overrideWithValue(() => now),
+            qrScannerProvider.overrideWithValue(scanner),
+          ],
+          child: const TokmoriPhoneApp(),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    return ProviderScope.containerOf(t.element(find.byType(MaterialApp)));
+  }
+
+  group('linking', () {
+    testWidgets('first run asks for the code; a good one opens the cards', (
+      t,
+    ) async {
+      github.text(payload());
+      await open(t);
+      expect(find.byType(PhoneLinkPage), findsOneWidget);
+      expect(github.asked, isEmpty);
+      expect(find.text('QR 코드 찍기'), findsNothing);
+      await t.enterText(find.byType(TextField), syncLink(gistId));
+      await t.tap(find.text('연결'));
+      await t.pumpAndSettle();
+      expect(find.byType(PhoneDashboard), findsOneWidget);
+      expect(find.text('3분 전 갱신'), findsOneWidget);
+      expect(prefs.getString(phoneLinkKey), gistId);
+      expect(prefs.getString(phonePayloadKey), payload());
+      expect(prefs.getKeys(), {phoneLinkKey, phonePayloadKey});
+    });
+
+    testWidgets('text that is no code is refused without a request', (t) async {
+      await open(t);
+      await t.enterText(find.byType(TextField), 'https://example.com');
+      await t.tap(find.text('연결'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('코드 형식'), findsOneWidget);
+      expect(github.asked, isEmpty);
+    });
+
+    testWidgets('a dead code or no connection links nothing', (t) async {
+      await open(t);
+      await t.enterText(find.byType(TextField), gistId);
+      await t.tap(find.text('연결'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('이 코드의 연결을 찾지 못했어요'), findsOneWidget);
+      github.offline();
+      await t.tap(find.text('연결'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('인터넷'), findsOneWidget);
+      expect(prefs.getKeys(), isEmpty);
+    });
+
+    testWidgets('a scanner, when there is one, links by itself', (t) async {
+      github.text(payload());
+      await open(t, scanner: FakeScanner(syncLink(gistId)));
+      await t.tap(find.text('QR 코드 찍기'));
+      await t.pumpAndSettle();
+      expect(find.byType(PhoneDashboard), findsOneWidget);
+    });
+
+    testWidgets('unlinking forgets the link and the values', (t) async {
+      await linked(payload());
+      github.text(payload());
+      await open(t);
+      await t.tap(find.byTooltip('설정'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('연결 해제'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('해제하기'));
+      await t.pumpAndSettle();
+      expect(find.byType(PhoneLinkPage), findsOneWidget);
+      expect(prefs.getString(phoneLinkKey), isNull);
+      expect(prefs.getString(phonePayloadKey), isNull);
+    });
+
+    testWidgets('a damaged saved link counts as none', (t) async {
+      await prefs.setString(phoneLinkKey, '../user');
+      await prefs.setString(phonePayloadKey, payload());
+      await open(t);
+      expect(find.byType(PhoneLinkPage), findsOneWidget);
+      expect(github.asked, isEmpty);
+    });
+  });
+
+  group('refreshing', () {
+    testWidgets('at start, by pulling, and while open; asks with the etag', (
+      t,
+    ) async {
+      await linked();
+      github.text(payload());
+      final c = await open(t);
+      expect(github.asked, hasLength(1));
+      github.text(payload(snaps: [claudeSnap(fiveHour: 77)]), etag: '"2"');
+      await t.drag(find.byType(ListView), const Offset(0, 400));
+      await t.pumpAndSettle();
+      expect(github.asked, hasLength(2));
+      expect(github.asked[1].headers['If-None-Match'], '"1"');
+      expect(find.text('77%'), findsWidgets);
+      // Open for a while: asked again, unchanged.
+      now = now.add(phoneRefreshEvery);
+      await t.pump(NowTicker.period);
+      await t.pumpAndSettle();
+      expect(github.asked, hasLength(3));
+      expect(github.asked[2].headers['If-None-Match'], '"2"');
+      expect(c.read(phoneLinkProvider).problem, isNull);
+      expect(find.text('77%'), findsWidgets);
+      // In the background: nothing.
+      c.read(appVisibleProvider.notifier).set(false);
+      now = now.add(const Duration(hours: 1));
+      await t.pump(const Duration(hours: 1));
+      expect(github.asked, hasLength(3));
+      c.read(appVisibleProvider.notifier).set(true);
+      await t.pumpAndSettle();
+      expect(github.asked, hasLength(4));
+    });
+
+    testWidgets('offline: the last values stay, with a note', (t) async {
+      await linked(payload());
+      github.offline();
+      await open(t);
+      expect(find.byType(ProviderCard), findsWidgets);
+      expect(find.text('42%'), findsWidgets);
+      expect(find.textContaining('인터넷'), findsOneWidget);
+    });
+
+    testWidgets('rate limited: no request until GitHub allows one', (t) async {
+      await linked(payload());
+      github.status(403, headers: {'retry-after': '1200'});
+      final c = await open(t);
+      expect(find.textContaining('잠시 제한'), findsOneWidget);
+      expect(find.text('42%'), findsWidgets);
+      github.text(payload());
+      now = now.add(const Duration(minutes: 19));
+      await c.read(phoneLinkProvider.notifier).refresh();
+      expect(github.asked, hasLength(1));
+      now = now.add(const Duration(minutes: 1));
+      await c.read(phoneLinkProvider.notifier).refresh();
+      await t.pumpAndSettle();
+      expect(github.asked, hasLength(2));
+      expect(find.textContaining('잠시 제한'), findsNothing);
+    });
+
+    testWidgets('gone: says so and offers to link again; the link is kept '
+        'until then', (t) async {
+      await linked(payload());
+      github.status(404);
+      await open(t);
+      expect(find.text('연결이 끊어졌어요'), findsOneWidget);
+      expect(find.byType(ProviderCard), findsNothing);
+      expect(prefs.getString(phoneLinkKey), gistId);
+      await t.tap(find.text('다시 연결하기'));
+      await t.pumpAndSettle();
+      expect(find.byType(PhoneLinkPage), findsOneWidget);
+      expect(prefs.getKeys(), isEmpty);
+    });
+
+    testWidgets('a newer format asks for an update, also after a 304', (
+      t,
+    ) async {
+      await linked(payload());
+      github.text('{"version":2}');
+      final c = await open(t);
+      expect(find.text('앱을 업데이트하세요'), findsOneWidget);
+      expect(find.text('42%'), findsWidgets, reason: 'last values kept');
+      expect(prefs.getString(phonePayloadKey), payload());
+      await c.read(phoneLinkProvider.notifier).refresh();
+      await t.pumpAndSettle();
+      expect(github.asked.last.headers['If-None-Match'], '"1"');
+      expect(find.text('앱을 업데이트하세요'), findsOneWidget);
+    });
+
+    testWidgets('an unreadable file changes nothing', (t) async {
+      await linked(payload());
+      github.text('{{{');
+      await open(t);
+      expect(find.text('42%'), findsWidgets);
+      expect(find.textContaining('읽지 못했어요'), findsOneWidget);
+      expect(prefs.getString(phonePayloadKey), payload());
+    });
+
+    testWidgets('an answer after unlinking is dropped', (t) async {
+      await linked(payload());
+      github.text(payload());
+      final c = await open(t);
+      final slow = Completer<http.Response>();
+      github.answer = (_) => slow.future;
+      final done = c.read(phoneLinkProvider.notifier).refresh();
+      await c.read(phoneLinkProvider.notifier).unlink();
+      slow.complete(http.Response('', 404));
+      await done;
+      await t.pumpAndSettle();
+      expect(c.read(phoneLinkProvider).gistId, isNull);
+      expect(c.read(phoneLinkProvider).problem, isNull);
+      expect(prefs.getKeys(), isEmpty);
+    });
+  });
+
+  group('what the cards say', () {
+    testWidgets('dimmed after 30 minutes', (t) async {
+      double opacity() => t
+          .widget<Opacity>(find.byKey(const ValueKey('phone-cards-dim')).first)
+          .opacity;
+      await linked(payload(ago: const Duration(minutes: 30)));
+      github.offline();
+      final c = await open(t);
+      expect(opacity(), 1);
+      now = now.add(const Duration(minutes: 1));
+      c.invalidate(nowProvider);
+      await t.pumpAndSettle();
+      expect(find.text('31분 전 갱신'), findsOneWidget);
+      expect(opacity(), lessThan(1));
+    });
+
+    testWidgets('a passed reset waits for the PC, the value stays', (t) async {
+      await linked(payload(ago: const Duration(hours: 1)));
+      github.offline();
+      now = now.add(const Duration(minutes: 36)); // Codex: 35 min
+      await open(t, size: const Size(360, 2400));
+      expect(find.text('PC 갱신 대기'), findsOneWidget);
+      expect(find.text('87%'), findsWidgets);
+    });
+
+    test('states are worded for the phone', () {
+      for (final status in SyncStatus.values) {
+        for (final values in [true, false]) {
+          final s = phoneSnapshot(
+            ProviderId.claude,
+            SyncEntry(
+              status: status,
+              fetchedAt: values ? fixedNow : null,
+              windows: values ? claudeSnap().windows : const [],
+            ),
+            uploadedAt: fixedNow,
+          );
+          final copy = phoneStatusCopy(s, fixedNow);
+          if (status == SyncStatus.ok && values) {
+            expect(copy, isNull);
+            continue;
+          }
+          expect('$copy', contains('PC'), reason: '$status $values');
+        }
+      }
+    });
+  });
+
+  group('settings', () {
+    testWidgets('theme and used / remaining are kept', (t) async {
+      await linked(payload());
+      github.text(payload());
+      await open(t);
+      await t.tap(find.byTooltip('설정'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('다크'));
+      await t.tap(find.text('남은 양'));
+      await t.pumpAndSettle();
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(find.text('58%'), findsWidgets);
+      expect(
+        Theme.of(t.element(find.byType(PhoneDashboard))).brightness,
+        Brightness.dark,
+      );
+      final saved = PhoneSettings.read(prefs);
+      expect(saved.themeMode, ThemeMode.dark);
+      expect(saved.showRemaining, isTrue);
+    });
+
+    test('unreadable settings are the defaults', () async {
+      await prefs.setString(phoneSettingsKey, '{{{');
+      expect(PhoneSettings.read(prefs).themeMode, ThemeMode.system);
+      await prefs.setString(phoneSettingsKey, '{"themeMode":3}');
+      expect(PhoneSettings.read(prefs).showRemaining, isFalse);
+    });
+  });
+
+  group('layout', () {
+    testWidgets('large text: the ring keeps its number on one line', (t) async {
+      await linked();
+      github.text(payload());
+      await open(t, textScale: 2);
+      final number = find.descendant(
+        of: find.byType(UsageRing).first,
+        matching: find.text('42%'),
+      );
+      final p = t.renderObject<RenderParagraph>(
+        find.descendant(of: number, matching: find.byType(RichText)),
+      );
+      expect(p.size.height, lessThan(p.size.width));
+    });
+
+    final states = {
+      'cards': [claudeSnap(), codexSnap(), agySnap(), ocSnap()],
+      'trouble': [
+        claudeSnap(status: SnapshotStatus.stale),
+        ProviderSnapshot(
+          provider: ProviderId.codex,
+          windows: const [],
+          fetchedAt: fixedNow,
+          status: SnapshotStatus.needsLogin,
+        ),
+        ProviderSnapshot(
+          provider: ProviderId.antigravity,
+          windows: const [],
+          fetchedAt: fixedNow,
+          status: SnapshotStatus.notInstalled,
+        ),
+      ],
+    };
+
+    Future<void> capture(WidgetTester t, String name) async {
+      if (!realFonts) return;
+      await t.runAsync(() async {
+        for (final e in find.byType(Image).evaluate()) {
+          await precacheImage((e.widget as Image).image, e);
+        }
+      });
+      await t.pumpAndSettle();
+      final boundary =
+          shot.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      await t.runAsync(() async {
+        final image = await boundary.toImage(pixelRatio: 2);
+        final png = await image.toByteData(format: ui.ImageByteFormat.png);
+        image.dispose();
+        final f = File('../dist/shots/v040_phone_$name.png');
+        await f.parent.create(recursive: true);
+        await f.writeAsBytes(png!.buffer.asUint8List());
+      });
+    }
+
+    for (final size in const [Size(360, 800), Size(412, 915)]) {
+      for (final theme in [ThemeMode.light, ThemeMode.dark]) {
+        for (final scale in [1.0, 2.0]) {
+          final tag =
+              '${size.width.toInt()}_${theme.name}${scale == 1 ? '' : '_large'}';
+          testWidgets('every screen at $tag', (t) async {
+            await PhoneSettings(themeMode: theme).write(prefs);
+            await open(t, size: size, textScale: scale);
+            expect(t.takeException(), isNull);
+            await capture(t, 'link_$tag');
+            for (final e in states.entries) {
+              await t.pumpWidget(const SizedBox());
+              await linked();
+              github.text(payload(snaps: e.value));
+              await open(t, size: size, textScale: scale);
+              expect(t.takeException(), isNull);
+              await capture(t, '${e.key}_$tag');
+              await t.drag(find.byType(ListView), const Offset(0, -900));
+              await t.pumpAndSettle();
+              await t.drag(find.byType(ListView), const Offset(0, -3000));
+              await t.pumpAndSettle();
+              expect(t.takeException(), isNull);
+            }
+            await capture(t, 'trouble_end_$tag');
+            await t.pumpWidget(const SizedBox());
+            github.status(404);
+            await open(t, size: size, textScale: scale);
+            expect(t.takeException(), isNull);
+            await capture(t, 'gone_$tag');
+            await t.tap(find.byTooltip('설정'));
+            await t.pumpAndSettle();
+            expect(t.takeException(), isNull);
+            await capture(t, 'settings_$tag');
+            await t.pumpWidget(const SizedBox());
+            await linked(payload(ago: const Duration(minutes: 50)));
+            github.offline();
+            await open(t, size: size, textScale: scale);
+            expect(t.takeException(), isNull);
+            await capture(t, 'old_offline_$tag');
+          });
+        }
+      }
+    }
+  });
+
+  test('the phone entry reaches no Windows-only code', () {
+    // Everything imported or exported from lib/main_mobile.dart on.
+    final seen = <String>{};
+    final packages = <String>{};
+    void visit(String path) {
+      if (!seen.add(path)) return;
+      final text = File(path).readAsStringSync();
+      for (final m in RegExp(
+        r"^(?:import|export|part) '([^']+)'",
+        multiLine: true,
+      ).allMatches(text)) {
+        final uri = m[1]!;
+        if (uri.contains(':')) {
+          packages.add(uri.split('/').first);
+        } else {
+          visit(File(path).uri.resolve(uri).toFilePath());
+        }
+      }
+    }
+
+    visit(File('lib/main_mobile.dart').absolute.path);
+    expect(seen.length, greaterThan(10));
+    expect(seen.where((p) => p.contains('desktop')), isEmpty);
+    expect(
+      packages.intersection({
+        'dart:ffi',
+        'package:window_manager',
+        'package:tray_manager',
+        'package:nativeapi',
+        'package:local_notifier',
+      }),
+      isEmpty,
+    );
+  });
+}

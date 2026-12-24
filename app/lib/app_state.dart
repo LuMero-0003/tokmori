@@ -1,28 +1,20 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:http/http.dart' as http;
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'opencode_state.dart';
 import 'settings.dart';
+import 'shared/clock_state.dart';
+
+export 'shared/clock_state.dart';
 
 /// The user's home directory; collectors read CLI files below it.
 final homeDirProvider = Provider<String>(
   (ref) =>
       Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? '',
 );
-
-/// Current time. Overridden in tests.
-final clockProvider = Provider<DateTime Function()>((ref) => DateTime.now);
-
-final httpClientProvider = Provider<http.Client>((ref) {
-  final client = http.Client();
-  ref.onDispose(client.close);
-  return client;
-});
 
 /// Where a DeepSeek key may be stored (see [DeepSeekKeySource]).
 final deepSeekKeysProvider = Provider<DeepSeekKeySource>(
@@ -382,28 +374,6 @@ void applySettingsToPoller(
   }
 }
 
-/// False while the window is hidden (tray), minimized, or the app lifecycle
-/// is hidden or paused; animations, timers and the clock pause. Losing focus
-/// alone keeps it true. Collection and alerts go on regardless.
-class AppVisible extends Notifier<bool> {
-  bool _window = true;
-  bool _lifecycle = true;
-
-  @override
-  bool build() => true;
-
-  /// The window was shown (true) or hidden or minimized (false).
-  void set(bool visible) {
-    _window = visible;
-    state = _window && _lifecycle;
-  }
-
-  void setLifecycle(AppLifecycleState s) {
-    _lifecycle = s != AppLifecycleState.hidden && s != AppLifecycleState.paused;
-    state = _window && _lifecycle;
-  }
-}
-
 /// Windows "animation effects" off, as read by the runner. Combined with
 /// [MediaQueryData.disableAnimations] at the app root.
 class ReduceMotion extends Notifier<bool> {
@@ -416,27 +386,6 @@ class ReduceMotion extends Notifier<bool> {
 final reduceMotionProvider = NotifierProvider<ReduceMotion, bool>(
   ReduceMotion.new,
 );
-
-final appVisibleProvider = NotifierProvider<AppVisible, bool>(AppVisible.new);
-
-/// "Now" for countdowns, "N분 전 갱신" and Mori's summary, shared by every
-/// page. Ticks every 30 s while the window is visible, stops while hidden
-/// and jumps to the current time as soon as the window is shown again.
-final nowProvider = NotifierProvider<NowTicker, DateTime>(NowTicker.new);
-
-class NowTicker extends Notifier<DateTime> {
-  static const period = Duration(seconds: 30);
-
-  @override
-  DateTime build() {
-    final clock = ref.watch(clockProvider);
-    if (ref.watch(appVisibleProvider)) {
-      final t = Timer.periodic(period, (_) => state = clock());
-      ref.onDispose(t.cancel);
-    }
-    return clock();
-  }
-}
 
 /// Latest snapshot per enabled provider. Subscribes before anything can
 /// be emitted: a collector that answers at once (not installed, a fake)
