@@ -25,6 +25,7 @@ import 'package:tokmori/mobile/phone_state.dart';
 import 'package:tokmori/mobile/phone_update.dart';
 import 'package:tokmori/mobile/qr_scanner.dart';
 import 'package:tokmori/settings.dart' show sharedPrefsProvider;
+import 'package:tokmori/shared/bubble_tail.dart';
 import 'package:tokmori/shared/clock_state.dart';
 import 'package:tokmori/shared/mori.dart';
 import 'package:tokmori/shared/mori_lines.dart';
@@ -736,11 +737,14 @@ void main() {
     Mori mori(WidgetTester t) => t.widget(find.byType(Mori));
 
     /// What the bubble says once typed, for screen readers too.
-    Finder says(String text) => find.byWidgetPredicate(
-      (w) =>
-          w is Semantics &&
-          w.properties.liveRegion == true &&
-          (w.properties.label ?? '').contains(text),
+    Finder says(String text) => find.descendant(
+      of: find.byKey(const ValueKey('mori-bubble')),
+      matching: find.byWidgetPredicate(
+        (w) =>
+            w is Semantics &&
+            w.properties.liveRegion == true &&
+            (w.properties.label ?? '').contains(text),
+      ),
     );
 
     testWidgets('sits above the cards and scrolls with them', (t) async {
@@ -806,11 +810,22 @@ void main() {
       expect(mori(t).stage, MoriStage.calm);
       expect(mori(t).summary, PhoneMoriState.old.lines.first);
       expect(mori(t).reaction, isNull);
-      final dim = find.ancestor(
-        of: find.byType(Mori),
+      // Mori is dimmed like the cards, its words are not.
+      expect(mori(t).opacity, 0.6);
+      t.state<PhoneMoriRow>(find.byType(PhoneMori)).say('…');
+      await t.pump();
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      final above = find.ancestor(
+        of: find.descendant(
+          of: find.byKey(const ValueKey('mori-bubble')),
+          matching: find.byType(TailedBubble),
+        ),
         matching: find.byType(Opacity),
       );
-      expect(t.widget<Opacity>(dim.first).opacity, 0.6);
+      for (final o in t.widgetList<Opacity>(above)) {
+        expect(o.opacity, 1);
+      }
     });
 
     testWidgets('new values: reacts as on the PC, not to old ones', (t) async {
@@ -881,7 +896,123 @@ void main() {
       expect(t.binding.hasScheduledFrame, isFalse);
       await t.tap(sprite);
       await t.pump();
-      expect(find.textContaining('87% 사용'), findsOneWidget);
+      expect(says('87% 사용'), findsOneWidget);
+      await t.pump(const Duration(seconds: 6));
+    });
+
+    for (final width in [360.0, 412.0]) {
+      for (final scale in [1.0, 2.0]) {
+        testWidgets('a bubble covers no other text: $width at $scale x', (
+          t,
+        ) async {
+          void check(String text, {bool long = false, bool stands = false}) {
+            final bubble = find.descendant(
+              of: find.byKey(const ValueKey('mori-bubble')),
+              matching: find.byType(TailedBubble),
+            );
+            expect(bubble, findsOneWidget, reason: text);
+            final r = t.getRect(bubble);
+            expect(r.left, greaterThanOrEqualTo(0));
+            expect(r.right, lessThanOrEqualTo(width));
+            if (long) expect(r.height, greaterThan(scale * 40));
+            final others = find.byWidgetPredicate(
+              (w) => w is Text || w is IconButton || w is ProviderCard,
+            );
+            var seen = 0;
+            for (final e in others.evaluate()) {
+              if (find
+                  .descendant(
+                    of: find.byType(Mori),
+                    matching: find.byWidget(e.widget),
+                  )
+                  .evaluate()
+                  .isNotEmpty) {
+                continue;
+              }
+              final box = e.renderObject! as RenderBox;
+              final o = box.localToGlobal(Offset.zero) & box.size;
+              expect(o.overlaps(r), isFalse, reason: '${e.widget} / $text');
+              seen++;
+            }
+            expect(seen, greaterThan(3));
+            final sprite = t.getRect(
+              find.descendant(
+                of: find.byType(Mori),
+                matching: find.byType(Image),
+              ),
+            );
+            expect(r.bottom, lessThanOrEqualTo(sprite.top));
+            final shape = t.renderObject<RenderTailedBubble>(bubble);
+            // Not painted yet in the first frame of fading in.
+            if (shape.lastTail == null && !stands) return;
+            expect(shape.lastTail!.side, AxisDirection.down);
+            expect(
+              shape.localToGlobal(Offset(shape.lastTail!.at, 0)).dx,
+              inInclusiveRange(sprite.left, sprite.right),
+            );
+          }
+
+          await prefs.setString(
+            phoneUpdateKey,
+            jsonEncode({'checkedAt': now.toIso8601String(), 'latest': '9.9.9'}),
+          );
+          await linked(payload(ago: const Duration(minutes: 50)));
+          github.offline();
+          await open(t, size: Size(width, 1600), textScale: scale);
+          expect(find.textContaining('PC가 꺼져 있거나'), findsOneWidget);
+          expect(find.textContaining('새 버전이 있어요'), findsOneWidget);
+          final row = t.state<PhoneMoriRow>(find.byType(PhoneMori));
+          final lines = [for (final s in PhoneMoriState.values) ...s.lines]
+            ..sort((a, b) => b.length - a.length);
+          for (final (text, long) in [
+            (lines.first, false),
+            ('${lines.first}. ${lines[1]}. ${lines[2]}', true),
+          ]) {
+            row.say(text);
+            // While it opens and types, and once it stands.
+            for (var i = 0; i < 40; i++) {
+              await t.pump(const Duration(milliseconds: 50));
+              if (i > 0) check(text);
+            }
+            check(text, long: long, stands: true);
+            await t.pump(const Duration(seconds: 8));
+            await t.pump(const Duration(seconds: 1));
+            expect(find.byKey(const ValueKey('mori-bubble')), findsNothing);
+          }
+        });
+      }
+    }
+
+    testWidgets('one line fits without moving the cards', (t) async {
+      await linked(payload());
+      github.text(payload());
+      await open(t);
+      final card = find.byType(ProviderCard).first;
+      final y = t.getTopLeft(card).dy;
+      t.state<PhoneMoriRow>(find.byType(PhoneMori)).say('리셋됐어요');
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(find.byKey(const ValueKey('mori-bubble')), findsOneWidget);
+      expect(t.getTopLeft(card).dy, y);
+      await t.pump(const Duration(seconds: 6));
+    });
+
+    testWidgets('asked for while its room is scrolled off: comes back', (
+      t,
+    ) async {
+      await linked(payload());
+      github.text(payload());
+      await open(t);
+      await t.drag(find.byType(ListView), const Offset(0, -80));
+      await t.pumpAndSettle();
+      await t.tap(find.byType(ProviderCard).first);
+      await t.pump();
+      await t.pumpAndSettle();
+      final top = t.getTopLeft(find.byType(ListView)).dy;
+      expect(
+        t.getTopLeft(find.byKey(const ValueKey('mori-bubble'))).dy,
+        greaterThanOrEqualTo(top),
+      );
       await t.pump(const Duration(seconds: 6));
     });
 

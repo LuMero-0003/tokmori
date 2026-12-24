@@ -110,6 +110,7 @@ class TailedBubble extends SingleChildRenderObjectWidget {
   const TailedBubble({
     super.key,
     required this.target,
+    this.targetNow,
     required this.color,
     required this.borderColor,
     required this.shadowColor,
@@ -119,6 +120,10 @@ class TailedBubble extends SingleChildRenderObjectWidget {
   });
 
   final Offset? target;
+
+  /// Instead of [target], asked at each paint: for a bubble that scrolls
+  /// along with what it points at.
+  final Offset? Function()? targetNow;
 
   /// How the bubble sits by Mori: above or below it (vertical), beside it
   /// (horizontal); the tail goes on that axis.
@@ -135,6 +140,7 @@ class TailedBubble extends SingleChildRenderObjectWidget {
   RenderTailedBubble createRenderObject(BuildContext context) =>
       RenderTailedBubble(
         target: target,
+        targetNow: targetNow,
         color: color,
         borderColor: borderColor,
         shadowColor: shadowColor,
@@ -149,6 +155,7 @@ class TailedBubble extends SingleChildRenderObjectWidget {
   ) {
     renderObject
       ..target = target
+      ..targetNow = targetNow
       ..color = color
       ..borderColor = borderColor
       ..shadowColor = shadowColor
@@ -160,6 +167,7 @@ class TailedBubble extends SingleChildRenderObjectWidget {
 class RenderTailedBubble extends RenderProxyBox {
   RenderTailedBubble({
     required this._target,
+    this._targetNow,
     required this._color,
     required this._borderColor,
     required this._shadowColor,
@@ -178,6 +186,13 @@ class RenderTailedBubble extends RenderProxyBox {
   set target(Offset? v) {
     if (v == _target) return;
     _target = v;
+    markNeedsPaint();
+  }
+
+  Offset? Function()? _targetNow;
+  set targetNow(Offset? Function()? v) {
+    if (v == _targetNow) return;
+    _targetNow = v;
     markNeedsPaint();
   }
 
@@ -215,7 +230,8 @@ class RenderTailedBubble extends RenderProxyBox {
   @override
   void paint(PaintingContext context, Offset offset) {
     final canvas = context.canvas;
-    final target = _target;
+    final now = _targetNow;
+    final target = now == null ? _target : now();
     final local = target == null ? null : target - localToGlobal(Offset.zero);
     final tail = local == null
         ? null

@@ -94,6 +94,8 @@ class Mori extends StatefulWidget {
     required this.summary,
     this.height = 64,
     this.roam = true,
+    this.bubbleRoom = false,
+    this.opacity = 1,
     this.lookUpKey,
     this.reaction,
     this.say,
@@ -108,6 +110,15 @@ class Mori extends StatefulWidget {
   final String summary;
   final double height;
   final bool roam;
+
+  /// The bubble has room of its own above Mori, in the page's layout, and
+  /// covers nothing: always one line's, more while it says more. Mori is
+  /// then as much taller than [height]. Otherwise the bubble floats over
+  /// the page. With [roam] only.
+  final bool bubbleRoom;
+
+  /// Of Mori alone, not of the bubble.
+  final double opacity;
 
   /// Changes whenever new usage data arrives; each change makes Mori look
   /// up at the panels (see [latestFetch]).
@@ -203,6 +214,18 @@ class _MoriState extends State<Mori>
   MoriMotion? _motion;
   bool _reduced = false;
   final _bubble = OverlayPortalController();
+
+  /// [Mori.bubbleRoom]: the bubble is up.
+  bool _inRoom = false;
+  final _spriteKey = GlobalKey();
+
+  bool get _showing => widget.bubbleRoom ? _inRoom : _bubble.isShowing;
+
+  void _showOverlay() {
+    if (!widget.bubbleRoom) return _bubble.show();
+    setState(() => _inRoom = true);
+  }
+
   Timer? _bubbleTimer;
 
   /// Next sprite change of a standing or sleeping Mori (no ticker then).
@@ -603,7 +626,7 @@ class _MoriState extends State<Mori>
     // Idle talk never covers a bubble that is up, nor what the user just
     // asked for.
     final at = _userAt;
-    if (_bubble.isShowing ||
+    if (_showing ||
         (at != null && DateTime.now().difference(at) < _idleAfterUser)) {
       return;
     }
@@ -616,7 +639,7 @@ class _MoriState extends State<Mori>
     _reactionDelay?.cancel();
     if (_suspended || !TickerMode.valuesOf(context).enabled) return;
     _reactionDelay = Timer(Motion.change, () {
-      if (!mounted || (_userOpened && _bubble.isShowing)) return;
+      if (!mounted || (_userOpened && _showing)) return;
       _open(r.text, r.icon, const Duration(milliseconds: 1600));
     });
   }
@@ -645,8 +668,7 @@ class _MoriState extends State<Mori>
   }) {
     if (_suspended) return;
     _bubbleTimer?.cancel();
-    final up =
-        _bubble.isShowing && _bubbleAnim.status != AnimationStatus.reverse;
+    final up = _showing && _bubbleAnim.status != AnimationStatus.reverse;
     final typing = _typing != null;
     final same = up && !typing && text == _shownText && icon == _shownIcon;
     setState(() {
@@ -664,9 +686,9 @@ class _MoriState extends State<Mori>
           : 0,
       letters,
     );
-    if (!_bubble.isShowing) {
+    if (!_showing) {
       _hovered = false;
-      _bubble.show();
+      _showOverlay();
       if (_reduced) {
         _bubbleAnim.value = 1;
       } else {
@@ -674,6 +696,16 @@ class _MoriState extends State<Mori>
       }
     } else if (_bubbleAnim.status == AnimationStatus.reverse) {
       _bubbleAnim.forward();
+    }
+    // Its room may be scrolled off the top while Mori is not.
+    if (widget.bubbleRoom && asked) {
+      unawaited(
+        Scrollable.ensureVisible(
+          context,
+          duration: Motion.of(context, Motion.base),
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+        ),
+      );
     }
   }
 
@@ -728,7 +760,7 @@ class _MoriState extends State<Mori>
 
   void _closeBubble({bool now = false}) {
     _stopBubbleTimers();
-    if (!_bubble.isShowing) return;
+    if (!_showing) return;
     if (now || _reduced) {
       _bubbleAnim.value = 0;
       _hideOverlay();
@@ -743,7 +775,8 @@ class _MoriState extends State<Mori>
   /// no longer counts as hovering.
   void _hideOverlay() {
     _hovered = false;
-    _bubble.hide();
+    if (!widget.bubbleRoom) return _bubble.hide();
+    setState(() => _inRoom = false);
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent e) {
@@ -753,7 +786,7 @@ class _MoriState extends State<Mori>
       _showBubble();
       return KeyEventResult.handled;
     }
-    if (k == LogicalKeyboardKey.escape && _bubble.isShowing) {
+    if (k == LogicalKeyboardKey.escape && _showing) {
       _closeBubble();
       return KeyEventResult.handled;
     }
@@ -776,6 +809,135 @@ class _MoriState extends State<Mori>
     _cancelGlide();
     _ticker.dispose();
     super.dispose();
+  }
+
+  /// What the user asked for takes the mouse: the wheel scrolls a long
+  /// answer in the small widget, and it stays open while hovered. Other
+  /// bubbles let every click through.
+  Widget _ignoring({required Widget child}) =>
+      IgnorePointer(ignoring: !_userOpened, child: child);
+
+  /// Fading in and out, closing on a tap.
+  Widget _bubbleBody({Offset? target, Offset? Function()? targetNow}) =>
+      AnimatedBuilder(
+        key: const ValueKey('mori-bubble'),
+        animation: _bubbleAnim,
+        builder: (context, child) {
+          final t = _bubbleAnim.status == AnimationStatus.reverse
+              ? Motion.exit.transform(_bubbleAnim.value)
+              : Motion.enter.transform(_bubbleAnim.value);
+          final dy = _bubbleAnim.status == AnimationStatus.reverse
+              ? 2 * (1 - t)
+              : 4 * (1 - t);
+          return Opacity(
+            opacity: t.clamp(0.0, 1.0),
+            child: Transform.translate(offset: Offset(0, dy), child: child),
+          );
+        },
+        child: MouseRegion(
+          onEnter: (_) {
+            _hovered = true;
+            _bubbleTimer?.cancel();
+          },
+          onExit: (_) {
+            _hovered = false;
+            if (!_showing || _typing != null) return;
+            _bubbleTimer?.cancel();
+            _bubbleTimer = Timer(_afterHover, () => _closeBubble());
+          },
+          child: TapRegion(
+            groupId: this,
+            child: GestureDetector(
+              // Still typing: the rest at once; else it closes.
+              onTap: () => _typing != null ? _finishTyping() : _closeBubble(),
+              child: RepaintBoundary(
+                child: ValueListenableBuilder<int>(
+                  valueListenable: _typedSteps,
+                  builder: (context, done, _) {
+                    final main = _mainText();
+                    return _Bubble(
+                      target: target,
+                      targetNow: targetNow,
+                      beside: !widget.roam,
+                      text: main,
+                      label: _shownText ?? widget.summary,
+                      extra: _extra,
+                      icon: _shownIcon,
+                      compact: !widget.roam,
+                      letters: MoriTyping.shown(
+                        _typedFrom,
+                        _letters(),
+                        done,
+                        _typeSteps,
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+  /// Mori's head now (global coordinates).
+  Offset? _headNow() {
+    final box = _spriteKey.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return null;
+    return box.localToGlobal(Offset(box.size.width / 2, box.size.height * 0.3));
+  }
+
+  /// See [Mori.bubbleRoom]. An unseen bubble holding all of the text (or
+  /// none) makes the room, so it changes once, not with each typed line.
+  /// [head]: 0 at the left edge, 1 at the right.
+  Widget _room(double head) {
+    final room = Visibility.maintain(
+      visible: false,
+      child: ExcludeSemantics(
+        child: _Bubble(
+          target: null,
+          beside: false,
+          text: _inRoom ? _mainText() : ' ',
+          label: '',
+          extra: _inRoom ? _extra : null,
+          icon: _inRoom ? _shownIcon : null,
+          letters: _inRoom ? _letters() : 1,
+        ),
+      ),
+    );
+    Widget limited(Widget child) => Align(
+      // Whatever its width, some of the bubble is right above the head.
+      alignment: Alignment(head * 2 - 1, 1),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: _BubbleLayout.maxWidth),
+        child: child,
+      ),
+    );
+    final slot = Stack(
+      children: [
+        Align(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: _BubbleLayout.maxWidth),
+            child: room,
+          ),
+        ),
+        if (_inRoom)
+          Positioned.fill(
+            child: limited(_ignoring(child: _bubbleBody(targetNow: _headNow))),
+          ),
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: _reduced
+          ? slot
+          : AnimatedSize(
+              duration: Motion.base,
+              curve: Motion.enter,
+              alignment: Alignment.bottomCenter,
+              child: slot,
+            ),
+    );
   }
 
   @override
@@ -842,6 +1004,9 @@ class _MoriState extends State<Mori>
         ],
       );
     }
+    if (widget.opacity < 1) {
+      sprite = Opacity(opacity: widget.opacity, child: sprite);
+    }
     // The sprites (and the hand) face right.
     if (m.facing < 0) sprite = Transform.flip(flipX: true, child: sprite);
     sprite = OverlayPortal.overlayChildLayoutBuilder(
@@ -859,74 +1024,10 @@ class _MoriState extends State<Mori>
         final head =
             origin + Offset(anchor.center.dx, anchor.top + anchor.height * 0.3);
         return Positioned.fill(
-          // What the user asked for takes the mouse: the wheel scrolls a
-          // long answer in the small widget, and it stays open while
-          // hovered. Other bubbles let every click through.
-          child: IgnorePointer(
-            ignoring: !_userOpened,
+          child: _ignoring(
             child: CustomSingleChildLayout(
               delegate: _BubbleLayout(anchor, beside: !widget.roam),
-              child: AnimatedBuilder(
-                animation: _bubbleAnim,
-                builder: (context, child) {
-                  final t = _bubbleAnim.status == AnimationStatus.reverse
-                      ? Motion.exit.transform(_bubbleAnim.value)
-                      : Motion.enter.transform(_bubbleAnim.value);
-                  final dy = _bubbleAnim.status == AnimationStatus.reverse
-                      ? 2 * (1 - t)
-                      : 4 * (1 - t);
-                  return Opacity(
-                    opacity: t.clamp(0.0, 1.0),
-                    child: Transform.translate(
-                      offset: Offset(0, dy),
-                      child: child,
-                    ),
-                  );
-                },
-                child: MouseRegion(
-                  onEnter: (_) {
-                    _hovered = true;
-                    _bubbleTimer?.cancel();
-                  },
-                  onExit: (_) {
-                    _hovered = false;
-                    if (!_bubble.isShowing || _typing != null) return;
-                    _bubbleTimer?.cancel();
-                    _bubbleTimer = Timer(_afterHover, () => _closeBubble());
-                  },
-                  child: TapRegion(
-                    groupId: this,
-                    child: GestureDetector(
-                      // Still typing: the rest at once; else it closes.
-                      onTap: () =>
-                          _typing != null ? _finishTyping() : _closeBubble(),
-                      child: RepaintBoundary(
-                        child: ValueListenableBuilder<int>(
-                          valueListenable: _typedSteps,
-                          builder: (context, done, _) {
-                            final main = _mainText();
-                            return _Bubble(
-                              target: head,
-                              beside: !widget.roam,
-                              text: main,
-                              label: _shownText ?? widget.summary,
-                              extra: _extra,
-                              icon: _shownIcon,
-                              compact: !widget.roam,
-                              letters: MoriTyping.shown(
-                                _typedFrom,
-                                _letters(),
-                                done,
-                                _typeSteps,
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+              child: _bubbleBody(target: head),
             ),
           ),
         );
@@ -934,7 +1035,7 @@ class _MoriState extends State<Mori>
       child: TapRegion(
         groupId: this,
         onTapOutside: (_) {
-          if (_bubble.isShowing) _closeBubble();
+          if (_showing) _closeBubble();
         },
         child: Focus(
           focusNode: _focus,
@@ -992,15 +1093,25 @@ class _MoriState extends State<Mori>
         final x = _reduced && widget.stage == MoriStage.asleep
             ? math.max(0, maxX)
             : m.smoothX;
-        return Stack(
+        final left = (x * unit * dpr).round() / dpr;
+        final walk = Stack(
           clipBehavior: Clip.none,
           children: [
             // Snapped to whole physical pixels so the sprite stays crisp.
             Positioned(
-              left: (x * unit * dpr).round() / dpr,
+              left: left,
               bottom: 0,
-              child: sprite,
+              child: KeyedSubtree(key: _spriteKey, child: sprite),
             ),
+          ],
+        );
+        if (!widget.bubbleRoom) return walk;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _room(((left + size / 2) / c.maxWidth).clamp(0.0, 1.0)),
+            SizedBox(height: h, child: walk),
           ],
         );
       },
@@ -1098,6 +1209,7 @@ class _BubbleLayout extends SingleChildLayoutDelegate {
 class _Bubble extends StatelessWidget {
   const _Bubble({
     required this.target,
+    this.targetNow,
     required this.beside,
     required this.text,
     required this.label,
@@ -1108,7 +1220,8 @@ class _Bubble extends StatelessWidget {
   });
 
   /// Mori's head, where the tail points (global coordinates).
-  final Offset target;
+  final Offset? target;
+  final Offset? Function()? targetNow;
 
   /// Placed beside Mori (the widget), not above or below it.
   final bool beside;
@@ -1177,6 +1290,7 @@ class _Bubble extends StatelessWidget {
       excludeSemantics: true,
       child: TailedBubble(
         target: target,
+        targetNow: targetNow,
         axis: beside ? Axis.horizontal : Axis.vertical,
         color: palette.card,
         borderColor: TokColors.accent.withValues(alpha: 0.6),

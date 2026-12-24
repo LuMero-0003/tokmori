@@ -85,7 +85,7 @@ class _PhoneLinkPageState extends ConsumerState<PhoneLinkPage> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 480),
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(24, 48, 24, 24),
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
               children: [
                 const PhoneMori(),
                 const SizedBox(height: 20),

@@ -170,22 +170,21 @@ class PhoneMoriRow extends ConsumerState<PhoneMori> {
   PhoneMoriState _state(DateTime now) =>
       phoneMoriState(ref.read(phoneLinkProvider), now);
 
-  /// At least half of the row is in the list's view: a bubble would
-  /// otherwise point at nothing.
-  bool get _inView {
+  /// At least half of Mori is in the list's view, and the [whole] row with
+  /// the bubble's room when asked: a bubble would otherwise not be seen.
+  bool _inView({bool whole = false}) {
     final row = context.findRenderObject();
     final list = Scrollable.maybeOf(context)?.context.findRenderObject();
     if (row is! RenderBox || list is! RenderBox) return false;
-    final middle = row
-        .localToGlobal(row.size.center(Offset.zero), ancestor: list)
-        .dy;
-    return middle > 0 && middle < list.size.height;
+    final top = row.localToGlobal(Offset.zero, ancestor: list).dy;
+    final middle = top + row.size.height - _height / 2;
+    return (whole ? top >= 0 : middle > 0) && middle < list.size.height;
   }
 
   /// Tells the tapped card's usage.
   void tell(ProviderSnapshot snap) {
     final payload = ref.read(phoneLinkProvider).payload;
-    if (payload == null || !_inView) return;
+    if (payload == null || !_inView()) return;
     setState(
       () => _say = MoriSay(
         ++_sayIds,
@@ -208,7 +207,7 @@ class PhoneMoriRow extends ConsumerState<PhoneMori> {
       now,
       suppressed:
           !ref.read(appVisibleProvider) ||
-          !_inView ||
+          !_inView(whole: true) ||
           phoneMoriState(s, now) != PhoneMoriState.current,
     );
     if (r != null) setState(() => _reaction = r);
@@ -224,10 +223,12 @@ class PhoneMoriRow extends ConsumerState<PhoneMori> {
     _idle = Timer(_chatter.nextIdleDelay(), () {
       _idle = null;
       if (!mounted) return;
-      if (_inView) setState(() => _say = MoriSay(++_sayIds, _idleLine()));
+      if (_inView(whole: true)) say(_idleLine());
       _syncIdle(ref.read(appVisibleProvider));
     });
   }
+
+  void say(String line) => setState(() => _say = MoriSay(++_sayIds, line));
 
   String _idleLine() {
     final now = ref.read(clockProvider)();
@@ -266,31 +267,23 @@ class PhoneMoriRow extends ConsumerState<PhoneMori> {
     // Without cards to go by there is no mood either.
     final shown = payload != null && state != PhoneMoriState.gone;
     final old = shown && phoneIsOld(payload.uploadedAt, now);
-    return Opacity(
-      opacity: old ? 0.6 : 1,
-      child: SizedBox(
+    return Semantics(
+      button: true,
+      label: '모리',
+      child: Mori(
+        stage: shown
+            ? phoneMoriStage(snaps.values, now, uploadedAt: payload.uploadedAt)
+            : MoriStage.calm,
+        summary: state == PhoneMoriState.current
+            ? moriSummary(snaps, now, showRemaining: showRemaining)
+            : state.lines.first,
         height: _height,
-        child: Semantics(
-          button: true,
-          label: '모리',
-          child: Mori(
-            stage: shown
-                ? phoneMoriStage(
-                    snaps.values,
-                    now,
-                    uploadedAt: payload.uploadedAt,
-                  )
-                : MoriStage.calm,
-            summary: state == PhoneMoriState.current
-                ? moriSummary(snaps, now, showRemaining: showRemaining)
-                : state.lines.first,
-            height: _height,
-            lookUpKey: latestFetch(snaps.values),
-            reaction: _reaction,
-            say: _say,
-            pokeLine: _chatter.pokeLine,
-          ),
-        ),
+        bubbleRoom: true,
+        opacity: old ? 0.6 : 1,
+        lookUpKey: latestFetch(snaps.values),
+        reaction: _reaction,
+        say: _say,
+        pokeLine: _chatter.pokeLine,
       ),
     );
   }
