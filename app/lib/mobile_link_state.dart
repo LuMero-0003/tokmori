@@ -1,7 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart' show immutable;
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'app_state.dart';
@@ -10,7 +14,7 @@ import 'settings.dart';
 /// Writes the sync Gist. Unless `main` gives the real one, `gh` counts as
 /// not installed: a test or a debug run never reaches an account.
 final gistClientProvider = Provider<GistClient>(
-  (ref) => GistClient(run: _noGh),
+  (ref) => const GistClient(run: _noGh),
 );
 
 Future<ProcessOutput> _noGh(
@@ -24,49 +28,134 @@ Future<ProcessOutput> _noGh(
   bool Function(String name)? keepVariable,
 }) async => throw ExecutableNotFound(executable);
 
-/// Whether the link is read from and kept in the settings. Off for sample
-/// data, which neither shows nor changes the user's own link.
+/// Whether the link is read from and kept on disk. Off for sample data,
+/// which neither shows nor changes the user's own link.
 final mobileLinkSavedProvider = Provider<bool>((ref) => true);
 
-/// Makes the upload policy of a link. Tests give theirs a fake time.
-final uploadPolicyProvider = Provider<UploadPolicy Function()>(
-  (ref) => UploadPolicy.new,
-);
+/// Makes the upload policy of a link that uploaded `last`. Tests give
+/// theirs a fake time.
+final uploadPolicyProvider =
+    Provider<UploadPolicy Function(UploadRecord last, DateTime now)>(
+      (ref) =>
+          (last, now) => UploadPolicy(last: last, now: now),
+    );
 
-enum LinkWork { linking, unlinking }
+/// Where a link stands. Written to disk before the step it names begins,
+/// so a quit or a lost answer in between is made up for later.
+enum LinkPhase {
+  /// The Gist is being created, or may have been.
+  creating,
+  linked,
+
+  /// The Gist is to be deleted; nothing is uploaded any more.
+  unlinking,
+}
+
+/// The link as kept on disk.
+@immutable
+class MobileLinkRecord {
+  const MobileLinkRecord({
+    required this.phase,
+    required this.marker,
+    this.gistId,
+    this.uploads = const UploadRecord(),
+  });
+
+  final LinkPhase phase;
+
+  /// The mark in the Gist's payload that proves it is this link's.
+  final String marker;
+
+  /// Always there while [LinkPhase.linked].
+  final String? gistId;
+  final UploadRecord uploads;
+
+  static const prefsKey = 'mobile_link_v1';
+
+  Map<String, Object> toJson() => {
+    'phase': phase.name,
+    'marker': marker,
+    'gistId': ?gistId,
+    'uploads': uploads.toJson(),
+  };
+
+  /// Null when there is no (readable) link.
+  static MobileLinkRecord? read(SharedPreferences prefs, DateTime now) {
+    final Object? json;
+    try {
+      json = jsonDecode(readStringPref(prefs, prefsKey) ?? 'null');
+    } on FormatException {
+      return null;
+    }
+    if (json case {'phase': final String phase, 'marker': final String marker}
+        when isGistMarker(marker)) {
+      final id = json['gistId'];
+      final known = LinkPhase.values.asNameMap()[phase];
+      if (known == null || id is! String?) return null;
+      if (id == null ? known == LinkPhase.linked : !isGistId(id)) return null;
+      return MobileLinkRecord(
+        phase: known,
+        marker: marker,
+        gistId: id,
+        // Only when to upload next hangs on it.
+        uploads:
+            UploadRecord.fromJson(json['uploads'], now: now) ??
+            const UploadRecord(),
+      );
+    }
+    return null;
+  }
+}
 
 @immutable
 class MobileLinkState {
   const MobileLinkState({
+    this.phase,
     this.gistId,
-    this.work,
+    this.busy = false,
     this.uploadedAt,
     this.failure,
+    this.unsaved = false,
   });
 
-  /// The linked Gist; null while not linked. An address, not a secret, but
-  /// never put in the diagnostics or a log.
-  final String? gistId;
-  final LinkWork? work;
+  /// Null while not linked.
+  final LinkPhase? phase;
 
-  /// UTC, the latest upload of this run that worked.
+  /// The linked Gist. An address, not a secret, but never put in the
+  /// diagnostics or a log.
+  final String? gistId;
+
+  /// The Gist is being created or deleted right now.
+  final bool busy;
+
+  /// UTC, the latest upload that worked.
   final DateTime? uploadedAt;
 
-  /// Why the latest upload (or linking) failed; null after one that
-  /// worked.
+  /// Why the latest step failed; null after one that worked.
   final GistFailure? failure;
+
+  /// The link could not be written to disk.
+  final bool unsaved;
 }
 
 /// The link to the phone: creates and deletes the Gist when the user asks,
 /// and in between uploads what [onSnapshots] brings, when [UploadPolicy]
 /// says so. Not linked, it does nothing at all.
 class MobileLink extends Notifier<MobileLinkState> {
+  MobileLinkRecord? _record;
   late UploadPolicy _policy;
   Map<ProviderId, ProviderSnapshot> _snaps = const {};
+
+  /// Checked in this run; only this is written to.
+  OwnGist? _gist;
   Timer? _timer;
   bool _stopped = false;
 
-  /// The linking or the upload under way.
+  /// No uploads until the user tries again: the Gist is not ours.
+  bool _halted = false;
+  int _deleteFailures = 0;
+
+  /// The step under way.
   Future<void> _running = Future.value();
 
   @override
@@ -75,160 +164,314 @@ class MobileLink extends Notifier<MobileLinkState> {
       _stopped = true;
       _timer?.cancel();
     });
-    _policy = ref.read(uploadPolicyProvider)();
-    return MobileLinkState(
-      gistId: ref.read(mobileLinkSavedProvider)
-          ? ref.read(settingsProvider).mobileGistId
-          : null,
-    );
+    ref.listen(settingsProvider.select((s) => s.enabled), (_, _) => _observe());
+    final now = _now();
+    _record = ref.read(mobileLinkSavedProvider)
+        ? MobileLinkRecord.read(ref.read(sharedPrefsProvider), now)
+        : null;
+    _policy = _newPolicy(_record?.uploads ?? const UploadRecord());
+    return _view();
+  }
+
+  DateTime _now() => ref.read(clockProvider)().toUtc();
+
+  UploadPolicy _newPolicy(UploadRecord last) =>
+      ref.read(uploadPolicyProvider)(last, _now());
+
+  MobileLinkState _view({
+    bool busy = false,
+    GistFailure? failure,
+    bool unsaved = false,
+  }) => MobileLinkState(
+    phase: _record?.phase,
+    gistId: _record?.gistId,
+    busy: busy,
+    uploadedAt: _record?.uploads.payload?.uploadedAt,
+    failure: failure,
+    unsaved: unsaved,
+  );
+
+  /// At the start of the app: goes on with what the last run left undone.
+  void resume() {
+    _observe();
+    switch (_record?.phase) {
+      case LinkPhase.creating:
+        _step(() => _create(find: true));
+      case LinkPhase.unlinking:
+        _step(_delete);
+      case LinkPhase.linked || null:
+    }
   }
 
   /// Every new map of the enabled services' snapshots.
   void onSnapshots(Map<ProviderId, ProviderSnapshot> snaps) {
     _snaps = snaps;
-    if (state.gistId == null && state.work == null) return;
-    _policy.onSnapshots(snaps);
+    _observe();
+  }
+
+  void _observe() {
+    if (_record?.phase != LinkPhase.linked) return;
+    _policy.onSnapshots(_snaps, enabled: ref.read(settingsProvider).enabled);
     _schedule();
   }
 
-  String _payload() => SyncPayload.of(
-    _snaps.values,
-    uploadedAt: ref.read(clockProvider)(),
-  ).encode();
-
   void _schedule() {
+    if (_stopped || _halted || _record?.phase != LinkPhase.linked) return;
     _timer?.cancel();
-    _timer = null;
-    if (_stopped || state.gistId == null || state.work != null) return;
     final due = _policy.dueIn;
     if (due == null) return;
     _timer = Timer(due, () {
       // The policy's clock decides, not the timer's.
       if (_policy.dueIn == Duration.zero) {
-        _running = _upload();
+        _step(_upload);
       } else {
         _schedule();
       }
     });
   }
 
-  Future<void> _upload() async {
-    final id = state.gistId!;
-    _policy.started();
-    final at = ref.read(clockProvider)().toUtc();
-    final r = await ref.read(gistClientProvider).update(id, _payload());
-    if (!ref.mounted) return;
-    _finish(r, at);
-    _schedule();
-  }
+  /// Runs [step] after the one under way.
+  Future<void> _step(Future<void> Function() step) =>
+      _running = _running.then((_) => step());
 
-  void _finish(GistResult r, DateTime at) {
-    switch (r) {
-      case GistOk(:final id):
-        _policy.succeeded();
-        state = MobileLinkState(
-          gistId: id,
-          // Unlinking may wait for this upload.
-          work: state.work,
-          uploadedAt: at,
-        );
-      case GistFailed(:final reason):
-        _policy.failed();
-        state = MobileLinkState(
-          gistId: state.gistId,
-          work: state.work,
-          uploadedAt: state.uploadedAt,
-          failure: reason,
-        );
+  Future<void> _upload() async {
+    final record = _record;
+    if (record == null || record.phase != LinkPhase.linked) return;
+    final client = ref.read(gistClientProvider);
+    final text = _policy.start(_now()).encode(marker: record.marker);
+    GistResult r = switch (_gist) {
+      null => await client.verify(record.gistId!, record.marker),
+      final gist => GistOwn(gist),
+    };
+    // The link may have been dropped meanwhile.
+    if (!ref.mounted || _record?.marker != record.marker) return;
+    if (r case GistOwn(:final gist)) {
+      _gist = gist;
+      r = await client.update(gist, text);
+      if (!ref.mounted || _record?.marker != record.marker) return;
     }
+    final failure = r is GistFailed ? r.reason : null;
+    if (failure == null) {
+      _policy.succeeded();
+    } else {
+      _policy.failed();
+      _gist = null;
+      _halted = failure == GistFailure.notOurs;
+    }
+    final saved = await _save(uploads: _policy.record);
+    if (!ref.mounted) return;
+    state = _view(
+      busy: _record?.phase != LinkPhase.linked,
+      failure: failure,
+      unsaved: !saved,
+    );
+    _schedule();
   }
 
   /// Creates the Gist with the current values.
   Future<void> link() async {
-    if (state.gistId != null || state.work != null || _stopped) return;
-    await (_running = _link());
-  }
-
-  Future<void> _link() async {
-    state = const MobileLinkState(work: LinkWork.linking);
+    if (_record != null || state.busy || _stopped) return;
     _snaps = ref.read(snapshotsProvider).value ?? _snaps;
-    _policy = ref.read(uploadPolicyProvider)()
-      ..onSnapshots(_snaps)
-      ..started();
-    final at = ref.read(clockProvider)().toUtc();
-    final r = await ref.read(gistClientProvider).create(_payload());
+    state = const MobileLinkState(busy: true);
+    // On disk first: an answer that gets lost can then be looked up.
+    final saved = await _write(
+      MobileLinkRecord(phase: LinkPhase.creating, marker: newGistMarker()),
+    );
     if (!ref.mounted) return;
-    _finish(r, at);
-    state = MobileLinkState(
-      gistId: state.gistId,
-      uploadedAt: state.uploadedAt,
-      failure: state.failure,
+    if (!saved) {
+      _record = null;
+      state = const MobileLinkState(unsaved: true);
+      return;
+    }
+    await _step(() => _create(find: false));
+  }
+
+  /// With [find] an earlier try may have created it.
+  Future<void> _create({required bool find}) async {
+    final record = _record;
+    if (record == null || record.phase != LinkPhase.creating || _stopped) {
+      return;
+    }
+    state = _view(busy: true);
+    final client = ref.read(gistClientProvider);
+    _policy = _newPolicy(const UploadRecord())
+      ..onSnapshots(_snaps, enabled: ref.read(settingsProvider).enabled);
+    if (find) {
+      final found = await client.find(record.marker);
+      if (!ref.mounted) return;
+      if (found case GistOwn(:final gist)) return _linked(gist);
+      final reason = found is GistFailed ? found.reason : GistFailure.unknown;
+      if (reason != GistFailure.gone) {
+        state = _view(failure: reason);
+        return;
+      }
+    }
+    final text = _policy.start(_now()).encode(marker: record.marker);
+    final r = await client.create(text, marker: record.marker);
+    if (!ref.mounted) return;
+    switch (r) {
+      case GistOwn(:final gist):
+        _policy.succeeded();
+        await _linked(gist);
+      case GistFailed(:final reason):
+        final made = switch (reason) {
+          GistFailure.ghMissing ||
+          GistFailure.notLoggedIn ||
+          GistFailure.missingScope ||
+          GistFailure.rateLimited => false,
+          _ => true, // Perhaps.
+        };
+        final saved = made || await _write(null);
+        if (ref.mounted) state = _view(failure: reason, unsaved: !saved);
+      case GistDone():
+        state = _view(failure: GistFailure.unknown);
+    }
+  }
+
+  Future<void> _linked(OwnGist gist) async {
+    _gist = gist;
+    _halted = false;
+    final saved = await _save(
+      phase: LinkPhase.linked,
+      gistId: gist.id,
+      uploads: _policy.record,
     );
-    if (state.gistId case final id?) await _save(id);
-    if (ref.mounted) _schedule();
+    if (!ref.mounted) return;
+    state = _view(unsaved: !saved);
+    _observe();
   }
 
-  Future<void> _save(String? id) async {
-    if (!ref.read(mobileLinkSavedProvider)) return;
-    await ref
-        .read(settingsProvider.notifier)
-        .update((s) => s.copyWith(mobileGistId: id));
+  /// Stops the uploads for good, then deletes the Gist. While that fails
+  /// it is tried again, also after a restart. True once it is gone.
+  Future<bool> unlink() async {
+    final phase = _record?.phase;
+    if (phase == null || state.busy || _stopped) return false;
+    if (phase != LinkPhase.unlinking) {
+      _timer?.cancel();
+      _deleteFailures = 0;
+      final saving = _save(phase: LinkPhase.unlinking);
+      state = _view(busy: true);
+      await saving;
+      if (!ref.mounted) return false;
+    }
+    await _step(_delete);
+    return ref.mounted && _record == null;
   }
 
-  /// Deletes the Gist and forgets it. When it could not be deleted the
-  /// link stays as it was, and the reason is returned.
-  Future<GistFailure?> unlink() async {
-    final id = state.gistId;
-    if (id == null || state.work != null || _stopped) return null;
+  Future<void> _delete() async {
+    final record = _record;
+    if (record == null || record.phase != LinkPhase.unlinking) return;
     _timer?.cancel();
-    state = MobileLinkState(
-      gistId: id,
-      work: LinkWork.unlinking,
-      uploadedAt: state.uploadedAt,
-      failure: state.failure,
-    );
-    await _running;
-    if (!ref.mounted) return null;
-    final r = await ref.read(gistClientProvider).delete(id);
-    if (!ref.mounted) return null;
+    state = _view(busy: true);
+    final client = ref.read(gistClientProvider);
+    final id = record.gistId;
+    // Always looked at again right before.
+    var r = id == null
+        ? await client.find(record.marker)
+        : await client.verify(id, record.marker);
+    if (r case GistOwn(:final gist)) r = await client.delete(gist);
+    if (!ref.mounted) return;
     var failure = r is GistFailed ? r.reason : null;
-    if (failure == GistFailure.gone) {
-      // GitHub also says "not found" about another account's Gist (gh was
-      // switched): it is gone only when the phone cannot read it either.
-      final read = await GistReader(client: ref.read(httpClientProvider))
-          .read(id);
-      if (!ref.mounted) return null;
-      if (read case GistReadFailed(reason: GistFailure.gone)) failure = null;
+    if (failure == GistFailure.gone && await _reallyGone(id)) failure = null;
+    if (!ref.mounted) return;
+    if (failure == null) {
+      final saved = await _write(null);
+      if (ref.mounted) state = _view(unsaved: !saved);
+      return;
     }
-    if (failure != null) {
-      state = MobileLinkState(
-        gistId: id,
-        uploadedAt: state.uploadedAt,
-        failure: state.failure,
-      );
-      _schedule();
-      return failure;
-    }
-    state = const MobileLinkState();
-    await _save(null);
-    return null;
+    _deleteFailures++;
+    state = _view(failure: failure);
+    if (failure == GistFailure.notOurs || _stopped) return;
+    _timer = Timer(
+      backoffDelay(UploadPolicy.minGap, _deleteFailures),
+      () => _step(_delete),
+    );
+  }
+
+  /// GitHub also says "not found" about another account's Gist (gh was
+  /// switched): it is gone only when the phone cannot read it either.
+  Future<bool> _reallyGone(String? id) async {
+    if (id == null) return true;
+    final read = await GistReader(client: ref.read(httpClientProvider))
+        .read(id);
+    return read is GistReadFailed && read.reason == GistFailure.gone;
+  }
+
+  /// Forgets the link and leaves the Gist at GitHub alone.
+  Future<void> dropHere() async {
+    if (_record == null || state.busy || _stopped) return;
+    _timer?.cancel();
+    final saved = await _write(null);
+    if (ref.mounted) state = _view(unsaved: !saved);
   }
 
   /// The user fixed what failed: no waiting for the backoff.
-  void retry() {
-    _policy.retrySoon();
-    _schedule();
+  Future<void> retry() async {
+    if (state.busy || _stopped) return;
+    switch (_record?.phase) {
+      case LinkPhase.creating:
+        await _step(() => _create(find: true));
+      case LinkPhase.unlinking:
+        await _step(_delete);
+      case LinkPhase.linked:
+        _halted = false;
+        _policy.retrySoon();
+        _schedule();
+      case null:
+    }
   }
 
-  /// For quitting: no upload starts any more. A Gist being created is
-  /// waited for (not long), or its address would be lost while it exists.
+  Future<bool> _save({
+    LinkPhase? phase,
+    String? gistId,
+    UploadRecord? uploads,
+  }) {
+    final r = _record!;
+    return _write(
+      MobileLinkRecord(
+        phase: phase ?? r.phase,
+        marker: r.marker,
+        gistId: gistId ?? r.gistId,
+        uploads: uploads ?? r.uploads,
+      ),
+    );
+  }
+
+  /// Keeps [record] here and on disk; false when the disk refused.
+  Future<bool> _write(MobileLinkRecord? record) async {
+    _record = record;
+    if (record == null) {
+      _gist = null;
+      _halted = false;
+    }
+    if (!ref.read(mobileLinkSavedProvider)) return true;
+    final prefs = ref.read(sharedPrefsProvider);
+    bool ok;
+    try {
+      ok = record == null
+          ? await prefs.remove(MobileLinkRecord.prefsKey)
+          : await prefs.setString(
+              MobileLinkRecord.prefsKey,
+              jsonEncode(record.toJson()),
+            );
+    } on PlatformException {
+      ok = false;
+    }
+    if (!ok) stderr.writeln('mobile link: could not be saved');
+    return ok;
+  }
+
+  /// For quitting: nothing new starts. A Gist being created or deleted is
+  /// waited for, not long: what is left then is taken up by [resume].
   Future<void> stop() async {
     _stopped = true;
     _timer?.cancel();
-    if (state.work == LinkWork.linking) {
-      await _running.timeout(const Duration(seconds: 5), onTimeout: () {});
+    if (state.busy) {
+      await _running.timeout(quitWait, onTimeout: () {});
     }
   }
+
+  static const quitWait = Duration(seconds: 5);
 }
 
 final mobileLinkProvider = NotifierProvider<MobileLink, MobileLinkState>(
@@ -247,7 +490,9 @@ GistFailureCopy gistFailureCopy(GistFailure f) => switch (f) {
   ),
   GistFailure.notLoggedIn => (
     title: 'GitHub CLI(gh)에 로그인해 주세요',
-    detail: '터미널에서 아래 명령을 실행해 주세요',
+    detail:
+        '터미널에서 아래 명령으로 로그인해 주세요. '
+        'GH_TOKEN 같은 환경 변수의 로그인은 쓰지 않아요',
     command: 'gh auth login',
   ),
   GistFailure.missingScope => (
@@ -262,9 +507,16 @@ GistFailureCopy gistFailureCopy(GistFailure f) => switch (f) {
         '연결을 해제하고 다시 연결해 주세요',
     command: null,
   ),
+  GistFailure.notOurs => (
+    title: '연결을 확인할 수 없어요',
+    detail:
+        'GitHub의 Gist가 토큰모리가 만든 것과 달라서 올리거나 지우지 않았어요. '
+        '이 PC에서만 연결을 끊고 새로 연결해 주세요',
+    command: null,
+  ),
   GistFailure.rateLimited => (
     title: 'GitHub 요청이 잠시 제한됐어요',
-    detail: '잠시 후 자동으로 다시 시도해요',
+    detail: '잠시 후 다시 시도해 주세요',
     command: null,
   ),
   GistFailure.network => (
@@ -273,7 +525,7 @@ GistFailureCopy gistFailureCopy(GistFailure f) => switch (f) {
     command: null,
   ),
   GistFailure.unknown => (
-    title: 'GitHub에 올리지 못했어요',
+    title: 'GitHub에서 알 수 없는 답을 받았어요',
     detail: 'gh를 최신 버전으로 업데이트하고 다시 시도해 주세요',
     command: null,
   ),

@@ -70,8 +70,12 @@ Future<void> main(List<String> args) async {
           deepSeekKeysProvider.overrideWithValue(debugNoKeys),
           environmentProvider.overrideWithValue(const {}),
           httpClientProvider.overrideWithValue(debugSampleHttpClient()),
-          gistClientProvider.overrideWithValue(debugSampleGistClient()),
-          mobileLinkSavedProvider.overrideWithValue(false),
+          ...mobileLinkOverrides(
+            env,
+            sample: true,
+            fakeServices: false,
+            realRunner: defaultProcessRunner(),
+          ),
         ],
         child: TokmoriApp(desktop: true, launchArgs: args),
       ),
@@ -100,13 +104,12 @@ Future<void> main(List<String> args) async {
             final ds = debugFakeDeepSeek(real, env) ?? real;
             return debugFakeOpenCode(ds, env) ?? ds;
           }),
-        // Faked values never reach the user's Gist: no gh, no link.
-        if (fakeDeepSeek || fakeOpenCode)
-          mobileLinkSavedProvider.overrideWithValue(false)
-        else
-          gistClientProvider.overrideWithValue(
-            GistClient(run: defaultProcessRunner()),
-          ),
+        ...mobileLinkOverrides(
+          env,
+          sample: false,
+          fakeServices: fakeDeepSeek || fakeOpenCode,
+          realRunner: defaultProcessRunner(),
+        ),
         // No real key place is looked at while faking.
         if (fakeDeepSeek) deepSeekKeysProvider.overrideWithValue(debugNoKeys),
         if (fakeOpenCode) environmentProvider.overrideWithValue(const {}),
@@ -215,6 +218,10 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // After the first frame: it changes provider state.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) ref.read(mobileLinkProvider.notifier).resume();
+    });
     if (widget.desktop) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _initDesktop());
     }

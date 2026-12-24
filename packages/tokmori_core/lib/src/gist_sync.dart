@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
@@ -53,29 +54,72 @@ enum GistFailure {
   gone,
   rateLimited,
 
+  /// The Gist is not (or no longer) the one the app made: it is neither
+  /// written nor deleted.
+  notOurs,
+
   /// No connection, no answer in time or trouble at GitHub (5xx).
   network,
   unknown,
+}
+
+final _marker = RegExp(r'^[0-9a-f]{32}$');
+
+/// Whether [s] is a mark as [newGistMarker] makes it.
+bool isGistMarker(String s) => _marker.hasMatch(s);
+
+/// A random mark the PC puts into the payload of the Gist it creates and
+/// keeps with the link: the proof that a Gist is that one.
+String newGistMarker() {
+  final random = Random.secure();
+  return [
+    for (var i = 0; i < 16; i++)
+      random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ].join();
+}
+
+/// A Gist that [GistClient] has just seen to be the app's own. Only such a
+/// one can be written or deleted.
+class OwnGist {
+  const OwnGist._(this.id);
+  final String id;
 }
 
 sealed class GistResult {
   const GistResult();
 }
 
-class GistOk extends GistResult {
-  const GistOk(this.id);
-  final String id;
+/// The Gist asked for, checked.
+class GistOwn extends GistResult {
+  const GistOwn(this.gist);
+  final OwnGist gist;
+}
+
+/// Written or deleted.
+class GistDone extends GistResult {
+  const GistDone();
 }
 
 class GistFailed extends GistResult {
   const GistFailed(this.reason);
   final GistFailure reason;
+
+  @override
+  bool operator ==(Object other) =>
+      other is GistFailed && other.reason == reason;
+
+  @override
+  int get hashCode => reason.hashCode;
 }
 
 /// Creates, updates and deletes the sync Gist through the user's own
-/// GitHub CLI (`gh api`). The app never sees the sign-in: `gh` finds it
-/// itself, and nothing `gh` prints is kept beyond the new Gist's id and
+/// GitHub CLI (`gh api`), with the sign-in `gh auth login` stored. The app
+/// never sees it, and nothing `gh` prints is kept beyond the Gist's id and
 /// the [GistFailure] made of an error. The payload goes in on stdin.
+///
+/// A Gist counts as the app's own only when it has the id asked for, is
+/// secret, has the fixed description and holds nothing but the sync file
+/// with the link's marker ([verify]).
 class GistClient {
   const GistClient({
     required this.run,
@@ -85,18 +129,102 @@ class GistClient {
   final ProcessRunner run;
   final Duration timeout;
 
-  /// A new secret Gist holding [payload]; its id on success.
-  Future<GistResult> create(String payload) => _call(
-    'POST',
-    'gists',
-    body: {'description': gistDescription, 'public': false, ..._files(payload)},
-  );
+  // jq programs without a quote, which command lines treat differently.
+  static const _gistFields =
+      '{id, public, description, '
+      'files: [.files[] | {filename, truncated, content}]}';
+  static const _listFields =
+      '{n: length, gists: [.[] | [.id, .public, .description, '
+      '(.files | keys)]]}';
+  static const _pageSize = 100;
+  static const _maxPages = 10;
 
-  Future<GistResult> update(String id, String payload) =>
-      _call('PATCH', 'gists/${_checked(id)}', id: id, body: _files(payload));
+  /// A new secret Gist holding [payload], which contains [marker]. After
+  /// [GistFailure.network] or [GistFailure.unknown] it may exist all the
+  /// same: [find] tells.
+  Future<GistResult> create(String payload, {required String marker}) async {
+    final (out, failure) = await _call(
+      'POST',
+      'gists',
+      jq: _gistFields,
+      body: {
+        'description': gistDescription,
+        'public': false,
+        ..._files(payload),
+      },
+    );
+    if (failure != null) return GistFailed(failure);
+    final id = _ownId(out!, marker);
+    return id == null
+        ? const GistFailed(GistFailure.unknown)
+        : GistOwn(OwnGist._(id));
+  }
 
-  Future<GistResult> delete(String id) =>
-      _call('DELETE', 'gists/${_checked(id)}', id: id);
+  /// Asks GitHub whether [id] is the Gist created with [marker].
+  Future<GistResult> verify(String id, String marker) async {
+    final (out, failure) = await _call(
+      'GET',
+      'gists/${_checked(id)}',
+      jq: _gistFields,
+    );
+    if (failure != null) return GistFailed(failure);
+    return _ownId(out!, marker) == id
+        ? GistOwn(OwnGist._(id))
+        : const GistFailed(GistFailure.notOurs);
+  }
+
+  /// Looks for the Gist created with [marker] among the account's;
+  /// [GistFailure.gone] when there is none.
+  Future<GistResult> find(String marker) async {
+    for (var page = 1; page <= _maxPages; page++) {
+      final (out, failure) = await _call(
+        'GET',
+        'gists',
+        query: {'per_page': '$_pageSize', 'page': '$page'},
+        jq: _listFields,
+      );
+      if (failure != null) return GistFailed(failure);
+      final json = _json(out!);
+      final n = json?['n'];
+      final gists = json?['gists'];
+      if (n is! int || gists is! List) {
+        return const GistFailed(GistFailure.unknown);
+      }
+      for (final g in gists) {
+        if (g case [final String id, false, gistDescription, [syncFileName]]
+            when isGistId(id)) {
+          final r = await verify(id, marker);
+          // Another PC's link, or gone since the list was made.
+          if (r case GistFailed(
+            reason: GistFailure.notOurs || GistFailure.gone,
+          )) {
+            continue;
+          }
+          return r;
+        }
+      }
+      if (n < _pageSize) return const GistFailed(GistFailure.gone);
+    }
+    return const GistFailed(GistFailure.gone);
+  }
+
+  Future<GistResult> update(OwnGist gist, String payload) =>
+      _change('PATCH', gist, body: _files(payload));
+
+  Future<GistResult> delete(OwnGist gist) => _change('DELETE', gist);
+
+  Future<GistResult> _change(
+    String method,
+    OwnGist gist, {
+    Map<String, Object>? body,
+  }) async {
+    final (_, failure) = await _call(
+      method,
+      'gists/${_checked(gist.id)}',
+      body: body,
+    );
+    return failure == null ? const GistDone() : GistFailed(failure);
+  }
 
   Map<String, Object> _files(String payload) => {
     'files': {
@@ -104,11 +232,43 @@ class GistClient {
     },
   };
 
-  /// [id]: the Gist written to; null when one is created.
-  Future<GistResult> _call(
+  /// The id in a Gist printed with [_gistFields] when it is the app's own.
+  static String? _ownId(String out, String marker) {
+    if (_json(out)
+        case {
+          'id': final String id,
+          'public': false,
+          'description': gistDescription,
+          'files': [
+            {
+              'filename': syncFileName,
+              'truncated': false,
+              'content': final String content,
+            },
+          ],
+        }
+        when isGistId(id) && isGistMarker(marker)) {
+      return _json(content)?['marker'] == marker ? id : null;
+    }
+    return null;
+  }
+
+  static Map<String, dynamic>? _json(String text) {
+    try {
+      final json = jsonDecode(text);
+      return json is Map<String, dynamic> ? json : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// What `gh` printed ([jq] applied; nothing without it), or why it
+  /// failed.
+  Future<(String?, GistFailure?)> _call(
     String method,
     String path, {
-    String? id,
+    String? jq,
+    Map<String, String> query = const {},
     Map<String, Object>? body,
   }) async {
     final ProcessOutput o;
@@ -117,34 +277,33 @@ class GistClient {
         'gh',
         [
           'api',
-          // Whatever GH_HOST says: the phone reads from github.com.
           '--hostname',
           _host,
           '--method',
           method,
           path,
-          if (id == null) ...['--jq', '.id'] else '--silent',
+          // Not in the path: a shell would split it at the "&".
+          for (final q in query.entries) ...['-f', '${q.key}=${q.value}'],
+          if (jq != null) ...['--jq', jq] else '--silent',
           if (body != null) ...['--input', '-'],
         ],
         timeout: timeout,
+        environment: const {
+          'GH_PROMPT_DISABLED': '1',
+          'GH_NO_UPDATE_NOTIFIER': '1',
+        },
         stdin: body == null ? null : _ascii(jsonEncode(body)),
         keepVariable: ghVariable,
       );
     } on ExecutableNotFound {
-      return const GistFailed(GistFailure.ghMissing);
+      return (null, GistFailure.ghMissing);
     } on ProcessException {
-      return const GistFailed(GistFailure.unknown);
+      return (null, GistFailure.unknown);
     }
     if (o.timedOut || o.exitCode != 0) {
-      return GistFailed(_failureOf(o, creating: id == null));
+      return (null, _failureOf(o, creating: method == 'POST'));
     }
-    if (id != null) return GistOk(id);
-    final created = RegExp(r'(?<![0-9a-f])[0-9a-f]{20,64}(?![0-9a-f])')
-        .firstMatch(o.stdout)
-        ?.group(0);
-    return created == null
-        ? const GistFailed(GistFailure.unknown)
-        : GistOk(created);
+    return (o.stdout, null);
   }
 }
 
@@ -162,17 +321,15 @@ const _ghVariables = {
   'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY',
   // Where gh may keep its settings (gh help environment), and the user's
   // no to its telemetry.
+  'GH_CONFIG_DIR',
   'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME',
   'DO_NOT_TRACK',
 };
 
-/// The variables `gh` is started with: no other program's keys.
-bool ghVariable(String name) {
-  final n = name.toUpperCase();
-  return _ghVariables.contains(n) ||
-      n.startsWith('GH_') ||
-      n.startsWith('GITHUB_');
-}
+/// The variables `gh` is started with, exactly these: no token or debug
+/// switch of its own either, so it uses the stored sign-in and nothing
+/// else.
+bool ghVariable(String name) => _ghVariables.contains(name.toUpperCase());
 
 /// From gh's exit code (`gh help exit-codes`) and the lines `gh api`
 /// writes to stderr: `gh: Not Found (HTTP 404)` or `gh: HTTP 404`, then a
@@ -287,7 +444,7 @@ class GistReader {
               ? tag
               : null,
         );
-      case 304:
+      case 304 when etag != null:
         return const GistNotModified();
       case 404 || 410:
         return const GistReadFailed(GistFailure.gone);

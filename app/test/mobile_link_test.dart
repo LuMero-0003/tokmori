@@ -18,21 +18,29 @@ import 'package:tokmori/desktop/settings_page.dart';
 import 'package:tokmori/main.dart';
 import 'package:tokmori/mobile_link_state.dart';
 import 'package:tokmori/settings.dart';
-import 'package:tokmori/shared/diagnostics.dart';
 import 'package:tokmori/shared/theme.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'support/fixtures.dart';
 
 const gistId = '0123456789abcdef0123456789abcdef';
+const marker = 'a0b1c2d3a0b1c2d3a0b1c2d3a0b1c2d3';
 
-/// A pretend `gh`: records each call and answers with [answer].
-class FakeGh {
+/// The app's pretend `gh`, recording each call; [fail] makes it fail.
+class FakeGh extends DebugGh {
   final methods = <String>[];
   final bodies = <String?>[];
-  FutureOr<ProcessOutput> Function(String method) answer = (m) =>
-      ProcessOutput(exitCode: 0, stdout: m == 'POST' ? gistId : '', stderr: '');
 
+  /// Instead of the pretend GitHub's answer.
+  FutureOr<ProcessOutput?> Function(String method) answer = (_) => null;
+
+  /// Runs before the answer is given, after GitHub did its part.
+  Future<void> Function(String method) delay = (_) async {};
+
+  /// GitHub does its part, but gh runs out of time.
+  bool loseAnswers = false;
+
+  @override
   Future<ProcessOutput> run(
     String executable,
     List<String> args, {
@@ -47,17 +55,84 @@ class FakeGh {
     final method = args[args.indexOf('--method') + 1];
     methods.add(method);
     bodies.add(stdin);
-    return answer(method);
+    final given = await answer(method);
+    if (given != null) return given;
+    final o = await super.run(executable, args, stdin: stdin);
+    await delay(method);
+    return loseAnswers
+        ? const ProcessOutput(
+            exitCode: -1,
+            stdout: '',
+            stderr: '',
+            timedOut: true,
+          )
+        : o;
   }
 
-  void fail(String stderr, {int code = 1}) =>
-      answer = (_) => ProcessOutput(exitCode: code, stdout: '', stderr: stderr);
+  void fail(String stderr, {int code = 1, String? on}) => answer = (m) =>
+      on == null || on == m
+      ? ProcessOutput(exitCode: code, stdout: '', stderr: stderr)
+      : null;
 
-  SyncPayload payload(int i) {
-    final files = (jsonDecode(bodies[i]!) as Map)['files'] as Map;
-    final text = (files['tokenmori.json'] as Map)['content'] as String;
-    return (decodeSyncPayload(text, now: fixedNow) as SyncPayloadRead).payload;
+  void work() => answer = (_) => null;
+
+  /// The payload GitHub holds.
+  SyncPayload get payload {
+    final file = (gist!['files'] as List).single as Map;
+    return (decodeSyncPayload(
+      file['content'] as String,
+      now: fixedNow,
+    ) as SyncPayloadRead).payload;
   }
+
+  /// A Gist made by an earlier run, and its link on disk.
+  Future<void> linked(
+    SharedPreferences prefs, {
+    LinkPhase phase = LinkPhase.linked,
+    bool withId = true,
+    UploadRecord uploads = const UploadRecord(),
+  }) async {
+    gist = {
+      'id': gistId,
+      'public': false,
+      'description': gistDescription,
+      'files': [
+        {
+          'filename': syncFileName,
+          'truncated': false,
+          'content': SyncPayload.of(
+            const [],
+            uploadedAt: fixedNow,
+          ).encode(marker: marker),
+        },
+      ],
+    };
+    await prefs.setString(
+      MobileLinkRecord.prefsKey,
+      jsonEncode(
+        MobileLinkRecord(
+          phase: phase,
+          marker: marker,
+          gistId: withId ? gistId : null,
+          uploads: uploads,
+        ).toJson(),
+      ),
+    );
+  }
+}
+
+/// A disk that refuses every write.
+class _FullDisk extends Fake implements SharedPreferences {
+  @override
+  bool containsKey(String key) => false;
+  @override
+  Object? get(String key) => null;
+  @override
+  String? getString(String key) => null;
+  @override
+  Future<bool> setString(String key, String value) async => false;
+  @override
+  Future<bool> remove(String key) async => false;
 }
 
 void main() {
@@ -80,8 +155,10 @@ void main() {
     return [
       gistClientProvider.overrideWithValue(GistClient(run: gh.run)),
       uploadPolicyProvider.overrideWithValue(
-        () => UploadPolicy(
+        (last, now) => UploadPolicy(
           monotonic: () => t.binding.clock.now().difference(start),
+          last: last,
+          now: now,
         ),
       ),
       sharedPrefsProvider.overrideWithValue(prefs),
@@ -96,16 +173,14 @@ void main() {
     ];
   }
 
+  MobileLinkRecord? onDisk() => MobileLinkRecord.read(prefs, fixedNow);
+
   group('state', () {
     Future<ProviderContainer> container(
       WidgetTester t, {
-      bool linked = true,
       Map<ProviderId, ProviderSnapshot>? snaps,
       http.Client? client,
     }) async {
-      if (linked) {
-        await writeSettings(prefs, const Settings(mobileGistId: gistId));
-      }
       final c = ProviderContainer(
         overrides: overrides(t, snaps: snaps, client: client).cast(),
       );
@@ -116,10 +191,18 @@ void main() {
     }
 
     MobileLink link(ProviderContainer c) => c.read(mobileLinkProvider.notifier);
+    MobileLinkState state(ProviderContainer c) => c.read(mobileLinkProvider);
 
-    testWidgets('not linked: nothing is ever uploaded', (t) async {
-      final c = await container(t, linked: false);
-      link(c).onSnapshots({ProviderId.claude: claudeSnap()});
+    http.Client readable() => MockClient(
+      (_) async =>
+          http.Response('{"files":{"tokenmori.json":{"content":"{}"}}}', 200),
+    );
+
+    testWidgets('not linked: nothing is ever asked of gh', (t) async {
+      final c = await container(t);
+      link(c)
+        ..resume()
+        ..onSnapshots({ProviderId.claude: claudeSnap()});
       await t.pump(const Duration(hours: 1));
       expect(gh.methods, isEmpty);
     });
@@ -129,14 +212,15 @@ void main() {
     ) async {
       final c = ProviderContainer();
       addTearDown(c.dispose);
-      final r = await c.read(gistClientProvider).create('{}');
+      final r = await c.read(gistClientProvider).find(marker);
       expect((r as GistFailed).reason, GistFailure.ghMissing);
     });
 
-    testWidgets('linking creates the Gist and keeps its id', (t) async {
+    testWidgets('linking creates the Gist and keeps its id and mark', (
+      t,
+    ) async {
       final c = await container(
         t,
-        linked: false,
         snaps: {
           ProviderId.claude: claudeSnap(),
           ProviderId.codex: codexSnap().copyWith(
@@ -145,15 +229,22 @@ void main() {
           ),
         },
       );
+      MobileLinkRecord? before;
+      gh.answer = (_) {
+        before = onDisk();
+        return null;
+      };
       await link(c).link();
+      expect(before!.phase, LinkPhase.creating, reason: 'on disk first');
       expect(gh.methods, ['POST']);
-      expect(c.read(mobileLinkProvider).gistId, gistId);
-      expect(c.read(mobileLinkProvider).uploadedAt, fixedNow);
-      expect(readSettings(prefs).mobileGistId, gistId);
-      final p = gh.payload(0);
-      expect(p.uploadedAt, fixedNow);
-      expect(p.providers[ProviderId.claude]!.windows, isNotEmpty);
-      expect(p.providers[ProviderId.codex]!.windows, isEmpty);
+      expect(state(c).phase, LinkPhase.linked);
+      expect(state(c).gistId, DebugGh.id);
+      expect(state(c).uploadedAt, fixedNow);
+      expect(onDisk()!.gistId, DebugGh.id);
+      expect(onDisk()!.marker, before!.marker);
+      expect(gh.payload.uploadedAt, fixedNow);
+      expect(gh.payload.providers[ProviderId.claude]!.windows, isNotEmpty);
+      expect(gh.payload.providers[ProviderId.codex]!.windows, isEmpty);
       // The first content is up: only the heartbeat follows.
       await t.pump(const Duration(minutes: 14));
       expect(gh.methods, ['POST']);
@@ -161,114 +252,258 @@ void main() {
       expect(gh.methods, ['POST', 'PATCH']);
     });
 
-    testWidgets('linking that fails keeps nothing and says why', (t) async {
+    testWidgets('a failure that made nothing keeps nothing and says why', (
+      t,
+    ) async {
       gh.fail('gh: Not Found (HTTP 404)');
-      final c = await container(t, linked: false);
+      final c = await container(t);
       await link(c).link();
-      final s = c.read(mobileLinkProvider);
-      expect(s.gistId, isNull);
-      expect(s.work, isNull);
-      expect(s.failure, GistFailure.missingScope);
-      expect(readSettings(prefs).mobileGistId, isNull);
+      expect(state(c).phase, isNull);
+      expect(state(c).busy, isFalse);
+      expect(state(c).failure, GistFailure.missingScope);
+      expect(onDisk(), isNull);
     });
 
-    testWidgets('linked: a change goes up, a second press does nothing', (
+    testWidgets('a lost answer: the Gist is found again, not made twice', (
       t,
     ) async {
       final c = await container(t);
+      gh.loseAnswers = true;
+      await link(c).link();
+      expect(state(c).phase, LinkPhase.creating);
+      expect(state(c).failure, GistFailure.network);
+      expect(state(c).gistId, isNull);
+      // The next start takes it up.
+      gh.loseAnswers = false;
+      final next = await container(t);
+      link(next).resume();
+      await t.pump();
+      expect(state(next).phase, LinkPhase.linked);
+      expect(onDisk()!.gistId, DebugGh.id);
+      expect(gh.methods.where((m) => m == 'POST'), hasLength(1));
+    });
+
+    testWidgets('a creation that never reached GitHub is done on retry; '
+        'cancelling one leaves nothing', (t) async {
+      final c = await container(t);
+      gh.fail('error connecting to api.github.com');
+      await link(c).link();
+      expect(state(c).phase, LinkPhase.creating);
+      gh.work();
+      await link(c).retry();
+      expect(gh.methods, ['POST', 'GET', 'POST']);
+      expect(state(c).phase, LinkPhase.linked);
+      expect(await link(c).unlink(), isTrue);
+
+      gh.fail('error connecting to api.github.com');
+      await link(c).link();
+      gh.work();
+      expect(await link(c).unlink(), isTrue);
+      expect(onDisk(), isNull);
+      expect(gh.gist, isNull);
+    });
+
+    testWidgets('a disk that refuses: no Gist is made, and it is said', (
+      t,
+    ) async {
+      prefs = _FullDisk();
+      final c = await container(t);
+      await link(c).link();
+      expect(gh.methods, isEmpty);
+      expect(state(c).phase, isNull);
+      expect(state(c).unsaved, isTrue);
+    });
+
+    testWidgets('linked: a change goes up, checked first once a run', (
+      t,
+    ) async {
+      await gh.linked(prefs);
+      final c = await container(t);
       link(c).onSnapshots({ProviderId.claude: claudeSnap()});
       await t.pump(UploadPolicy.settle);
-      expect(gh.methods, ['PATCH']);
+      expect(gh.methods, ['GET', 'PATCH']);
       await link(c).link();
-      expect(gh.methods, ['PATCH']);
+      expect(gh.methods, hasLength(2), reason: 'linked already');
       link(c).onSnapshots({ProviderId.claude: claudeSnap(fiveHour: 50)});
       await t.pump(const Duration(seconds: 49));
-      expect(gh.methods, ['PATCH']);
+      expect(gh.methods, hasLength(2));
       await t.pump(const Duration(seconds: 11));
-      expect(gh.methods, ['PATCH', 'PATCH']);
+      expect(gh.methods, ['GET', 'PATCH', 'PATCH']);
+      final w = gh.payload.providers[ProviderId.claude]!.windows;
+      expect(w.first.usedPercent, 50);
       expect(
-        gh.payload(1).providers[ProviderId.claude]!.windows.first.usedPercent,
+        onDisk()!
+            .uploads
+            .payload!
+            .providers[ProviderId.claude]!
+            .windows
+            .first
+            .usedPercent,
         50,
       );
+    });
+
+    testWidgets('a Gist that is not ours is neither written nor deleted', (
+      t,
+    ) async {
+      await gh.linked(prefs);
+      gh.gist!['description'] = 'my notes';
+      final before = jsonEncode(gh.gist);
+      final c = await container(t);
+      link(c).onSnapshots({ProviderId.claude: claudeSnap()});
+      await t.pump(UploadPolicy.settle);
+      expect(state(c).failure, GistFailure.notOurs);
+      await t.pump(const Duration(hours: 5));
+      expect(gh.methods, ['GET'], reason: 'the uploads have stopped');
+      expect(await link(c).unlink(), isFalse);
+      expect(state(c).failure, GistFailure.notOurs);
+      await t.pump(const Duration(hours: 5));
+      expect(gh.methods, ['GET', 'GET']);
+      expect(jsonEncode(gh.gist), before);
+      await link(c).dropHere();
+      expect(state(c).phase, isNull);
+      expect(onDisk(), isNull);
+      expect(gh.methods, ['GET', 'GET']);
     });
 
     testWidgets('a failure is shown, backed off and cleared by a success', (
       t,
     ) async {
+      await gh.linked(prefs);
       final c = await container(t);
       gh.fail('error connecting to api.github.com');
       link(c).onSnapshots({ProviderId.claude: claudeSnap()});
       await t.pump(UploadPolicy.settle);
-      expect(c.read(mobileLinkProvider).failure, GistFailure.network);
+      expect(state(c).failure, GistFailure.network);
+      expect(onDisk()!.uploads.failures, 1);
       await t.pump(const Duration(seconds: 119));
       expect(gh.methods, hasLength(1));
-      gh.answer = FakeGh().answer;
+      gh.work();
       await t.pump(const Duration(seconds: 1));
-      expect(gh.methods, hasLength(2));
-      expect(c.read(mobileLinkProvider).failure, isNull);
-      expect(c.read(mobileLinkProvider).uploadedAt, fixedNow);
+      expect(gh.methods, ['GET', 'GET', 'PATCH']);
+      expect(state(c).failure, isNull);
+      expect(state(c).uploadedAt, fixedNow);
+    });
+
+    testWidgets('a restart goes on where the last run was', (t) async {
+      await gh.linked(
+        prefs,
+        uploads: UploadRecord(
+          payload: SyncPayload.of([
+            claudeSnap(),
+            codexSnap(),
+          ], uploadedAt: fixedNow.subtract(const Duration(minutes: 5))),
+          triedAt: fixedNow.subtract(const Duration(minutes: 5)),
+        ),
+      );
+      final c = await container(t);
+      expect(
+        state(c).uploadedAt,
+        fixedNow.subtract(const Duration(minutes: 5)),
+      );
+      link(c)
+        ..resume()
+        ..onSnapshots({ProviderId.claude: claudeSnap()});
+      await t.pump(const Duration(minutes: 9));
+      expect(gh.methods, isEmpty, reason: 'nothing new');
+      // Turned off: goes, although only a saved value is there.
+      await c
+          .read(settingsProvider.notifier)
+          .update(
+            (s) =>
+                s.copyWith(enabled: {...s.enabled}..remove(ProviderId.codex)),
+          );
+      await t.pump(UploadPolicy.settle);
+      expect(gh.payload.providers.keys, [ProviderId.claude]);
     });
 
     testWidgets('unlinking waits for the upload under way, then deletes', (
       t,
     ) async {
+      await gh.linked(prefs);
       final c = await container(t);
-      final slow = Completer<ProcessOutput>();
-      gh.answer = (m) => m == 'PATCH'
-          ? slow.future
-          : const ProcessOutput(exitCode: 0, stdout: '', stderr: '');
+      final slow = Completer<void>();
+      gh.delay = (m) => m == 'PATCH' ? slow.future : Future.value();
       link(c).onSnapshots({ProviderId.claude: claudeSnap()});
       await t.pump(UploadPolicy.settle);
       final done = link(c).unlink();
       await t.pump();
-      expect(gh.methods, ['PATCH']);
-      slow.complete(const ProcessOutput(exitCode: 0, stdout: '', stderr: ''));
-      expect(await done, isNull);
-      expect(gh.methods, ['PATCH', 'DELETE']);
-      expect(c.read(mobileLinkProvider).gistId, isNull);
-      expect(readSettings(prefs).mobileGistId, isNull);
+      expect(gh.methods, ['GET', 'PATCH']);
+      expect(state(c).busy, isTrue);
+      expect(onDisk()!.phase, LinkPhase.unlinking);
+      slow.complete();
+      expect(await done, isTrue);
+      expect(gh.methods, ['GET', 'PATCH', 'GET', 'DELETE']);
+      expect(state(c).phase, isNull);
+      expect(onDisk(), isNull);
       link(c).onSnapshots({ProviderId.claude: claudeSnap(fiveHour: 9)});
       await t.pump(const Duration(hours: 1));
-      expect(gh.methods, ['PATCH', 'DELETE']);
+      expect(gh.methods, hasLength(4));
     });
 
-    testWidgets('a Gist that cannot be deleted keeps the link and the '
-        'uploads', (t) async {
+    testWidgets('a Gist that cannot be deleted: no upload any more, deleting '
+        'is tried again, also after a restart', (t) async {
+      await gh.linked(prefs);
       final c = await container(t);
       gh.fail('error connecting to api.github.com');
-      expect(await link(c).unlink(), GistFailure.network);
-      expect(c.read(mobileLinkProvider).gistId, gistId);
-      expect(c.read(mobileLinkProvider).work, isNull);
-      expect(readSettings(prefs).mobileGistId, gistId);
-      gh.answer = FakeGh().answer;
+      expect(await link(c).unlink(), isFalse);
+      expect(state(c).phase, LinkPhase.unlinking);
+      expect(state(c).failure, GistFailure.network);
+      expect(onDisk()!.phase, LinkPhase.unlinking);
+      link(c).onSnapshots({ProviderId.claude: claudeSnap()});
+      await t.pump(const Duration(minutes: 1));
+      expect(gh.methods, ['GET']);
+      await t.pump(const Duration(minutes: 1));
+      expect(gh.methods, ['GET', 'GET']);
+      c.dispose();
+      gh.work();
+      final next = await container(t);
+      link(next).resume();
+      await t.pump();
+      expect(gh.gist, isNull);
+      expect(state(next).phase, isNull);
+      expect(onDisk(), isNull);
+      expect(gh.methods, isNot(contains('PATCH')));
+    });
+
+    testWidgets('dropping the link during an upload forgets its result', (
+      t,
+    ) async {
+      await gh.linked(prefs);
+      final c = await container(t);
+      final slow = Completer<void>();
+      gh.delay = (_) => slow.future;
       link(c).onSnapshots({ProviderId.claude: claudeSnap()});
       await t.pump(UploadPolicy.settle);
-      expect(gh.methods, ['DELETE', 'PATCH']);
+      await link(c).dropHere();
+      slow.complete();
+      await t.pump();
+      expect(gh.methods, ['GET'], reason: 'checked, then not written');
+      expect(state(c).phase, isNull);
+      expect(onDisk(), isNull);
     });
 
     testWidgets('"not found" ends the link only when nobody can read it', (
       t,
     ) async {
-      gh.fail('gh: Not Found (HTTP 404)');
       // Still readable: it belongs to another account than gh's.
-      final other = await container(
-        t,
-        client: MockClient(
-          (_) async => http.Response(
-            '{"files":{"tokenmori.json":{"content":"{}"}}}',
-            200,
-          ),
-        ),
-      );
-      expect(await link(other).unlink(), GistFailure.gone);
-      expect(readSettings(prefs).mobileGistId, gistId);
+      await gh.linked(prefs);
+      gh.fail('gh: Not Found (HTTP 404)', on: 'DELETE');
+      final other = await container(t, client: readable());
+      expect(await link(other).unlink(), isFalse);
+      expect(state(other).failure, GistFailure.gone);
+      expect(onDisk()!.gistId, gistId);
+      other.dispose();
       // Really gone.
+      await gh.linked(prefs);
+      gh.gist = null;
       final gone = await container(t);
-      expect(await link(gone).unlink(), isNull);
-      expect(readSettings(prefs).mobileGistId, isNull);
+      expect(await link(gone).unlink(), isTrue);
+      expect(onDisk(), isNull);
     });
 
     testWidgets('stop: nothing is started any more', (t) async {
+      await gh.linked(prefs);
       final c = await container(t);
       link(c).onSnapshots({ProviderId.claude: claudeSnap()});
       await link(c).stop();
@@ -277,61 +512,140 @@ void main() {
       expect(gh.methods, isEmpty);
     });
 
-    testWidgets('stop waits for a link being made, so its id is kept', (
-      t,
-    ) async {
-      final c = await container(t, linked: false);
-      final slow = Completer<ProcessOutput>();
-      gh.answer = (_) => slow.future;
-      unawaited(link(c).link());
-      await t.pump();
-      var stopped = false;
-      unawaited(link(c).stop().then((_) => stopped = true));
-      await t.pump(const Duration(seconds: 1));
-      expect(stopped, isFalse);
-      slow.complete(
-        const ProcessOutput(exitCode: 0, stdout: gistId, stderr: ''),
-      );
-      await t.pump();
-      expect(stopped, isTrue);
-      expect(readSettings(prefs).mobileGistId, gistId);
-    });
+    for (final (after, name) in [
+      (const Duration(seconds: 2), 'in time: the link is kept'),
+      (const Duration(seconds: 20), 'too late: the next start finds it'),
+    ]) {
+      testWidgets('quitting while the Gist is made, answered $name', (t) async {
+        final c = await container(t);
+        gh.delay = (_) => Future.delayed(after);
+        unawaited(link(c).link());
+        await t.pump();
+        var stopped = false;
+        unawaited(link(c).stop().then((_) => stopped = true));
+        await t.pump(const Duration(seconds: 1));
+        expect(stopped, isFalse);
+        await t.pump(const Duration(seconds: 4));
+        expect(stopped, isTrue, reason: 'five seconds at most');
+        // The process ends here.
+        c.dispose();
+        await t.pump(const Duration(seconds: 20));
+        gh.delay = (_) async {};
+        final inTime = after < MobileLink.quitWait;
+        expect(onDisk()!.phase, inTime ? LinkPhase.linked : LinkPhase.creating);
+        final next = await container(t);
+        link(next).resume();
+        await t.pump();
+        expect(state(next).gistId, DebugGh.id);
+        expect(gh.methods.where((m) => m == 'POST'), hasLength(1));
+      });
+    }
 
-    testWidgets('sample data: a fake gh, and the saved link is neither shown '
-        'nor changed', (t) async {
-      await writeSettings(prefs, const Settings(mobileGistId: gistId));
-      final c = ProviderContainer(
-        overrides: [
-          ...overrides(t).cast(),
-          mobileLinkSavedProvider.overrideWithValue(false),
-        ],
-      );
-      addTearDown(c.dispose);
-      expect(c.read(mobileLinkProvider).gistId, isNull);
-      final client = debugSampleGistClient();
-      final id = (await client.create('{}') as GistOk).id;
-      expect(isGistId(id), isTrue);
-      expect(await client.update(id, '{}'), isA<GistOk>());
-      expect(await client.delete(id), isA<GistOk>());
-      await link(c).link();
-      expect(c.read(mobileLinkProvider).gistId, isNotNull);
-      await link(c).unlink();
-      expect(readSettings(prefs).mobileGistId, gistId);
+    testWidgets('the saved link: anything odd is no link', (t) async {
+      final good = MobileLinkRecord(
+        phase: LinkPhase.linked,
+        marker: marker,
+        gistId: gistId,
+      ).toJson();
+      Future<MobileLinkRecord?> read(Object? json) async {
+        await prefs.setString(MobileLinkRecord.prefsKey, jsonEncode(json));
+        return onDisk();
+      }
+
+      expect((await read(good))!.gistId, gistId);
+      expect((await read({...good, 'uploads': 3}))!.gistId, gistId);
+      for (final bad in [
+        null,
+        3,
+        {...good, 'gistId': null},
+        {...good, 'gistId': '../user'},
+        {...good, 'gistId': 5},
+        {...good, 'marker': 'x'},
+        {...good, 'phase': 'x'},
+      ]) {
+        expect(await read(bad), isNull, reason: '$bad');
+      }
+      await prefs.setString(MobileLinkRecord.prefsKey, '{{{');
+      expect(onDisk(), isNull);
     });
   });
 
-  test('settings: an id that is not one is dropped', () {
-    expect(const Settings().mobileGistId, isNull);
-    expect(const Settings().mobileLinkExpanded, isFalse);
-    const s = Settings(mobileGistId: gistId, mobileLinkExpanded: true);
-    expect(Settings.fromJson(s.toJson()), s);
-    expect(s, isNot(s.copyWith(mobileGistId: null)));
-    expect(s, isNot(s.copyWith(mobileLinkExpanded: false)));
-    for (final bad in ['../user', '', 3, 'x' * 32]) {
-      expect(
-        Settings.fromJson({...s.toJson(), 'mobileGistId': bad}).mobileGistId,
-        isNull,
-      );
+  group('which gh a run uses', () {
+    var ran = 0;
+    setUp(() => ran = 0);
+    Future<ProcessOutput> real(
+      String executable,
+      List<String> args, {
+      Duration timeout = Duration.zero,
+      Map<String, String>? environment,
+      String? stdin,
+      String? workingDirectory,
+      bool Function(String line)? stopWhen,
+      bool Function(String name)? keepVariable,
+    }) async {
+      ran++;
+      return const ProcessOutput(exitCode: 1, stdout: '', stderr: '');
+    }
+
+    for (final (name, sample, fake, debug, env, usesReal) in [
+      ('release', false, false, false, <String, String>{}, true),
+      ('debug', false, false, true, <String, String>{}, false),
+      (
+        'debug, asked for',
+        false,
+        false,
+        true,
+        {'TOKMORI_DEBUG_REAL_GH': '1'},
+        true,
+      ),
+      ('sample data', true, false, true, {'TOKMORI_DEBUG_REAL_GH': '1'}, false),
+      (
+        'fake services',
+        false,
+        true,
+        true,
+        {'TOKMORI_DEBUG_REAL_GH': '1'},
+        false,
+      ),
+    ]) {
+      testWidgets(name, (t) async {
+        await gh.linked(prefs);
+        final before = prefs.getString(MobileLinkRecord.prefsKey);
+        final c = ProviderContainer(
+          overrides: [
+            sharedPrefsProvider.overrideWithValue(prefs),
+            clockProvider.overrideWithValue(() => fixedNow),
+            snapshotsProvider.overrideWith(
+              (ref) => Stream.value({ProviderId.claude: claudeSnap()}),
+            ),
+            ...mobileLinkOverrides(
+              env,
+              sample: sample,
+              fakeServices: fake,
+              realRunner: real,
+              debug: debug,
+            ),
+          ],
+        );
+        addTearDown(c.dispose);
+        final link = c.read(mobileLinkProvider.notifier);
+        if (usesReal) {
+          expect(c.read(mobileLinkProvider).gistId, gistId);
+          await link.unlink();
+          expect(ran, 1);
+          return;
+        }
+        // The user's own link is neither shown nor changed.
+        expect(c.read(mobileLinkProvider).phase, isNull);
+        await link.link();
+        expect(
+          c.read(mobileLinkProvider).phase,
+          sample ? LinkPhase.linked : null,
+        );
+        await link.unlink();
+        expect(ran, 0);
+        expect(prefs.getString(MobileLinkRecord.prefsKey), before);
+      });
     }
   });
 
@@ -421,11 +735,11 @@ void main() {
       await t.tap(find.text('연결'));
       await t.pumpAndSettle();
       expect(find.byType(QrImageView), findsOneWidget);
-      expect(find.text(syncLink(gistId)), findsOneWidget);
+      expect(find.text(syncLink(DebugGh.id)), findsOneWidget);
       expect(find.textContaining('마지막으로 올린 시각'), findsOneWidget);
       await t.tap(find.text('코드 복사'));
       await t.pump();
-      expect(copied, syncLink(gistId));
+      expect(copied, syncLink(DebugGh.id));
       await t.pump(const Duration(seconds: 3));
 
       await t.tap(find.text('연결 해제'));
@@ -437,38 +751,78 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('해제하기'));
       await t.pumpAndSettle();
-      expect(gh.methods, ['POST', 'DELETE']);
+      expect(gh.methods, ['POST', 'GET', 'DELETE']);
       expect(find.byType(QrImageView), findsNothing);
       expect(find.text('연결'), findsOneWidget);
     });
 
-    testWidgets('a deletion that fails says so and keeps the link', (t) async {
-      await open(
-        t,
-        settings: const Settings(
-          mobileLinkExpanded: true,
-          mobileGistId: gistId,
-        ),
-      );
+    testWidgets('a deletion that fails says so; the link can be dropped here '
+        'alone', (t) async {
+      await gh.linked(prefs);
+      await open(t);
+      expect(find.byType(QrImageView), findsOneWidget);
       gh.fail('error connecting to api.github.com');
       await t.tap(find.text('연결 해제'));
       await t.pumpAndSettle();
       await t.tap(find.text('해제하기'));
       await t.pump();
       await t.pump(const Duration(milliseconds: 500));
-      expect(find.textContaining('Gist를 지우지 못해'), findsOneWidget);
+      expect(find.textContaining('아직 지우지 못했어요'), findsOneWidget);
+      expect(find.text('GitHub에 연결하지 못했어요'), findsOneWidget);
+      expect(find.text('다시 시도'), findsOneWidget);
+      expect(find.byType(QrImageView), findsNothing);
+      await t.tap(find.text('이 PC에서만 연결 끊기'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('Gist는 지우지 않아요'), findsOneWidget);
+      await t.tap(find.text('끊기'));
+      await t.pumpAndSettle();
+      expect(find.text('연결'), findsOneWidget);
+      expect(gh.methods, ['GET']);
+      expect(onDisk(), isNull);
+    });
+
+    testWidgets('a Gist that is not ours offers only to drop the link', (
+      t,
+    ) async {
+      await gh.linked(prefs);
+      gh.gist!['public'] = true;
+      final c = await open(t);
+      c.read(mobileLinkProvider.notifier).onSnapshots({
+        ProviderId.claude: claudeSnap(),
+      });
+      await t.pump(UploadPolicy.settle);
+      await t.pump();
+      expect(find.text('연결을 확인할 수 없어요'), findsOneWidget);
+      expect(find.text('연결 해제'), findsNothing);
+      expect(find.text('이 PC에서만 연결 끊기'), findsOneWidget);
+    });
+
+    testWidgets('an unfinished creation: retry or cancel', (t) async {
+      gh.fail('error connecting to api.github.com');
+      await open(t);
+      await t.tap(find.text('연결'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('연결을 마치지 못했어요'), findsOneWidget);
+      expect(find.text('연결 취소'), findsOneWidget);
+      gh.work();
+      await t.tap(find.text('다시 시도'));
+      await t.pumpAndSettle();
       expect(find.byType(QrImageView), findsOneWidget);
-      await t.pumpAndSettle(const Duration(seconds: 5));
+    });
+
+    testWidgets('a link that cannot be saved says so', (t) async {
+      prefs = _FullDisk();
+      await open(t);
+      await t.tap(find.text('모바일 연결'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('연결'));
+      await t.pumpAndSettle();
+      expect(find.text('연결 상태를 저장하지 못했어요'), findsOneWidget);
     });
 
     testWidgets('a failure shows the command to run and a retry', (t) async {
-      final c = await open(
-        t,
-        settings: const Settings(
-          mobileLinkExpanded: true,
-          mobileGistId: gistId,
-        ),
-      );
+      await gh.linked(prefs);
+      final c = await open(t);
       gh.fail('', code: 4);
       c.read(mobileLinkProvider.notifier).onSnapshots({
         ProviderId.claude: claudeSnap(),
@@ -476,22 +830,23 @@ void main() {
       await t.pump(UploadPolicy.settle);
       await t.pump();
       expect(find.text('gh auth login'), findsOneWidget);
-      gh.answer = FakeGh().answer;
+      gh.work();
       await t.pump(const Duration(seconds: 65));
       expect(gh.methods, hasLength(1), reason: 'backed off');
       await t.tap(find.text('다시 시도'));
       await t.pump(const Duration(milliseconds: 1));
       await t.pump();
-      expect(gh.methods, hasLength(2));
+      expect(gh.methods, ['GET', 'GET', 'PATCH']);
       expect(find.text('gh auth login'), findsNothing);
     });
 
     for (final b in Brightness.values) {
       testWidgets('fits a narrow window with large text, ${b.name}', (t) async {
-        for (final id in [null, gistId]) {
+        for (final phase in [null, ...LinkPhase.values]) {
+          await prefs.remove(MobileLinkRecord.prefsKey);
+          if (phase != null) await gh.linked(prefs, phase: phase);
           await open(
             t,
-            settings: Settings(mobileLinkExpanded: true, mobileGistId: id),
             size: const Size(480, 6000),
             brightness: b,
             textScale: 1.6,
@@ -502,36 +857,51 @@ void main() {
       });
     }
 
-    testWidgets('the diagnostics never name the Gist', (t) async {
+    testWidgets('the copied diagnostics never name the Gist', (t) async {
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      await gh.linked(prefs);
+      // A failing link, so that there would be something to tell.
+      gh.fail('gists/$gistId\ngh: Not Found (HTTP 404)');
       final c = await open(
         t,
         settings: const Settings(
           mobileLinkExpanded: true,
           diagnosticsExpanded: true,
-          mobileGistId: gistId,
         ),
       );
-      final poller = c.read(pollerProvider);
-      expect(
-        diagnosticsText(
-          version: 'x',
-          providers: ProviderId.values,
-          diagnostics: poller.diagnostics,
-          events: poller.events,
-          now: fixedNow,
-        ),
-        isNot(contains(gistId)),
-      );
-      expect(c.read(mobileLinkProvider).toString(), isNot(contains(gistId)));
-      expect(c.read(settingsProvider).toString(), isNot(contains(gistId)));
+      c.read(mobileLinkProvider.notifier).onSnapshots({
+        ProviderId.claude: claudeSnap(),
+      });
+      await t.pump(UploadPolicy.settle);
+      await t.pump();
+      expect(c.read(mobileLinkProvider).failure, GistFailure.gone);
+      await t.tap(find.text('진단 정보 복사'));
+      await t.pump();
+      expect(copied, startsWith('토큰모리 진단'));
+      expect(copied, isNot(contains(gistId)));
+      expect(copied, isNot(contains(marker)));
+      await t.pump(const Duration(seconds: 3));
     });
   });
 
   testWidgets('the app feeds each new snapshot to the uploads', (t) async {
-    await writeSettings(
-      prefs,
-      const Settings(mobileGistId: gistId, showMori: false),
-    );
+    await writeSettings(prefs, const Settings(showMori: false));
+    await gh.linked(prefs);
     final feed =
         StreamController<Map<ProviderId, ProviderSnapshot>>.broadcast();
     addTearDown(feed.close);
@@ -549,7 +919,7 @@ void main() {
     feed.add({ProviderId.claude: claudeSnap()});
     await t.pump();
     await t.pump(UploadPolicy.settle);
-    expect(gh.methods, ['PATCH']);
+    expect(gh.methods, ['GET', 'PATCH']);
     await t.pumpWidget(const SizedBox());
   });
 }

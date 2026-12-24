@@ -1,9 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tokmori_core/tokmori_core.dart';
+
+import '../mobile_link_state.dart';
 
 /// Debug builds only: `TOKMORI_DEBUG_FAKE_DEEPSEEK=1` replaces the DeepSeek
 /// collector with [DebugDeepSeekCollector] (fixed balances; no key, file
@@ -154,25 +158,96 @@ http.Client debugSampleHttpClient() => MockClient((request) async {
   throw http.ClientException('sample data: nothing is sent', request.url);
 });
 
-/// See [debugSampleDir]: a pretend `gh` that always works and starts
-/// nothing; the address it gives is no real Gist's.
-GistClient debugSampleGistClient() => GistClient(
-  run:
-      (
-        executable,
-        args, {
-        timeout = Duration.zero,
-        environment,
-        stdin,
-        workingDirectory,
-        stopWhen,
-        keepVariable,
-      }) async => ProcessOutput(
-        exitCode: 0,
-        stdout: args.contains('POST') ? '0' * 32 : '',
-        stderr: '',
-      ),
-);
+/// How the link to the phone reaches GitHub in this run: with [realRunner]
+/// only in a release build, or in a debug build that asks for it with
+/// `TOKMORI_DEBUG_REAL_GH=1`. Sample data gets a pretend `gh`. In every run
+/// without the real one the user's own link is neither read nor changed.
+List<Override> mobileLinkOverrides(
+  Map<String, String> env, {
+  required bool sample,
+  required bool fakeServices,
+  required ProcessRunner realRunner,
+  bool debug = kDebugMode,
+}) {
+  if (sample) {
+    return [
+      gistClientProvider.overrideWithValue(GistClient(run: DebugGh().run)),
+      mobileLinkSavedProvider.overrideWithValue(false),
+    ];
+  }
+  if (fakeServices || debug && env['TOKMORI_DEBUG_REAL_GH'] != '1') {
+    return [mobileLinkSavedProvider.overrideWithValue(false)];
+  }
+  return [gistClientProvider.overrideWithValue(GistClient(run: realRunner))];
+}
+
+/// A pretend `gh` that keeps one Gist in memory and starts nothing; the
+/// address it gives is no real Gist's.
+class DebugGh {
+  static final id = '0' * 32;
+
+  Map<String, dynamic>? gist;
+
+  Future<ProcessOutput> run(
+    String executable,
+    List<String> args, {
+    Duration timeout = Duration.zero,
+    Map<String, String>? environment,
+    String? stdin,
+    String? workingDirectory,
+    bool Function(String line)? stopWhen,
+    bool Function(String name)? keepVariable,
+  }) async {
+    final method = args[args.indexOf('--method') + 1];
+    final path = args[args.indexOf('--method') + 2];
+    final body = stdin == null
+        ? null
+        : jsonDecode(stdin) as Map<String, dynamic>;
+    ProcessOutput ok(Object? json) =>
+        ProcessOutput(exitCode: 0, stdout: jsonEncode(json), stderr: '');
+    if (method == 'GET' && path == 'gists') {
+      final g = gist;
+      return ok({
+        'n': g == null ? 0 : 1,
+        'gists': [
+          if (g != null)
+            [
+              g['id'],
+              g['public'],
+              g['description'],
+              [syncFileName],
+            ],
+        ],
+      });
+    }
+    if (method == 'POST') {
+      gist = {
+        'id': id,
+        'public': body!['public'],
+        'description': body['description'],
+      };
+    } else if (gist == null) {
+      return const ProcessOutput(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'gh: Not Found (HTTP 404)',
+      );
+    }
+    if (body != null) {
+      final file = (body['files'] as Map)[syncFileName] as Map;
+      gist!['files'] = [
+        {
+          'filename': syncFileName,
+          'truncated': false,
+          'content': file['content'],
+        },
+      ];
+    }
+    final answer = ok(gist);
+    if (method == 'DELETE') gist = null;
+    return answer;
+  }
+}
 
 /// See [debugSampleDir]: one fake per service, in [ProviderId] order.
 List<UsageCollector> debugSampleCollectors() => [

@@ -1,21 +1,81 @@
 import 'models.dart';
+import 'safe_values.dart' show readTime;
+import 'sync_payload.dart';
 import 'usage_poller.dart';
 
-/// Decides when the sync payload is uploaded; it uploads nothing itself.
-/// The owner feeds it every snapshot map ([onSnapshots]), waits [dueIn],
-/// and reports each upload ([started], then [succeeded] or [failed]).
+/// What the policy has to remember across a restart.
+class UploadRecord {
+  const UploadRecord({this.payload, this.triedAt, this.failures = 0});
+
+  /// The last payload that went up; its `uploadedAt` is when.
+  final SyncPayload? payload;
+
+  /// UTC, when the last upload was started.
+  final DateTime? triedAt;
+
+  /// Uploads that failed since the last one that worked.
+  final int failures;
+
+  Map<String, Object> toJson() => {
+    'payload': ?payload?.encode(),
+    'triedAt': ?triedAt?.toUtc().toIso8601String(),
+    'failures': failures,
+  };
+
+  /// Null when [json] is not what [toJson] wrote (as read at [now]).
+  static UploadRecord? fromJson(Object? json, {required DateTime now}) {
+    if (json is! Map<String, dynamic>) return null;
+    final text = json['payload'];
+    final tried = json['triedAt'];
+    final failures = json['failures'];
+    if (failures is! int || failures < 0) return null;
+    final triedAt = readTime(tried);
+    if (tried != null && triedAt == null) return null;
+    SyncPayload? payload;
+    if (text != null) {
+      if (text is! String) return null;
+      final read = decodeSyncPayload(text, now: now);
+      if (read is! SyncPayloadRead) return null;
+      payload = read.payload;
+    }
+    return UploadRecord(payload: payload, triedAt: triedAt, failures: failures);
+  }
+}
+
+/// Decides when the sync payload is uploaded and what is in it; it uploads
+/// nothing itself. The owner feeds it every snapshot map ([onSnapshots]),
+/// waits [dueIn], sends what [start] gives and reports back ([succeeded] or
+/// [failed]).
 ///
-/// Reasons for an upload:
-/// - an answer of this run has other values than the last upload
-///   (`fetchedAt` alone is no change),
-/// - a service was turned off,
-/// - [heartbeat] passed since the last upload of this run, so the phone
-///   can tell a quiet PC from one that is off.
-/// A failed collection or values restored from the last run are none.
+/// Every decision compares the services' canonical values with the payload
+/// that really went up last. Reasons for an upload:
+/// - a service has other values (`fetchedAt` alone is no change), or works
+///   again after the payload said it did not,
+/// - a service in the payload was turned off,
+/// - [heartbeat] passed since the last upload, so the phone can tell a
+///   quiet PC from one that is off.
+/// A failed collection or values restored from the last run are none, and
+/// a run without any answer uploads only a removal.
 class UploadPolicy {
-  /// [monotonic] is elapsed time that a clock change does not move.
-  UploadPolicy({Duration Function()? monotonic})
-    : _elapsed = monotonic ?? _stopwatch();
+  /// [monotonic] is elapsed time that a clock change does not move. [last]
+  /// is the [record] of an earlier run, read at [now].
+  UploadPolicy({
+    Duration Function()? monotonic,
+    UploadRecord last = const UploadRecord(),
+    DateTime? now,
+  }) : _elapsed = monotonic ?? _stopwatch(),
+       _uploaded = last.payload,
+       _triedAt = last.triedAt,
+       _failures = last.failures {
+    Duration? since(DateTime? t) {
+      if (t == null || now == null) return null;
+      final ago = now.difference(t);
+      return _elapsed() - (ago.isNegative ? Duration.zero : ago);
+    }
+
+    _uploadedAt = since(_uploaded?.uploadedAt);
+    _startedAt = since(_triedAt);
+  }
 
   static const heartbeat = Duration(minutes: 15);
   static const minGap = Duration(seconds: 60);
@@ -29,60 +89,78 @@ class UploadPolicy {
 
   final Duration Function() _elapsed;
 
-  Set<ProviderId> _seen = const {};
+  List<ProviderSnapshot> _snaps = const [];
+  Set<ProviderId> _enabled = const {};
 
-  /// The latest answered values, and those of the last upload that worked.
-  final Map<ProviderId, ProviderSnapshot> _values = {};
-  Map<ProviderId, ProviderSnapshot> _uploaded = const {};
-  Map<ProviderId, ProviderSnapshot> _uploading = const {};
+  /// A service answered in this run.
+  bool _live = false;
 
-  /// A service was turned off since the last upload.
-  bool _dropped = false;
+  SyncPayload? _uploaded;
+  SyncPayload? _uploading;
+  DateTime? _triedAt;
 
   /// Since when there is something to upload.
   Duration? _changedAt;
   Duration? _startedAt;
   Duration? _uploadedAt;
-  bool _running = false;
-  int _failures = 0;
+  int _failures;
 
-  /// [snaps]: every enabled service that has a snapshot.
-  void onSnapshots(Map<ProviderId, ProviderSnapshot> snaps) {
-    if (_seen.any((id) => !snaps.containsKey(id))) _dropped = true;
+  UploadRecord get record =>
+      UploadRecord(payload: _uploaded, triedAt: _triedAt, failures: _failures);
+
+  /// [snaps]: the services that have a snapshot; [enabled]: all that are
+  /// turned on, also those that have none yet.
+  void onSnapshots(
+    Map<ProviderId, ProviderSnapshot> snaps, {
+    required Set<ProviderId> enabled,
+  }) {
     // DeepSeek is never part of the payload.
-    _seen = snaps.keys.toSet()..remove(ProviderId.deepseek);
-    _values.removeWhere((id, _) => !snaps.containsKey(id));
-    for (final e in snaps.entries) {
-      final s = e.value;
-      if (s.status != SnapshotStatus.ok || s.cached || s.windows.isEmpty) {
-        continue;
-      }
-      _values[e.key] = s;
-    }
-    _noteChange();
-  }
-
-  void _noteChange() {
-    if (!_dropped && _same(_values, _uploaded)) {
+    _enabled = {...enabled}..remove(ProviderId.deepseek);
+    _snaps = [
+      for (final s in snaps.values)
+        if (_enabled.contains(s.provider)) s,
+    ];
+    _live = _live || _snaps.any(_answered);
+    if (!_changed) {
       _changedAt = null;
     } else {
       _changedAt ??= _elapsed();
     }
   }
 
+  static bool _answered(ProviderSnapshot s) =>
+      s.status == SnapshotStatus.ok && !s.cached && s.windows.isNotEmpty;
+
+  bool get _changed {
+    final uploaded = _uploaded?.providers ?? const {};
+    if (uploaded.keys.any((id) => !_enabled.contains(id))) return true;
+    return _live &&
+        _snaps.any((s) {
+          final was = uploaded[s.provider];
+          // Only plan and windows are compared: they do not depend on the
+          // time given.
+          final entry = SyncPayload.of([
+            s,
+          ], uploadedAt: s.fetchedAt).providers[s.provider]!;
+          if (entry.windows.isEmpty) return false;
+          return was == null ||
+              !_sameValues(entry, was) ||
+              _answered(s) && was.status != SyncStatus.ok;
+        });
+  }
+
   /// How long until an upload is due (zero: now); null while one runs or
   /// when there is no reason for one.
   Duration? get dueIn {
-    if (_running) return null;
+    if (_uploading != null) return null;
     final changed = _changedAt;
     final uploaded = _uploadedAt;
-    var due = changed == null
-        ? (uploaded == null ? null : uploaded + heartbeat)
-        : changed + settle;
+    final beat = uploaded != null && (_live || _enabled.isEmpty)
+        ? uploaded + heartbeat
+        : null;
+    var due = changed == null ? beat : changed + settle;
     if (due == null) return null;
-    if (uploaded != null && uploaded + heartbeat < due) {
-      due = uploaded + heartbeat;
-    }
+    if (beat != null && beat < due) due = beat;
     final last = _startedAt;
     if (last != null) {
       final next = last + backoffDelay(minGap, _failures);
@@ -92,44 +170,31 @@ class UploadPolicy {
     return left.isNegative ? Duration.zero : left;
   }
 
-  void started() {
-    _running = true;
+  /// The payload to send at [now]; what is reported next is about it.
+  SyncPayload start(DateTime now) {
     _startedAt = _elapsed();
-    _uploading = {..._values};
-    _dropped = false;
+    _triedAt = now.toUtc();
+    return _uploading = SyncPayload.of(_snaps, uploadedAt: now);
   }
 
   void succeeded() {
-    _running = false;
+    _uploaded = _uploading;
+    _uploading = null;
     _failures = 0;
     _uploadedAt = _startedAt;
-    _uploaded = _uploading;
     // What changed meanwhile has waited long enough already.
-    _changedAt = _dropped || !_same(_values, _uploaded) ? _startedAt : null;
+    _changedAt = _changed ? _startedAt : null;
   }
 
   void failed() {
-    _running = false;
+    _uploading = null;
     _failures++;
-    // Still not uploaded, whatever the reason was.
-    _changedAt ??= _startedAt;
-    _dropped = true;
   }
 
   /// The user asked to try again: the backoff ends, [minGap] stays.
   void retrySoon() => _failures = 0;
 
-  static bool _same(
-    Map<ProviderId, ProviderSnapshot> a,
-    Map<ProviderId, ProviderSnapshot> b,
-  ) =>
-      a.length == b.length &&
-      a.entries.every((e) {
-        final o = b[e.key];
-        return o != null && _sameValues(e.value, o);
-      });
-
-  static bool _sameValues(ProviderSnapshot a, ProviderSnapshot b) {
+  static bool _sameValues(SyncEntry a, SyncEntry b) {
     if (a.plan != b.plan || a.windows.length != b.windows.length) return false;
     for (var i = 0; i < a.windows.length; i++) {
       final x = a.windows[i], y = b.windows[i];

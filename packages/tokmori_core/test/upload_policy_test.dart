@@ -38,14 +38,20 @@ void main() {
     cached: cached,
   );
 
-  void see(List<ProviderSnapshot> snaps) =>
-      policy.onSnapshots({for (final s in snaps) s.provider: s});
+  void see(List<ProviderSnapshot> snaps, {Set<ProviderId>? enabled}) =>
+      policy.onSnapshots({
+        for (final s in snaps) s.provider: s,
+      }, enabled: enabled ?? {for (final s in snaps) s.provider});
+
+  /// What an upload started now sends.
+  SyncPayload start() => policy.start(at);
 
   /// One upload that works, started when it is due.
-  void upload() {
+  SyncPayload upload() {
     now += policy.dueIn!;
-    policy.started();
+    final p = start();
     policy.succeeded();
+    return p;
   }
 
   test('nothing is due before the first answer', () {
@@ -148,14 +154,139 @@ void main() {
     expect(policy.dueIn, settle);
   });
 
-  test('turning off a service with only saved values counts too', () {
-    // The Gist may still show it from the last run.
-    see([
-      snap(ProviderId.claude, cached: true, status: SnapshotStatus.stale),
-      snap(ProviderId.codex, cached: true, status: SnapshotStatus.stale),
-    ]);
-    see([snap(ProviderId.claude, cached: true, status: SnapshotStatus.stale)]);
+  group('after a restart', () {
+    ProviderSnapshot saved(ProviderId id) =>
+        snap(id, cached: true, status: SnapshotStatus.stale);
+
+    UploadPolicy restored(
+      List<ProviderSnapshot> uploaded, {
+      Duration uploadedAgo = const Duration(minutes: 5),
+      Duration triedAgo = const Duration(minutes: 5),
+      int failures = 0,
+    }) => UploadPolicy(
+      monotonic: () => now,
+      last: UploadRecord(
+        payload: SyncPayload.of(uploaded, uploadedAt: at.subtract(uploadedAgo)),
+        triedAt: at.subtract(triedAgo),
+        failures: failures,
+      ),
+      now: at,
+    );
+
+    test('the same values are not uploaded again, the heartbeat goes on', () {
+      policy = restored([snap(ProviderId.claude)]);
+      see([saved(ProviderId.claude)]);
+      expect(policy.dueIn, isNull, reason: 'no answer of this run yet');
+      see([snap(ProviderId.claude)]);
+      expect(policy.dueIn, const Duration(minutes: 10));
+      see([snap(ProviderId.claude, pct: 11)]);
+      expect(policy.dueIn, settle);
+    });
+
+    test('the minute between uploads and the backoff go on', () {
+      policy = restored([
+        snap(ProviderId.claude),
+      ], triedAgo: const Duration(seconds: 20));
+      see([snap(ProviderId.claude, pct: 11)]);
+      expect(policy.dueIn, const Duration(seconds: 40));
+      policy = restored([snap(ProviderId.claude)], failures: 3);
+      see([snap(ProviderId.claude, pct: 11)]);
+      expect(policy.dueIn, const Duration(minutes: 3));
+    });
+
+    test('a service turned off since is removed, no saved value goes up', () {
+      policy = restored([snap(ProviderId.claude), snap(ProviderId.codex)]);
+      see([saved(ProviderId.claude)]);
+      expect(policy.dueIn, settle);
+      final p = upload();
+      expect(p.providers.keys, [ProviderId.claude]);
+      expect(p.providers.values.single.windows, isEmpty);
+    });
+
+    test('one that has not answered yet is not one turned off', () {
+      policy = restored([snap(ProviderId.claude), snap(ProviderId.codex)]);
+      see(
+        [snap(ProviderId.claude)],
+        enabled: {ProviderId.claude, ProviderId.codex},
+      );
+      expect(policy.dueIn, const Duration(minutes: 10));
+    });
+
+    test('all turned off: the empty payload goes up', () {
+      policy = restored([snap(ProviderId.claude)]);
+      see([]);
+      expect(policy.dueIn, settle);
+      expect(upload().providers, isEmpty);
+      expect(policy.dueIn, UploadPolicy.heartbeat);
+    });
+
+    test('a clock set back does not stop the uploads', () {
+      policy = restored(
+        [snap(ProviderId.claude)],
+        uploadedAgo: const Duration(days: -3),
+        triedAgo: const Duration(days: -3),
+      );
+      see([snap(ProviderId.claude)]);
+      expect(policy.dueIn, UploadPolicy.heartbeat);
+    });
+
+    test('the record is what a restart needs, and survives the disk', () {
+      see([snap(ProviderId.claude)]);
+      upload();
+      see([snap(ProviderId.claude, pct: 30)]);
+      now += policy.dueIn!;
+      policy.start(at.add(const Duration(minutes: 1)));
+      policy.failed();
+      final r = UploadRecord.fromJson(policy.record.toJson(), now: at)!;
+      expect(r.failures, 1);
+      expect(r.triedAt, at.add(const Duration(minutes: 1)));
+      expect(r.payload!.uploadedAt, at);
+      expect(
+        r.payload!.providers[ProviderId.claude]!.windows.single.usedPercent,
+        10,
+      );
+      for (final bad in [
+        null,
+        3,
+        {'failures': -1},
+        {'failures': 'x'},
+        {'failures': 0, 'triedAt': 5},
+        {'failures': 0, 'payload': '{{{'},
+      ]) {
+        expect(UploadRecord.fromJson(bad, now: at), isNull, reason: '$bad');
+      }
+    });
+  });
+
+  test('what was sent is what counts as uploaded (a failure meanwhile)', () {
+    see([snap(ProviderId.claude)]);
+    upload();
+    now += const Duration(minutes: 5);
+    see([snap(ProviderId.claude, pct: 20)]);
+    // The next answer fails before the change went up.
+    see([snap(ProviderId.claude, pct: 20, status: SnapshotStatus.stale)]);
+    final sent = upload().providers[ProviderId.claude]!;
+    expect(sent.status, SyncStatus.stale);
+    expect(sent.windows.single.usedPercent, 20);
+    // Back with the same percentage: the phone still says "old".
+    now += const Duration(minutes: 5);
+    see([snap(ProviderId.claude, pct: 20)]);
     expect(policy.dueIn, settle);
+    expect(upload().providers[ProviderId.claude]!.status, SyncStatus.ok);
+  });
+
+  test('what never goes up is no change', () {
+    List<UsageWindow> windows(double last, String scope) => [
+      for (var i = 1; i <= 16; i++)
+        UsageWindow(id: '${i}h', label: '', usedPercent: 1),
+      UsageWindow(id: '7d:$scope', label: '', usedPercent: last),
+    ];
+    see([snap(ProviderId.claude, windows: windows(1, 'a'))]);
+    upload();
+    see([
+      snap(ProviderId.claude, windows: windows(2, 'b')).copyWith(plan: 'odd'),
+    ]);
+    expect(policy.dueIn, UploadPolicy.heartbeat);
   });
 
   test('DeepSeek is not in the payload: turning it off changes nothing', () {
@@ -169,7 +300,7 @@ void main() {
   test('nothing is due while an upload runs; a change meanwhile is kept', () {
     see([snap(ProviderId.claude)]);
     now += policy.dueIn!;
-    policy.started();
+    start();
     expect(policy.dueIn, isNull);
     see([snap(ProviderId.claude, pct: 12)]);
     expect(policy.dueIn, isNull);
@@ -182,16 +313,14 @@ void main() {
     see([snap(ProviderId.claude)]);
     now += policy.dueIn!;
     for (final minutes in [2, 4, 8, 16, 30, 30]) {
-      policy
-        ..started()
-        ..failed();
+      start();
+      policy.failed();
       see([snap(ProviderId.claude, pct: minutes + 0.5)]);
       expect(policy.dueIn, Duration(minutes: minutes));
       now += policy.dueIn!;
     }
-    policy
-      ..started()
-      ..succeeded();
+    start();
+    policy.succeeded();
     expect(policy.dueIn, UploadPolicy.heartbeat);
     now += const Duration(minutes: 1);
     see([snap(ProviderId.claude, pct: 77)]);
@@ -202,18 +331,16 @@ void main() {
     see([snap(ProviderId.claude)]);
     upload();
     now += policy.dueIn!;
-    policy
-      ..started()
-      ..failed();
+    start();
+    policy.failed();
     expect(policy.dueIn, const Duration(minutes: 2));
   });
 
   test('retrySoon ends the backoff, not the minute between uploads', () {
     see([snap(ProviderId.claude)]);
     now += policy.dueIn!;
-    policy
-      ..started()
-      ..failed();
+    start();
+    policy.failed();
     now += const Duration(seconds: 10);
     policy.retrySoon();
     expect(policy.dueIn, const Duration(seconds: 50));

@@ -10,6 +10,10 @@ import 'package:tokmori_core/tokmori_core.dart';
 import 'support/helpers.dart';
 
 const id = '0123456789abcdef0123456789abcdef';
+const marker = 'a0b1c2d3a0b1c2d3a0b1c2d3a0b1c2d3';
+
+String payload(String marker, {String extra = ''}) =>
+    jsonEncode({'version': 1, 'marker': marker, 'x': extra});
 
 /// Every request goes through fakes: the real `gh` and GitHub are never
 /// asked.
@@ -55,37 +59,106 @@ void main() {
     ProcessOutput failed(String stderr, {int code = 1, String stdout = ''}) =>
         ProcessOutput(exitCode: code, stdout: stdout, stderr: stderr);
 
+    /// A Gist as `gh api … --jq` prints it.
+    String gist({
+      String gid = id,
+      Object? public = false,
+      Object? description = gistDescription,
+      String mark = marker,
+      List<Map<String, Object?>>? files,
+    }) => jsonEncode({
+      'id': gid,
+      'public': public,
+      'description': description,
+      'files':
+          files ??
+          [
+            {
+              'filename': 'tokenmori.json',
+              'truncated': false,
+              'content': payload(mark),
+            },
+          ],
+    });
+
+    test('a marker is 128 random bits', () {
+      expect(isGistMarker(newGistMarker()), isTrue);
+      expect(newGistMarker(), isNot(newGistMarker()));
+      for (final bad in ['', 'x' * 32, 'a' * 31, 'A' * 32]) {
+        expect(isGistMarker(bad), isFalse);
+      }
+    });
+
     test('create: a secret gist, the body on stdin', () async {
-      final r = await client(out('$id\n')).create('{"주간":1}');
-      expect((r as GistOk).id, id);
+      final text = payload(marker, extra: '주간');
+      final r = await client(
+        out(
+          gist(
+            files: [
+              {
+                'filename': 'tokenmori.json',
+                'truncated': false,
+                'content': text,
+              },
+            ],
+          ),
+        ),
+      ).create(text, marker: marker);
+      expect((r as GistOwn).gist.id, id);
       final c = calls.single;
       expect(c.executable, 'gh');
       expect(c.args.take(3), ['api', '--hostname', 'github.com']);
       expect(c.args, containsAllInOrder(['--method', 'POST', 'gists']));
       expect(c.args, containsAllInOrder(['--input', '-']));
       expect(c.args.join(' '), isNot(contains('주간')));
+      expect(c.args.join(' '), isNot(contains('"')), reason: 'no quoting');
       expect(c.stdin, isNot(contains('주')), reason: 'plain ASCII');
       expect(jsonDecode(c.stdin!), {
         'description': gistDescription,
         'public': false,
         'files': {
-          'tokenmori.json': {'content': '{"주간":1}'},
+          'tokenmori.json': {'content': text},
         },
       });
-      expect(c.environment, isNull);
+      expect(c.environment, {
+        'GH_PROMPT_DISABLED': '1',
+        'GH_NO_UPDATE_NOTIFIER': '1',
+      });
     });
 
-    test('update and delete name the gist, and print nothing', () async {
+    test('created, but the answer is not our Gist: not known which', () async {
+      for (final answer in [
+        '',
+        id,
+        'see $id',
+        gist(gid: 'x'),
+        gist(public: true),
+        gist(mark: 'f' * 32),
+      ]) {
+        final r = await client(out(answer))
+            .create(payload(marker), marker: marker);
+        expect((r as GistFailed).reason, GistFailure.unknown, reason: answer);
+      }
+    });
+
+    test('only a verified gist is updated or deleted', () async {
+      final own = await client(out(gist())).verify(id, marker) as GistOwn;
+      expect(own.gist.id, id);
+      expect(
+        calls.single.args,
+        containsAllInOrder(['--method', 'GET', 'gists/$id']),
+      );
+      calls.clear();
       final ok = client(out(''));
-      expect(((await ok.update(id, '{}')) as GistOk).id, id);
-      expect(((await ok.delete(id)) as GistOk).id, id);
+      expect(await ok.update(own.gist, payload(marker)), isA<GistDone>());
+      expect(await ok.delete(own.gist), isA<GistDone>());
       expect(
         calls[0].args,
         containsAllInOrder(['--method', 'PATCH', 'gists/$id', '--silent']),
       );
       expect(jsonDecode(calls[0].stdin!), {
         'files': {
-          'tokenmori.json': {'content': '{}'},
+          'tokenmori.json': {'content': payload(marker)},
         },
       });
       expect(
@@ -96,15 +169,126 @@ void main() {
       expect(calls[1].args, isNot(contains('--input')));
     });
 
+    test('another gist, even the user\'s own, is refused', () async {
+      final file = {
+        'filename': 'tokenmori.json',
+        'truncated': false,
+        'content': payload(marker),
+      };
+      for (final (why, answer) in [
+        ('another id', gist(gid: 'f' * 32)),
+        ('public', gist(public: true)),
+        ('no visibility', gist(public: null)),
+        ('description', gist(description: 'my notes')),
+        ('marker', gist(mark: 'f' * 32)),
+        ('no file', gist(files: [])),
+        (
+          'other file',
+          gist(
+            files: [
+              {...file, 'filename': 'a.txt'},
+            ],
+          ),
+        ),
+        (
+          'one more file',
+          gist(
+            files: [
+              file,
+              {...file, 'filename': 'a.txt'},
+            ],
+          ),
+        ),
+        (
+          'cut off',
+          gist(
+            files: [
+              {...file, 'truncated': true},
+            ],
+          ),
+        ),
+        (
+          'not json',
+          gist(
+            files: [
+              {...file, 'content': '{{{'},
+            ],
+          ),
+        ),
+        (
+          'marker of another type',
+          gist(
+            files: [
+              {...file, 'content': '{"marker":["$marker"]}'},
+            ],
+          ),
+        ),
+        ('output cut off', '${gist().substring(0, 60)}\n[tokmori] output'),
+        ('nothing', ''),
+      ]) {
+        final r = await client(out(answer)).verify(id, marker);
+        expect((r as GistFailed).reason, GistFailure.notOurs, reason: why);
+      }
+    });
+
+    test('finding the gist of a creation whose answer was lost', () async {
+      const other = 'ffffffffffffffffffffffffffffffff';
+      String page(List<List<Object?>> gists, {int? n}) =>
+          jsonEncode({'n': n ?? gists.length, 'gists': gists});
+      List<Object?> row(String gid, {Object? desc = gistDescription}) => [
+        gid,
+        false,
+        desc,
+        ['tokenmori.json'],
+      ];
+      GistClient asked(Map<String, String> answers) => GistClient(
+        run: fakeRunner(calls, (c) async {
+          final page = c.args.where((a) => a.startsWith('page='));
+          final path = c.args[c.args.indexOf('--method') + 2] + page.join();
+          return out(answers[path] ?? fail('asked for $path'));
+        }),
+      );
+      // On the second page, next to a link of another PC.
+      final found = await asked({
+        'gistspage=1': page([
+          [
+            other,
+            true,
+            gistDescription,
+            ['tokenmori.json'],
+          ],
+          row('1' * 32, desc: 'notes'),
+        ], n: 100),
+        'gistspage=2': page([row(other), row(id)], n: 2),
+        'gists/$other': gist(gid: other, mark: 'e' * 32),
+        'gists/$id': gist(),
+      }).find(marker);
+      expect((found as GistOwn).gist.id, id);
+      expect(calls.every((c) => c.args.contains('GET')), isTrue);
+
+      expect(
+        await asked({'gistspage=1': page([])}).find(marker),
+        isA<GistFailed>().having((f) => f.reason, 'reason', GistFailure.gone),
+      );
+      expect(
+        await asked({'gistspage=1': 'nope'}).find(marker),
+        isA<GistFailed>().having(
+          (f) => f.reason,
+          'reason',
+          GistFailure.unknown,
+        ),
+      );
+    });
+
     test('an id that is not one is never put on a command line', () async {
       final c = GistClient(run: neverRun);
-      expect(() => c.update('../user', '{}'), throwsArgumentError);
-      expect(() => c.delete('--help'), throwsArgumentError);
+      expect(() => c.verify('../user', marker), throwsArgumentError);
+      expect(() => c.verify('--help', marker), throwsArgumentError);
       expect(neverRunCalls, 0);
     });
 
-    test('gets only the variables gh needs', () async {
-      await client(out(id)).create('{}');
+    test('gets only the variables gh needs, no token', () async {
+      await client(out('')).verify(id, marker);
       final keep = calls.single.keepVariable!;
       for (final name in [
         'PATH',
@@ -119,22 +303,28 @@ void main() {
         'HOMEPATH',
         'https_proxy',
         'NO_PROXY',
-        'GH_TOKEN',
         'GH_CONFIG_DIR',
-        'GITHUB_TOKEN',
         'XDG_CONFIG_HOME',
         'DO_NOT_TRACK',
       ]) {
         expect(keep(name), isTrue, reason: name);
       }
       for (final name in [
+        'GH_TOKEN',
+        'gh_token',
+        'GITHUB_TOKEN',
+        'GH_ENTERPRISE_TOKEN',
+        'GITHUB_ENTERPRISE_TOKEN',
+        'GH_DEBUG',
+        'GH_HOST',
+        'GH_REPO',
+        'GITHUB_ACTIONS',
         'ANTHROPIC_API_KEY',
         'OPENAI_API_KEY',
         'DEEPSEEK_API_KEY',
         openCodeGoKeyVariable,
         'USERNAME',
         'GHOST',
-        'MY_GH_TOKEN',
       ]) {
         expect(keep(name), isFalse, reason: name);
       }
@@ -145,10 +335,10 @@ void main() {
         ProcessOutput o, {
         bool create = false,
       }) async => switch (await (create
-          ? client(o).create('{}')
-          : client(o).update(id, '{}'))) {
+          ? client(o).create(payload(marker), marker: marker)
+          : client(o).verify(id, marker))) {
         GistFailed(:final reason) => reason,
-        GistOk() => fail('ok'),
+        _ => fail('ok'),
       };
 
       test('no gh', () async {
@@ -156,7 +346,7 @@ void main() {
           run: fakeRunner(calls, (_) async => throw ExecutableNotFound('gh')),
         );
         expect(
-          (await c.create('{}') as GistFailed).reason,
+          (await c.create('{}', marker: marker) as GistFailed).reason,
           GistFailure.ghMissing,
         );
       });
@@ -169,7 +359,7 @@ void main() {
           ),
         );
         expect(
-          (await c.create('{}') as GistFailed).reason,
+          (await c.create('{}', marker: marker) as GistFailed).reason,
           GistFailure.unknown,
         );
       });
@@ -277,10 +467,12 @@ void main() {
         expect(await reason(out(''), create: true), GistFailure.unknown);
       });
 
-      test('results never carry gh output', () async {
+      test('a failure is one of a closed set, nothing else', () async {
+        // The type holds an enum value alone: no text can be carried.
+        const GistFailed(GistFailure.unknown) as GistResult;
         final r = await client(failed('gh: someone@example.com (HTTP 418)'))
-            .create('{}');
-        expect('$r', isNot(contains('example.com')));
+            .verify(id, marker);
+        expect(r, const GistFailed(GistFailure.unknown));
       });
     });
   });
@@ -339,6 +531,11 @@ void main() {
           .read(id, etag: 'W/"abc"');
       expect(r, isA<GistNotModified>());
       expect(asked.single.headers['If-None-Match'], 'W/"abc"');
+    });
+
+    test('304 to a question without an etag says nothing', () async {
+      final r = await reader((_) => http.Response('', 304)).read(id);
+      expect((r as GistReadFailed).reason, GistFailure.unknown);
     });
 
     test('an id that is not one is never asked for', () async {
