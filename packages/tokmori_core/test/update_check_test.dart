@@ -41,7 +41,7 @@ void main() {
             'https://github.com/o/r/releases/download/v1.2.0/SHA256SUMS.txt',
         'size': 80,
       },
-      {'name': 'broken'},
+      {'name': 'still uploading'},
     ],
   };
 
@@ -340,18 +340,16 @@ void main() {
       expect(await fetchWith({...releaseJson, 'tag_name': '1.2'}), isNull);
     });
 
-    test('assets outside https://github.com/<owner>/<repo>/ are dropped', () {
+    test('an asset is at its own place on GitHub, or it is none', () {
       bool ok(String u) => isAllowedAssetUrl(
         Uri.parse(u),
         owner: 'LuMero-0003',
         repo: 'tokmori',
+        tag: 'v1.0.0',
+        name: 'a.zip',
       );
-      expect(
-        ok(
-          'https://github.com/LuMero-0003/tokmori/releases/download/v1.0.0/a.zip',
-        ),
-        isTrue,
-      );
+      const at = 'https://github.com/LuMero-0003/tokmori/releases/download';
+      expect(ok('$at/v1.0.0/a.zip'), isTrue);
       expect(
         ok(
           'https://github.com/lumero-0003/TOKMORI/releases/download/v1.0.0/a.zip',
@@ -359,11 +357,21 @@ void main() {
         isTrue,
       );
       for (final bad in [
+        '$at/v1.0.1/a.zip',
+        '$at/V1.0.0/a.zip',
+        '$at/v1.0.0/b.zip',
+        '$at/v1.0.0/A.zip',
+        '$at/v1.0.0/x/a.zip',
+        '$at/v1.0.0/a.zip/',
+        '$at/v1.0.0/a.zip?x=1',
+        '$at/v1.0.0/a.zip#x',
+        '$at/v1.0.0',
+        '$at/v1.0.0%2Fa.zip',
         'http://github.com/LuMero-0003/tokmori/releases/download/v1.0.0/a.zip',
-        'https://github.com:8443/LuMero-0003/tokmori/releases/download/v1/a.zip',
+        'https://github.com:8443/LuMero-0003/tokmori/releases/download/v1.0.0/a.zip',
         'https://evil.com/LuMero-0003/tokmori/releases/download/v1.0.0/a.zip',
-        'https://github.com.evil.com/LuMero-0003/tokmori/releases/download/v/a',
-        'https://u:p@github.com/LuMero-0003/tokmori/releases/download/v/a.zip',
+        'https://github.com.evil.com/LuMero-0003/tokmori/releases/download/v1.0.0/a.zip',
+        'https://u:p@github.com/LuMero-0003/tokmori/releases/download/v1.0.0/a.zip',
         'https://github.com/other/tokmori/releases/download/v1.0.0/a.zip',
         'https://github.com/LuMero-0003/tokmori/archive/v1.0.0.zip',
         'https://api.github.com/repos/LuMero-0003/tokmori/releases/assets/1',
@@ -372,44 +380,90 @@ void main() {
       }
     });
 
-    test('fetchLatestRelease keeps only valid assets with a size', () async {
-      final r = await fetchWith({
-        ...releaseJson,
-        'assets': [
-          ...(releaseJson['assets'] as List),
-          {
-            'name': 'x.zip',
-            'browser_download_url': 'https://evil.com/o/r/releases/download/x',
-            'size': 5,
-          },
-          {
-            'name': 'nosize.zip',
-            'browser_download_url':
-                'https://github.com/o/r/releases/download/v1.2.0/nosize.zip',
-          },
-        ],
-      });
-      expect(
-        [for (final a in r!.assets) a.name],
-        ['tokenmori-1.2.0-windows-x64.zip', 'SHA256SUMS.txt'],
-      );
-    });
+    test(
+      'review 0.4.1 #1: a release with an odd asset is no conclusion',
+      () async {
+        const at = 'https://github.com/o/r/releases/download';
+        final whole = releaseJson['assets'] as List;
+        Map<String, Object?> asset(
+          String name,
+          String url, [
+          Object? size = 5,
+        ]) => {'name': name, 'browser_download_url': url, 'size': ?size};
+        Future<List<String>?> names(Map<String, Object?> json) async {
+          final r = await fetchWith({...releaseJson, ...json});
+          return r == null ? null : [for (final a in r.assets) a.name];
+        }
+
+        final both = ['tokenmori-1.2.0-windows-x64.zip', 'SHA256SUMS.txt'];
+        expect(await names({'draft': false, 'prerelease': false}), both);
+        // Still uploading: left out, not odd.
+        expect(
+          await names({
+            'assets': [
+              ...whole,
+              asset('nosize.zip', '$at/v1.2.0/nosize.zip', null),
+              asset('empty.zip', '$at/v1.2.0/empty.zip', 0),
+            ],
+          }),
+          both,
+        );
+        for (final odd in <Map<String, Object?>>[
+          {'draft': true},
+          {'prerelease': true},
+          {'prerelease': 'x'},
+          {'assets': null},
+          {'assets': <String, Object?>{}},
+          for (final a in <Object?>[
+            5,
+            null,
+            {'name': 5},
+            whole.first,
+            {'name': 'SHA256SUMS.txt'},
+            asset(
+              'x.zip',
+              'https://evil.com/o/r/releases/download/v1.2.0/x.zip',
+            ),
+            asset('x.zip', '$at/v1.2.0/y.zip'),
+            asset('x.zip', '$at/v1.1.0/x.zip'),
+            asset(
+              'x.zip',
+              'https://github.com/o/s/releases/download/v1.2.0/x.zip',
+            ),
+            asset('x.zip', '::'),
+          ])
+            {
+              'assets': [...whole, a],
+            },
+        ]) {
+          expect(await names(odd), isNull, reason: '$odd');
+        }
+      },
+    );
 
     test('redirect targets', () {
+      final asked = Uri.parse('https://github.com/o/r/releases/download/v1/a');
+      bool ok(String u) => isAllowedRedirectUrl(Uri.parse(u), asked: asked);
       for (final good in [
         'https://objects.githubusercontent.com/x',
-        'https://release-assets.githubusercontent.com/github-production-release-asset/1',
+        // As GitHub answers for a release's file.
+        'https://release-assets.githubusercontent.com/github-production-release-asset/1/2-3?sp=r&sv=2018-11-09&sig=x%3D&jwt=a.b.c&response-content-disposition=attachment%3B%20filename%3Da',
         'https://github.com/o/r/releases/download/v1/a',
+        'https://github.com/O/R/releases/download/v1/a',
       ]) {
-        expect(isAllowedRedirectUrl(Uri.parse(good)), isTrue, reason: good);
+        expect(ok(good), isTrue, reason: good);
       }
       for (final bad in [
+        'https://github.com/o/s/releases/download/v1/a',
+        'https://github.com/o/r/releases/download/v2/a',
+        'https://github.com/o/r/releases/download/v1/b',
+        'https://github.com/login',
         'http://objects.githubusercontent.com/x',
         'https://evil.githubusercontent.com/x',
         'https://objects.githubusercontent.com:444/x',
         'file:///C:/x',
       ]) {
-        expect(isAllowedRedirectUrl(Uri.parse(bad)), isFalse, reason: bad);
+        expect(ok(bad), isFalse, reason: bad);
       }
     });
   });
@@ -478,6 +532,29 @@ void main() {
           ),
         ),
       );
+    });
+
+    test('refuses a redirect to another file on GitHub', () async {
+      final seen = <Uri>[];
+      final client = MockClient((req) async {
+        seen.add(req.url);
+        return http.Response(
+          '',
+          302,
+          headers: {'location': '/o/other/releases/download/v1/a.zip'},
+        );
+      });
+      await expectLater(
+        run(client),
+        throwsA(
+          isA<DownloadException>().having(
+            (e) => e.kind,
+            'kind',
+            DownloadFailure.redirect,
+          ),
+        ),
+      );
+      expect(seen, [asset]);
     });
 
     test('stops after too many redirects', () async {

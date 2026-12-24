@@ -56,21 +56,42 @@ const allowedDownloadHosts = {
 bool _plainHttps(Uri u) =>
     u.scheme == 'https' && u.port == 443 && u.userInfo.isEmpty;
 
-/// An asset URL as the GitHub API gives it for [owner]/[repo]:
-/// `https://github.com/<owner>/<repo>/releases/download/...`.
-bool isAllowedAssetUrl(Uri u, {required String owner, required String repo}) {
-  if (!_plainHttps(u) || u.host != 'github.com') return false;
-  final seg = u.pathSegments;
-  return seg.length >= 5 &&
-      seg[0].toLowerCase() == owner.toLowerCase() &&
-      seg[1].toLowerCase() == repo.toLowerCase() &&
-      seg[2] == 'releases' &&
-      seg[3] == 'download';
+/// The URL of the asset [name] of the release [tag] as the GitHub API gives
+/// it: `https://github.com/<owner>/<repo>/releases/download/<tag>/<name>`,
+/// and nothing else.
+bool isAllowedAssetUrl(
+  Uri u, {
+  required String owner,
+  required String repo,
+  required String tag,
+  required String name,
+}) =>
+    _plainHttps(u) &&
+    u.host == 'github.com' &&
+    !u.hasQuery &&
+    !u.hasFragment &&
+    _samePath(u.pathSegments, [owner, repo, 'releases', 'download', tag, name]);
+
+/// GitHub takes the owner and the repository in any case.
+bool _samePath(List<String> a, List<String> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    final same = i < 2
+        ? a[i].toLowerCase() == b[i].toLowerCase()
+        : a[i] == b[i];
+    if (!same) return false;
+  }
+  return true;
 }
 
-/// Where a download may be redirected to.
-bool isAllowedRedirectUrl(Uri u) =>
-    _plainHttps(u) && allowedDownloadHosts.contains(u.host);
+/// Where the download of [asked] may be redirected to: GitHub's file hosts,
+/// or on github.com the same file.
+bool isAllowedRedirectUrl(Uri u, {required Uri asked}) =>
+    _plainHttps(u) &&
+    allowedDownloadHosts.contains(u.host) &&
+    (u.host != 'github.com' ||
+        (asked.host == 'github.com' &&
+            _samePath(u.pathSegments, asked.pathSegments)));
 
 String _stripV(String v) {
   final t = v.trim();
@@ -247,8 +268,9 @@ const _releaseHeaders = {
   'User-Agent': 'tokmori-updater',
 };
 
-/// The release GitHub's answer describes; assets that are not whole or not
-/// at their own place are left out.
+/// The release GitHub's answer describes; assets that are not whole (still
+/// uploading) are left out. A draft, a pre-release, two assets of one name or
+/// one that is not at its own place is none that GitHub gives here.
 ReleaseInfo _releaseIn(
   String text, {
   required String owner,
@@ -262,27 +284,37 @@ ReleaseInfo _releaseIn(
     // Without a version the answer tells nothing: not "up to date".
     final tag = json['tag_name'];
     final version = tag is String ? parseReleaseVersion(tag) : null;
-    if (version == null) {
+    final rawAssets = json['assets'];
+    if (tag is! String ||
+        version == null ||
+        rawAssets is! List ||
+        (json['draft'] ?? false) != false ||
+        (json['prerelease'] ?? false) != false) {
       throw const ReleaseCheckException(ReleaseCheckFailure.badResponse);
     }
     final body = json['body'];
-    final rawAssets = json['assets'];
     final assets = <ReleaseAsset>[];
-    if (rawAssets is List) {
-      for (final a in rawAssets) {
-        if (a is! Map) continue;
-        final name = a['name'];
-        final url = a['browser_download_url'];
-        final size = a['size'];
-        if (name is! String || url is! String || size is! int) continue;
-        if (size <= 0) continue;
-        final parsed = Uri.tryParse(url);
-        if (parsed == null ||
-            !isAllowedAssetUrl(parsed, owner: owner, repo: repo)) {
-          continue;
-        }
-        assets.add(ReleaseAsset(name: name, url: parsed, size: size));
+    final names = <String>{};
+    for (final a in rawAssets) {
+      final name = a is Map ? a['name'] : null;
+      if (a is! Map || name is! String || !names.add(name)) {
+        throw const ReleaseCheckException(ReleaseCheckFailure.badResponse);
       }
+      final url = a['browser_download_url'];
+      final size = a['size'];
+      if (url is! String || size is! int || size <= 0) continue;
+      final parsed = Uri.tryParse(url);
+      if (parsed == null ||
+          !isAllowedAssetUrl(
+            parsed,
+            owner: owner,
+            repo: repo,
+            tag: tag,
+            name: name,
+          )) {
+        throw const ReleaseCheckException(ReleaseCheckFailure.badResponse);
+      }
+      assets.add(ReleaseAsset(name: name, url: parsed, size: size));
     }
     return ReleaseInfo(
       version: version,
@@ -388,7 +420,7 @@ Future<String> downloadHashed(
         throw DownloadException(DownloadFailure.redirect, code);
       }
       current = current.resolveUri(next);
-      if (!isAllowedRedirectUrl(current)) {
+      if (!isAllowedRedirectUrl(current, asked: url)) {
         throw DownloadException(DownloadFailure.redirect, code);
       }
       continue;
