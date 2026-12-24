@@ -60,7 +60,10 @@ class _MobileLinkSectionState extends ConsumerState<MobileLinkSection> {
     final failure = link.failure;
     final notes = [
       if (failure != null) _FailureNote(gistFailureCopy(failure)),
-      if (link.unsaved) const _FailureNote(_unsavedCopy),
+      if (link.unsaved)
+        _FailureNote(
+          link.phase == LinkPhase.unlinking ? _unlinkUnsavedCopy : _unsavedCopy,
+        ),
     ];
     final retry = button(
       OutlinedButton(
@@ -193,6 +196,14 @@ class _MobileLinkSectionState extends ConsumerState<MobileLinkSection> {
 const GistFailureCopy _unsavedCopy = (
   title: '연결 상태를 저장하지 못했어요',
   detail: '디스크 공간과 권한을 확인하고 다시 시도해 주세요. 토큰모리를 다시 켜면 이전 상태로 돌아가요',
+  command: null,
+);
+
+const GistFailureCopy _unlinkUnsavedCopy = (
+  title: '연결 해제를 저장하지 못했어요',
+  detail:
+      '토큰모리를 다시 시작하면 올리기가 재개될 수 있어요. 디스크 공간과 권한을 확인하고 '
+      '다시 시도해 주세요',
   command: null,
 );
 

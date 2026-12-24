@@ -156,6 +156,12 @@ class MobileLink extends Notifier<MobileLinkState> {
   /// The step under way.
   Future<void> _running = Future.value();
 
+  /// The latest write to disk; each waits for the one before.
+  Future<bool> _saving = Future.value(true);
+
+  /// The disk refused the latest state of the link.
+  bool _unsaved = false;
+
   @override
   MobileLinkState build() {
     ref.onDispose(() {
@@ -176,18 +182,15 @@ class MobileLink extends Notifier<MobileLinkState> {
   UploadPolicy _newPolicy(UploadRecord last) =>
       ref.read(uploadPolicyProvider)(last, _now());
 
-  MobileLinkState _view({
-    bool busy = false,
-    GistFailure? failure,
-    bool unsaved = false,
-  }) => MobileLinkState(
-    phase: _record?.phase,
-    gistId: _record?.gistId,
-    busy: busy,
-    uploadedAt: _record?.uploads.payload?.uploadedAt,
-    failure: failure,
-    unsaved: unsaved,
-  );
+  MobileLinkState _view({bool busy = false, GistFailure? failure}) =>
+      MobileLinkState(
+        phase: _record?.phase,
+        gistId: _record?.gistId,
+        busy: busy,
+        uploadedAt: _record?.uploads.payload?.uploadedAt,
+        failure: failure,
+        unsaved: _unsaved,
+      );
 
   /// At the start of the app: goes on with what the last run left undone.
   void resume() {
@@ -258,13 +261,9 @@ class MobileLink extends Notifier<MobileLinkState> {
       _policy.failed();
       _halted = failure == GistFailure.notOurs;
     }
-    final saved = await _save(uploads: _policy.record);
+    await _save(uploads: _policy.record);
     if (!ref.mounted) return;
-    state = _view(
-      busy: _record?.phase != LinkPhase.linked,
-      failure: failure,
-      unsaved: !saved,
-    );
+    state = _view(busy: _record?.phase != LinkPhase.linked, failure: failure);
     _schedule();
   }
 
@@ -280,7 +279,7 @@ class MobileLink extends Notifier<MobileLinkState> {
     if (!ref.mounted) return;
     if (!saved) {
       _record = null;
-      state = const MobileLinkState(unsaved: true);
+      state = _view();
       return;
     }
     await _step(() => _create(find: false));
@@ -321,8 +320,8 @@ class MobileLink extends Notifier<MobileLinkState> {
           GistFailure.rateLimited => false,
           _ => true, // Perhaps.
         };
-        final saved = made || await _write(null);
-        if (ref.mounted) state = _view(failure: reason, unsaved: !saved);
+        if (!made) await _write(null);
+        if (ref.mounted) state = _view(failure: reason);
       case GistDone() || GistUnwanted():
         state = _view(failure: GistFailure.unknown);
     }
@@ -330,18 +329,20 @@ class MobileLink extends Notifier<MobileLinkState> {
 
   Future<void> _linked(String gistId) async {
     _halted = false;
-    final saved = await _save(
+    await _save(
       phase: LinkPhase.linked,
       gistId: gistId,
       uploads: _policy.record,
     );
     if (!ref.mounted) return;
-    state = _view(unsaved: !saved);
+    state = _view();
     _observe();
   }
 
   /// Stops the uploads for good, then deletes the Gist. While that fails
-  /// it is tried again, also after a restart. True once it is gone.
+  /// it is tried again, also after a restart: unless the disk refused to
+  /// keep it ([MobileLinkState.unsaved]), which is tried again as well.
+  /// True once the Gist is gone.
   Future<bool> unlink() async {
     final phase = _record?.phase;
     if (phase == null || state.busy || _stopped) return false;
@@ -351,7 +352,7 @@ class MobileLink extends Notifier<MobileLinkState> {
       final saving = _save(phase: LinkPhase.unlinking);
       state = _view(busy: true);
       await saving;
-      if (!ref.mounted) return false;
+      if (!ref.mounted || _stopped) return false;
     }
     await _step(_delete);
     return ref.mounted && _record == null;
@@ -373,13 +374,15 @@ class MobileLink extends Notifier<MobileLinkState> {
     if (failure == GistFailure.gone && await _reallyGone(id)) failure = null;
     if (!ref.mounted) return;
     if (failure == null) {
-      final saved = await _write(null);
-      if (ref.mounted) state = _view(unsaved: !saved);
+      await _write(null);
+      if (ref.mounted) state = _view();
       return;
     }
     _deleteFailures++;
+    if (_unsaved) await _write(_record);
+    if (!ref.mounted) return;
     state = _view(failure: failure);
-    if (failure == GistFailure.notOurs || _stopped) return;
+    if (_stopped || failure == GistFailure.notOurs && !_unsaved) return;
     _timer = Timer(
       backoffDelay(UploadPolicy.minGap, _deleteFailures),
       () => _step(_delete),
@@ -399,8 +402,17 @@ class MobileLink extends Notifier<MobileLinkState> {
   Future<void> dropHere() async {
     if (_record == null || state.busy || _stopped) return;
     _timer?.cancel();
-    final saved = await _write(null);
-    if (ref.mounted) state = _view(unsaved: !saved);
+    final dropped = _record!;
+    if (!await _write(null)) {
+      // Still on disk: shown until it is off, but never uploaded to.
+      _record = MobileLinkRecord(
+        phase: LinkPhase.unlinking,
+        marker: dropped.marker,
+        gistId: dropped.gistId,
+        uploads: dropped.uploads,
+      );
+    }
+    if (ref.mounted) state = _view();
   }
 
   /// The user fixed what failed: no waiting for the backoff.
@@ -441,29 +453,37 @@ class MobileLink extends Notifier<MobileLinkState> {
     if (record == null) _halted = false;
     if (!ref.read(mobileLinkSavedProvider)) return true;
     final prefs = ref.read(sharedPrefsProvider);
-    bool ok;
+    final before = _saving;
+    final ok = await (_saving = before.then((_) => _put(prefs, record)));
+    _unsaved = !ok;
+    if (!ok) stderr.writeln('mobile link: could not be saved');
+    return ok;
+  }
+
+  static Future<bool> _put(
+    SharedPreferences prefs,
+    MobileLinkRecord? record,
+  ) async {
     try {
-      ok = record == null
+      return record == null
           ? await prefs.remove(MobileLinkRecord.prefsKey)
           : await prefs.setString(
               MobileLinkRecord.prefsKey,
               jsonEncode(record.toJson()),
             );
     } on PlatformException {
-      ok = false;
+      return false;
     }
-    if (!ok) stderr.writeln('mobile link: could not be saved');
-    return ok;
   }
 
-  /// For quitting: nothing new starts. A Gist being created or deleted is
-  /// waited for, not long: what is left then is taken up by [resume].
+  /// For quitting: nothing new starts. What is being saved and a Gist being
+  /// created or deleted are waited for, not long: what is left then is
+  /// taken up by [resume].
   Future<void> stop() async {
     _stopped = true;
     _timer?.cancel();
-    if (state.busy) {
-      await _running.timeout(quitWait, onTimeout: () {});
-    }
+    final last = [_saving, if (state.busy) _running];
+    await Future.wait(last).timeout(quitWait, onTimeout: () => const []);
   }
 
   static const quitWait = Duration(seconds: 5);

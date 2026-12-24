@@ -121,18 +121,30 @@ class FakeGh extends DebugGh {
   }
 }
 
-/// A disk that refuses every write.
+/// A disk that refuses every write while it is [full], and takes the time
+/// [slow] says.
 class _FullDisk extends Fake implements SharedPreferences {
+  _FullDisk(this.disk);
+  final SharedPreferences disk;
+  bool full = true;
+  Future<void> slow = Future.value();
+
+  Future<bool> _write(Future<bool> Function() write) async {
+    await slow;
+    return full ? false : write();
+  }
+
   @override
-  bool containsKey(String key) => false;
+  bool containsKey(String key) => disk.containsKey(key);
   @override
-  Object? get(String key) => null;
+  Object? get(String key) => disk.get(key);
   @override
-  String? getString(String key) => null;
+  String? getString(String key) => disk.getString(key);
   @override
-  Future<bool> setString(String key, String value) async => false;
+  Future<bool> setString(String key, String value) =>
+      _write(() => disk.setString(key, value));
   @override
-  Future<bool> remove(String key) async => false;
+  Future<bool> remove(String key) => _write(() => disk.remove(key));
 }
 
 void main() {
@@ -306,7 +318,7 @@ void main() {
     testWidgets('a disk that refuses: no Gist is made, and it is said', (
       t,
     ) async {
-      prefs = _FullDisk();
+      prefs = _FullDisk(prefs);
       final c = await container(t);
       await link(c).link();
       expect(gh.methods, isEmpty);
@@ -527,6 +539,88 @@ void main() {
       expect(state(next).phase, isNull);
       expect(onDisk(), isNull);
       expect(gh.methods, isNot(contains('PATCH')));
+    });
+
+    testWidgets('an unlinking that cannot be saved is said until it is saved', (
+      t,
+    ) async {
+      await gh.linked(prefs);
+      final disk = _FullDisk(prefs);
+      prefs = disk;
+      final c = await container(t);
+      gh.fail('error connecting to api.github.com');
+      expect(await link(c).unlink(), isFalse);
+      expect(state(c).phase, LinkPhase.unlinking);
+      expect(state(c).failure, GistFailure.network);
+      expect(state(c).unsaved, isTrue);
+      expect(onDisk()!.phase, LinkPhase.linked, reason: 'what a restart sees');
+      await t.pump(const Duration(minutes: 2));
+      expect(state(c).unsaved, isTrue, reason: 'still so');
+      disk.full = false;
+      await t.pump(const Duration(minutes: 4));
+      expect(state(c).unsaved, isFalse);
+      expect(state(c).failure, GistFailure.network);
+      expect(onDisk()!.phase, LinkPhase.unlinking);
+    });
+
+    testWidgets('an unlinking not saved ends with the deletion; one of a Gist '
+        'that is not ours goes on being saved', (t) async {
+      await gh.linked(prefs);
+      final disk = _FullDisk(prefs);
+      prefs = disk;
+      gh.gist!['public'] = true;
+      final c = await container(t);
+      expect(await link(c).unlink(), isFalse);
+      expect(state(c).failure, GistFailure.notOurs);
+      expect(state(c).unsaved, isTrue);
+      disk.full = false;
+      await t.pump(const Duration(minutes: 2));
+      expect(state(c).unsaved, isFalse);
+      expect(onDisk()!.phase, LinkPhase.unlinking);
+      expect(gh.gist, isNotNull);
+      final asked = gh.methods.length;
+      await t.pump(const Duration(hours: 5));
+      expect(gh.methods, hasLength(asked));
+    });
+
+    testWidgets('a link that cannot be dropped is kept, without uploads', (
+      t,
+    ) async {
+      await gh.linked(prefs);
+      final disk = _FullDisk(prefs);
+      prefs = disk;
+      final c = await container(t);
+      await link(c).dropHere();
+      expect(state(c).phase, LinkPhase.unlinking);
+      expect(state(c).unsaved, isTrue);
+      link(c).onSnapshots({ProviderId.claude: claudeSnap()});
+      await t.pump(const Duration(hours: 1));
+      expect(gh.methods, isEmpty);
+      disk.full = false;
+      await link(c).dropHere();
+      expect(state(c).phase, isNull);
+      expect(state(c).unsaved, isFalse);
+      expect(onDisk(), isNull);
+    });
+
+    testWidgets('quitting waits for the unlinking to be saved', (t) async {
+      await gh.linked(prefs);
+      final disk = _FullDisk(prefs)..full = false;
+      prefs = disk;
+      final c = await container(t);
+      final slow = Completer<void>();
+      disk.slow = slow.future;
+      unawaited(link(c).unlink());
+      await t.pump();
+      var stopped = false;
+      unawaited(link(c).stop().then((_) => stopped = true));
+      await t.pump(const Duration(seconds: 1));
+      expect(stopped, isFalse);
+      slow.complete();
+      await t.pump();
+      expect(stopped, isTrue);
+      expect(onDisk()!.phase, LinkPhase.unlinking);
+      expect(gh.methods, isEmpty, reason: 'left to the next start');
     });
 
     testWidgets('dropping the link during an upload forgets its result', (
@@ -874,13 +968,29 @@ void main() {
     });
 
     testWidgets('a link that cannot be saved says so', (t) async {
-      prefs = _FullDisk();
+      prefs = _FullDisk(prefs);
       await open(t);
       await t.tap(find.text('모바일 연결'));
       await t.pumpAndSettle();
       await t.tap(find.text('연결'));
       await t.pumpAndSettle();
       expect(find.text('연결 상태를 저장하지 못했어요'), findsOneWidget);
+    });
+
+    testWidgets('an unlinking that cannot be saved warns of the uploads', (
+      t,
+    ) async {
+      await gh.linked(prefs);
+      prefs = _FullDisk(prefs);
+      final c = await open(t);
+      await t.tap(find.text('모바일 연결'));
+      await t.pumpAndSettle();
+      gh.fail('error connecting to api.github.com');
+      await c.read(mobileLinkProvider.notifier).unlink();
+      await t.pump();
+      expect(find.text('연결 해제를 저장하지 못했어요'), findsOneWidget);
+      expect(find.textContaining('올리기가 재개될 수 있어요'), findsOneWidget);
+      expect(find.text('GitHub에 연결하지 못했어요'), findsOneWidget);
     });
 
     testWidgets('a failure shows the command to run and a retry', (t) async {
