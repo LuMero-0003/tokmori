@@ -62,6 +62,9 @@ $asked = @($badging | ForEach-Object { if ($_ -match "^uses-permission[^:]*: nam
 $extra = @($asked | Where-Object { $allowed -notcontains $_ })
 if ($extra.Count -gt 0) { throw "The APK asks for more than it should: $($extra -join ', ')" }
 
+# And none of the services that report to Google.
+& (Join-Path $PSScriptRoot 'check_apk.ps1') -Apk $built -Mapping (Join-Path $app 'build\app\outputs\mapping\release\mapping.txt')
+
 $signature = & (Join-Path $tools.FullName 'apksigner.bat') verify --print-certs $built
 if ($LASTEXITCODE -ne 0) { throw "The APK's signature is not valid" }
 $cert = @($signature | ForEach-Object { if ($_ -match 'certificate SHA-256 digest: ([0-9a-f]{64})') { $Matches[1] } })
