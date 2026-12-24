@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -194,6 +195,91 @@ void main() {
       }
     },
   );
+
+  group('bounded, for the phone', () {
+    Future<Object?> outcome(
+      FutureOr<http.StreamedResponse> Function(http.BaseRequest r) answer,
+    ) async {
+      try {
+        return await checkLatestReleaseBounded(
+          MockClient.streaming((r, _) async => answer(r)),
+          owner: 'o',
+          repo: 'r',
+          now: DateTime.utc(2026, 12, 24),
+          timeout: const Duration(milliseconds: 50),
+          maxBytes: 4096,
+        );
+      } on ReleaseCheckException catch (e) {
+        return (e.kind, e.statusCode, e.retryAfter);
+      }
+    }
+
+    http.StreamedResponse answer(
+      int code, [
+      String body = '',
+      Map<String, String> headers = const {},
+    ]) => http.StreamedResponse(
+      Stream.value(utf8.encode(body)),
+      code,
+      headers: headers,
+    );
+
+    test('reads the release, and asks one host only', () async {
+      late http.BaseRequest asked;
+      final r = await outcome((q) {
+        asked = q;
+        return answer(200, jsonEncode(releaseJson));
+      });
+      expect((r as ReleaseInfo).version, '1.2.0');
+      expect(asked.followRedirects, isFalse);
+      expect(asked.url.host, 'api.github.com');
+      expect(
+        await outcome((_) => answer(302, '', {'location': 'https://x/'})),
+        (ReleaseCheckFailure.server, 302, null),
+      );
+      expect(await outcome((_) => answer(404)), isNull);
+    });
+
+    test('too large, damaged or without a version is no conclusion', () async {
+      const bad = (ReleaseCheckFailure.badResponse, null, null);
+      expect(await outcome((_) => answer(200, 'x' * 4097)), bad);
+      expect(await outcome((_) => answer(200, '[]')), bad);
+      expect(await outcome((_) => answer(200, '{"tag_name":5}')), bad);
+    });
+
+    test('a rate limit says how long; no answer is told apart', () async {
+      expect(await outcome((_) => answer(429, '', {'retry-after': '90'})), (
+        ReleaseCheckFailure.rateLimited,
+        429,
+        const Duration(seconds: 90),
+      ));
+      final reset = DateTime.utc(2026, 12, 24, 0, 10).millisecondsSinceEpoch;
+      expect(
+        await outcome(
+          (_) => answer(403, '', {
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': '${reset ~/ 1000}',
+          }),
+        ),
+        (ReleaseCheckFailure.rateLimited, 403, const Duration(minutes: 10)),
+      );
+      expect(await outcome((_) => answer(403)), (
+        ReleaseCheckFailure.server,
+        403,
+        null,
+      ));
+      expect(await outcome((_) => throw http.ClientException('offline')), (
+        ReleaseCheckFailure.network,
+        null,
+        null,
+      ));
+      expect(await outcome((_) => Completer<http.StreamedResponse>().future), (
+        ReleaseCheckFailure.timeout,
+        null,
+        null,
+      ));
+    });
+  });
 
   test('assetNamed matches the whole name only', () {
     final r = ReleaseInfo(

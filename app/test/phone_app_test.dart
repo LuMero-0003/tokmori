@@ -792,6 +792,20 @@ void main() {
       expect(find.textContaining('새 버전'), findsNothing);
     });
 
+    testWidgets('a rate limit there holds back the Gist too', (t) async {
+      github.release = http.Response('', 429, headers: {'retry-after': '600'});
+      final c = await open(t);
+      expect(checks(), hasLength(1));
+      final asked = github.asked.length;
+      now = now.add(const Duration(minutes: 9));
+      await c.read(phoneLinkProvider.notifier).refresh();
+      expect(github.asked, hasLength(asked));
+      now = now.add(const Duration(minutes: 1));
+      await c.read(phoneLinkProvider.notifier).refresh();
+      expect(github.asked, hasLength(asked + 1));
+      await t.pumpAndSettle();
+    });
+
     testWidgets('a failed check is quiet and waits a day', (t) async {
       await open(t);
       expect(checks(), hasLength(1));

@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 
 import 'collectors/http_get.dart';
 import 'collectors/process_runner.dart';
+import 'github_limit.dart';
 import 'sync_payload.dart';
 
 /// The fixed description of the Gist the PC creates.
@@ -467,7 +468,7 @@ class GistReader {
       timeout,
       maxBytes: maxBytes,
       now: now,
-      keepHeaders: const {'etag', 'x-ratelimit-remaining', 'x-ratelimit-reset'},
+      keepHeaders: const {'etag', ...githubLimitHeaders},
     );
     switch (res.statusCode) {
       case null:
@@ -490,29 +491,15 @@ class GistReader {
       case 404 || 410:
         return const GistReadFailed(GistFailure.gone);
       case 403 || 429:
-        final spent = res.headers['x-ratelimit-remaining'] == '0';
-        if (res.statusCode == 403 && !spent && res.retryAfter == null) {
-          return const GistReadFailed(GistFailure.unknown);
-        }
-        return GistReadFailed(
-          GistFailure.rateLimited,
-          retryAfter:
-              res.retryAfter ??
-              (spent ? _until(res.headers['x-ratelimit-reset'], now) : null),
-        );
+        final (:limited, :wait) = githubLimit(res, now);
+        return limited
+            ? GistReadFailed(GistFailure.rateLimited, retryAfter: wait)
+            : const GistReadFailed(GistFailure.unknown);
       case >= 500:
         return const GistReadFailed(GistFailure.network);
       default:
         return const GistReadFailed(GistFailure.unknown);
     }
-  }
-
-  /// GitHub gives the reset as seconds since 1970.
-  static Duration? _until(String? reset, DateTime now) {
-    final at = int.tryParse(reset ?? '');
-    return at == null
-        ? null
-        : parseRetryAfter('${at - now.millisecondsSinceEpoch ~/ 1000}', now);
   }
 
   static String? _fileIn(String? body) {

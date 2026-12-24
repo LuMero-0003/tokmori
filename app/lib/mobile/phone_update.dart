@@ -58,21 +58,27 @@ class PhoneUpdate extends Notifier<String?> {
         now.difference(checked) < every) {
       return;
     }
-    if (!await ref.read(phoneSyncProvider).reserveRequest()) return;
+    final sync = ref.read(phoneSyncProvider);
+    if (!await sync.reserveRequest()) return;
     if (!ref.mounted) return;
     Object? latest = saved['latest'];
     try {
-      final r = await checkLatestRelease(
+      final r = await checkLatestReleaseBounded(
         ref.read(httpClientProvider),
         owner: githubOwner,
         repo: githubRepo,
+        now: now,
       );
       // A release may be for the PC alone.
       latest = r != null && assetNamed(r, androidApkName(r.version)) != null
           ? r.version
           : null;
-    } on ReleaseCheckException {
-      // Nothing to tell the user: asked again tomorrow.
+    } on ReleaseCheckException catch (e) {
+      // Nothing to tell the user: asked again tomorrow. But the Gist is not
+      // asked for either while GitHub wants no request.
+      if (e.kind == ReleaseCheckFailure.rateLimited) {
+        await sync.block(e.retryAfter);
+      }
     }
     await prefs.setString(
       phoneUpdateKey,

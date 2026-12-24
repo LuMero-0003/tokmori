@@ -6,6 +6,9 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
+import 'collectors/http_get.dart';
+import 'github_limit.dart';
+
 class ReleaseAsset {
   final String name;
   final Uri url;
@@ -125,7 +128,11 @@ enum ReleaseCheckFailure {
 class ReleaseCheckException implements Exception {
   final ReleaseCheckFailure kind;
   final int? statusCode;
-  const ReleaseCheckException(this.kind, [this.statusCode]);
+
+  /// With [ReleaseCheckFailure.rateLimited], when GitHub said how long
+  /// ([checkLatestReleaseBounded] only).
+  final Duration? retryAfter;
+  const ReleaseCheckException(this.kind, [this.statusCode, this.retryAfter]);
 
   @override
   String toString() =>
@@ -162,21 +169,10 @@ Future<ReleaseInfo?> checkLatestRelease(
   required String repo,
   Duration timeout = const Duration(seconds: 15),
 }) async {
-  final uri = Uri.https(
-    'api.github.com',
-    '/repos/$owner/$repo/releases/latest',
-  );
+  final uri = _latestRelease(owner, repo);
   final http.Response res;
   try {
-    res = await c
-        .get(
-          uri,
-          headers: const {
-            'Accept': 'application/vnd.github+json',
-            'User-Agent': 'tokmori-updater',
-          },
-        )
-        .timeout(timeout);
+    res = await c.get(uri, headers: _releaseHeaders).timeout(timeout);
   } on http.ClientException {
     throw const ReleaseCheckException(ReleaseCheckFailure.network);
   } on IOException {
@@ -195,7 +191,71 @@ Future<ReleaseInfo?> checkLatestRelease(
     throw ReleaseCheckException(ReleaseCheckFailure.server, code);
   }
   try {
-    final json = jsonDecode(utf8.decode(res.bodyBytes));
+    return _releaseIn(utf8.decode(res.bodyBytes), owner: owner, repo: repo);
+  } on FormatException {
+    throw const ReleaseCheckException(ReleaseCheckFailure.badResponse);
+  }
+}
+
+/// [checkLatestRelease] for the phone: asks api.github.com alone (a
+/// redirect is a failure) and reads at most [maxBytes].
+Future<ReleaseInfo?> checkLatestReleaseBounded(
+  http.Client c, {
+  required String owner,
+  required String repo,
+  required DateTime now,
+  Duration timeout = const Duration(seconds: 15),
+  int maxBytes = 1024 * 1024,
+}) async {
+  final res = await boundedGet(
+    c,
+    _latestRelease(owner, repo),
+    _releaseHeaders,
+    timeout,
+    maxBytes: maxBytes,
+    now: now,
+    keepHeaders: githubLimitHeaders,
+  );
+  final code = res.statusCode;
+  if (code == null) {
+    throw ReleaseCheckException(
+      res.failure == HttpFailure.timeout
+          ? ReleaseCheckFailure.timeout
+          : ReleaseCheckFailure.network,
+    );
+  }
+  if (code == 404) return null;
+  final (:limited, :wait) = githubLimit(res, now);
+  if (limited) {
+    throw ReleaseCheckException(ReleaseCheckFailure.rateLimited, code, wait);
+  }
+  if (code != 200) {
+    throw ReleaseCheckException(ReleaseCheckFailure.server, code);
+  }
+  final body = res.body;
+  if (body == null) {
+    throw const ReleaseCheckException(ReleaseCheckFailure.badResponse);
+  }
+  return _releaseIn(body, owner: owner, repo: repo);
+}
+
+Uri _latestRelease(String owner, String repo) =>
+    Uri.https('api.github.com', '/repos/$owner/$repo/releases/latest');
+
+const _releaseHeaders = {
+  'Accept': 'application/vnd.github+json',
+  'User-Agent': 'tokmori-updater',
+};
+
+/// The release GitHub's answer describes; assets that are not whole or not
+/// at their own place are left out.
+ReleaseInfo _releaseIn(
+  String text, {
+  required String owner,
+  required String repo,
+}) {
+  try {
+    final json = jsonDecode(text);
     if (json is! Map<String, dynamic>) {
       throw const ReleaseCheckException(ReleaseCheckFailure.badResponse);
     }
