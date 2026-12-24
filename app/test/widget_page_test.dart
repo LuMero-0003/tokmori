@@ -9,6 +9,7 @@ import 'package:tokmori/settings.dart' show WidgetPeriod;
 import 'package:tokmori/shared/refresh_glyph.dart';
 import 'package:tokmori/shared/theme.dart';
 import 'package:tokmori/shared/usage_ring.dart';
+import 'package:tokmori/shared/widget_reset.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'support/fixtures.dart';

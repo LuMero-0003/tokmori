@@ -1,10 +1,10 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+import 'native.dart';
 import 'qr_scanner.dart';
 
 /// Scans with the phone's camera; asks for the permission when the page
@@ -61,8 +61,6 @@ class ScannerPage extends StatefulWidget {
 }
 
 class _ScannerPageState extends State<ScannerPage> with WidgetsBindingObserver {
-  static const _channel = MethodChannel('tokmori/camera');
-
   /// Another number: another camera, which asks again.
   int _attempt = 0;
   bool _inSettings = false;
@@ -94,7 +92,7 @@ class _ScannerPageState extends State<ScannerPage> with WidgetsBindingObserver {
 
   void _openSettings() {
     _inSettings = true;
-    unawaited(_channel.invokeMethod<void>('openSettings'));
+    unawaited(openAppSettings());
   }
 
   void _onText(String text) {
@@ -161,9 +159,7 @@ class _ScannerPageState extends State<ScannerPage> with WidgetsBindingObserver {
   );
 
   /// Asked once for each camera.
-  Future<bool> _askAgain() => _asked[_attempt] ??= _channel
-      .invokeMethod<bool>('canAskAgain')
-      .then((v) => v ?? false);
+  Future<bool> _askAgain() => _asked[_attempt] ??= canAskForCamera();
   final _asked = <int, Future<bool>>{};
 
   Widget _trouble(CameraTrouble t) {

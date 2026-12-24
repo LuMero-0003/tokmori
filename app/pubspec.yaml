@@ -51,8 +51,6 @@ dependencies:
   mobile_scanner: ^7.5.1
   home_widget: ^0.11.0
   workmanager: ^0.10.11
-  url_launcher: ^6.3.3
-
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -1,9 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tokmori/desktop/notifier.dart';
-import 'package:tokmori/desktop/widget_page.dart';
 import 'package:tokmori/shared/mori.dart';
 import 'package:tokmori/shared/provider_card.dart';
 import 'package:tokmori/shared/usage_lines.dart';
+import 'package:tokmori/shared/widget_reset.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'support/fixtures.dart';

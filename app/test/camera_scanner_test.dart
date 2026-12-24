@@ -39,12 +39,12 @@ void main() {
     t.platformDispatcher.textScaleFactorTestValue = textScale;
     addTearDown(t.view.reset);
     addTearDown(t.platformDispatcher.clearAllTestValues);
-    const channel = MethodChannel('tokmori/camera');
+    const channel = MethodChannel('tokmori/phone');
     t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
       c,
     ) async {
       native.add(c.method);
-      return c.method == 'canAskAgain' ? canAskAgain : null;
+      return c.method == 'canAskForCamera' ? canAskAgain : null;
     });
     addTearDown(
       () => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -132,7 +132,7 @@ void main() {
     await t.pumpAndSettle();
     expect(cameras, 1);
     await t.tap(find.text('설정 열기'));
-    expect(native, ['canAskAgain', 'openSettings']);
+    expect(native, ['canAskForCamera', 'openAppSettings']);
     denied = false;
     leaveAndReturn();
     await t.pumpAndSettle();
