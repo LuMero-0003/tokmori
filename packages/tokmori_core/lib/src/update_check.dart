@@ -334,16 +334,18 @@ ReleaseAsset? assetNamed(ReleaseInfo r, String name) {
   return null;
 }
 
-/// Parses `sha256sum` style lines (`<hex>  <name>` or `<hex> *<name>`) and
-/// returns the lower-case digest for [fileName].
+final _checksumLine = RegExp(r'^([0-9a-fA-F]{64}) [ *](.+)$');
+
+/// The lower-case digest of exactly [fileName] in lines as `sha256sum` writes
+/// them (`<hex>  <name>` or `<hex> *<name>`); null without one, or when two
+/// lines disagree.
 String? sha256For(String checksumsText, String fileName) {
-  for (final raw in const LineSplitter().convert(checksumsText)) {
-    final line = raw.trim();
-    final m = RegExp(r'^([0-9a-fA-F]{64})\s+\*?(.+)$').firstMatch(line);
-    if (m == null) continue;
-    if (m.group(2)!.trim() == fileName) return m.group(1)!.toLowerCase();
-  }
-  return null;
+  final found = {
+    for (final line in const LineSplitter().convert(checksumsText))
+      if (_checksumLine.firstMatch(line) case final m? when m[2] == fileName)
+        m[1]!.toLowerCase(),
+  };
+  return found.length == 1 ? found.single : null;
 }
 
 bool verifySha256(List<int> bytes, String expectedHex) =>

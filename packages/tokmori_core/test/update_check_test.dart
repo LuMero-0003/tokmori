@@ -739,6 +739,26 @@ void main() {
     expect(sha256For(text, 'missing.zip'), isNull);
   });
 
+  test('review 0.4.1 #6: lines that disagree, or are not quite right', () {
+    final a = 'ab' * 32;
+    final b = 'cd' * 32;
+    expect(sha256For('$a  x.apk\n$b  x.apk\n', 'x.apk'), isNull);
+    expect(sha256For('$b  x.apk\n$a *x.apk\n', 'x.apk'), isNull);
+    expect(sha256For('$a  x.apk\r\n${a.toUpperCase()} *x.apk', 'x.apk'), a);
+    for (final odd in [
+      '$a  x.apk ',
+      '$a   x.apk',
+      '$a x.apk',
+      ' $a  x.apk',
+      '$a\t x.apk',
+      '$a  ./x.apk',
+      '$a  X.apk',
+      '${a}0  x.apk',
+    ]) {
+      expect(sha256For(odd, 'x.apk'), isNull, reason: odd);
+    }
+  });
+
   test('sha256For picks the zip line of a release with an installer', () {
     // dist\\SHA256SUMS.txt as tool/release_windows.ps1 writes it.
     final zip = '0a' * 32;
