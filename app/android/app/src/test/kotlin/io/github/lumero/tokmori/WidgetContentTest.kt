@@ -150,7 +150,7 @@ class WidgetContentTest {
     @Test
     fun theFullestWhenThereIsNoRoomForAll() {
         fun ring(name: String, used: Double?) =
-            WidgetContent.Ring(name, used?.let { "$it" }, 0.0, used, null, null)
+            WidgetContent.Ring(name, name, used?.let { "$it" }, 0.0, used, null, null)
         val view = WidgetContent.View(
             "",
             listOf(ring("a", 10.0), ring("b", null), ring("c", 90.0), ring("d", 10.0), ring("e", 0.0)),

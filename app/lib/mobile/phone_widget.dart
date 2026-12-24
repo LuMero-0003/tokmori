@@ -79,6 +79,7 @@ Map<String, Object> _view(
     rings.add({
       // "Codex" and "Gemini" are known by their short names.
       'name': id == ProviderId.claude ? providerFullName(id) : providerName(id),
+      'short': providerName(id),
       if (used != null) ...{
         'text': percentText(used, showRemaining: showRemaining),
         'used': used,

@@ -38,6 +38,12 @@ open class UsageWidget : HomeWidgetProvider() {
     /** Rows instead of rings. */
     protected open val small = false
 
+    /** Offered for the lock screen alone, whatever its host says. */
+    protected open val lockOnly = false
+
+    /** res/xml/usage_widget_info.xml; until the launcher tells more. */
+    protected open val smallest get() = SMALLEST
+
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
@@ -53,7 +59,7 @@ open class UsageWidget : HomeWidgetProvider() {
         val hides = WidgetContent.hides(app.all[SETTINGS_KEY], ::parse)
         val periods = periods(context)
         for (id in appWidgetIds) {
-            val widget = Widget(id, periods.of(id), appWidgetManager.getAppWidgetOptions(id))
+            val widget = Widget(id, periods.of(id), appWidgetManager.getAppWidgetOptions(id), lockOnly)
             val shown = if (widget.lock) content.onLockScreen(hides) else content
             appWidgetManager.updateAppWidget(id, build(context, shown, now, widget))
         }
@@ -112,9 +118,9 @@ open class UsageWidget : HomeWidgetProvider() {
     }
 
     /** [chosen]: null until its label is tapped. */
-    private class Widget(val id: Int, val chosen: Period?, val options: Bundle) {
+    protected class Widget(val id: Int, val chosen: Period?, val options: Bundle, lockOnly: Boolean) {
         /** On the lock screen, as far as its host tells. */
-        val lock = options.getInt(AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY) ==
+        val lock = lockOnly || options.getInt(AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY) ==
             AppWidgetProviderInfo.WIDGET_CATEGORY_KEYGUARD
     }
 
@@ -168,7 +174,6 @@ open class UsageWidget : HomeWidgetProvider() {
         widget: Widget,
     ): RemoteViews {
         val options = widget.options
-        val smallest = if (small) SMALLEST_SMALL else SMALLEST
         fun size(width: String, height: String) = Size(
             options.getInt(width).takeIf { it > 0 } ?: smallest.width,
             options.getInt(height).takeIf { it > 0 } ?: smallest.height,
@@ -187,7 +192,7 @@ open class UsageWidget : HomeWidgetProvider() {
         )
     }
 
-    private fun build(
+    protected open fun build(
         context: Context,
         content: WidgetContent,
         now: Long,
@@ -416,7 +421,7 @@ open class UsageWidget : HomeWidgetProvider() {
         views.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_DIP, dp)
 
     /** With a little to spare: the launcher rounds. */
-    private val measure: Measure = { text, size ->
+    protected val measure: Measure = { text, size ->
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.DEFAULT_BOLD
             textSize = 100f
@@ -424,14 +429,14 @@ open class UsageWidget : HomeWidgetProvider() {
         paint.measureText(text) / 100 * size * 1.03f
     }
 
-    private fun spoken(ring: WidgetContent.Ring, passed: Boolean) =
+    protected fun spoken(ring: WidgetContent.Ring, passed: Boolean) =
         "${ring.name} ${ring.text ?: "값 없음"}" + if (passed) " · ${WidgetRules.RESET_PASSED}" else ""
 
     /**
      * The app's own sprite, [scale] pixels per art pixel: the files hold
      * each art pixel 8 x 8 times, and both steps take whole pixels only.
      */
-    private fun mori(context: Context, mood: WidgetRules.Mood, scale: Int, old: Boolean): Bitmap {
+    protected fun mori(context: Context, mood: WidgetRules.Mood, scale: Int, old: Boolean): Bitmap {
         val art = context.assets.open("flutter_assets/assets/mori/${mood.file}").use {
             val eighth = BitmapFactory.Options().apply { inSampleSize = 8 }
             checkNotNull(BitmapFactory.decodeStream(it, null, eighth))
@@ -458,7 +463,8 @@ open class UsageWidget : HomeWidgetProvider() {
         val mutedValue: Int,
     )
 
-    private class Colors(val text: Int, val muted: Int, val track: Int)
+    /** [one]: for all of it, whatever the level. */
+    protected class Colors(val text: Int, val muted: Int, val track: Int, val one: Int? = null)
 
     /**
      * Dim when [old] or when its reset has passed ([waits]), which it also
@@ -480,7 +486,13 @@ open class UsageWidget : HomeWidgetProvider() {
         val outer = if (mini) size.toFloat() else size * RING_SHARE
         val stroke = outer * if (mini) 0.17f else 0.1f
         val edge = (size - outer + stroke) / 2
-        val box = RectF(edge, edge, size - edge, size - edge)
+        arcs(canvas, RectF(edge, edge, size - edge, size - edge), stroke, ring, colors)
+        if (!mini) number(canvas, ring, colors, size, waits)
+        if (old || waits) canvas.restore()
+        return bitmap
+    }
+
+    protected fun arcs(canvas: Canvas, box: RectF, stroke: Float, ring: WidgetContent.Ring, colors: Colors) {
         val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = stroke
@@ -497,7 +509,7 @@ open class UsageWidget : HomeWidgetProvider() {
             arc.color = colors.track
             canvas.drawOval(box, arc)
             if (ring.share > 0) {
-                arc.color = when (ring.level) {
+                arc.color = colors.one ?: when (ring.level) {
                     "low" -> GREEN
                     "mid" -> YELLOW
                     "high" -> RED
@@ -506,9 +518,6 @@ open class UsageWidget : HomeWidgetProvider() {
                 canvas.drawArc(box, -90f, (ring.share * 3.6).toFloat(), false, arc)
             }
         }
-        if (!mini) number(canvas, ring, colors, size, waits)
-        if (old || waits) canvas.restore()
-        return bitmap
     }
 
     private fun number(
@@ -534,7 +543,7 @@ open class UsageWidget : HomeWidgetProvider() {
         }
     }
 
-    private companion object {
+    protected companion object {
         /** `phoneLinkKey` in phone_sync.dart, as shared_preferences names it. */
         const val LINK_KEY = "flutter.phone.link"
 
@@ -550,9 +559,7 @@ open class UsageWidget : HomeWidgetProvider() {
         /** How much of its place a ring takes. */
         const val RING_SHARE = 0.9f
 
-        /** res/xml/usage_widget_info.xml; until the launcher tells more. */
         val SMALLEST = Size(250, 110)
-        val SMALLEST_SMALL = Size(110, 110)
         const val OLD_ALPHA = 153 // 0.6, as the cards in the app
 
         // lib/shared/theme.dart
@@ -563,13 +570,13 @@ open class UsageWidget : HomeWidgetProvider() {
         val DAY = Colors(0xFF4A3728.toInt(), 0xFF776353.toInt(), 0xFFF2ECE5.toInt())
         val NIGHT = Colors(0xFFF5E9DC.toInt(), 0xFFCDBBAA.toInt(), 0xFF57483E.toInt())
 
-        val SLOTS = listOf(
+        private val SLOTS = listOf(
             Slot(R.id.ring1, R.id.ring1_day, R.id.ring1_night, R.id.ring1_label),
             Slot(R.id.ring2, R.id.ring2_day, R.id.ring2_night, R.id.ring2_label),
             Slot(R.id.ring3, R.id.ring3_day, R.id.ring3_night, R.id.ring3_label),
             Slot(R.id.ring4, R.id.ring4_day, R.id.ring4_night, R.id.ring4_label),
         )
-        val ROWS = listOf(
+        private val ROWS = listOf(
             Row(R.id.row1, R.id.row1_ring, R.id.row1_day, R.id.row1_night, R.id.row1_name, R.id.row1_value, R.id.row1_muted),
             Row(R.id.row2, R.id.row2_ring, R.id.row2_day, R.id.row2_night, R.id.row2_name, R.id.row2_value, R.id.row2_muted),
             Row(R.id.row3, R.id.row3_ring, R.id.row3_day, R.id.row3_night, R.id.row3_name, R.id.row3_value, R.id.row3_muted),
@@ -580,4 +587,5 @@ open class UsageWidget : HomeWidgetProvider() {
 /** The 2x2 widget: a row for each service, up to three. */
 class SmallUsageWidget : UsageWidget() {
     override val small = true
+    override val smallest get() = Size(110, 110)
 }

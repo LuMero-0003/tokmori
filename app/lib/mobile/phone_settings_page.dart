@@ -107,7 +107,8 @@ class PhoneSettingsPage extends ConsumerWidget {
                   const SizedBox(height: 10),
                   Text(
                     '위젯의 "5시간"이나 "주간"을 누르면 그 위젯만 바뀌고, '
-                    '그 뒤로는 이 설정을 따르지 않아요.',
+                    '그 뒤로는 이 설정을 따르지 않아요. "토큰모리 잠금화면" '
+                    '위젯은 언제나 이 설정을 따라요.',
                     style: noteStyle,
                   ),
                 ],
@@ -152,9 +153,10 @@ class PhoneSettingsPage extends ConsumerWidget {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    '잠금화면에 놓은 위젯에는 모리만 보여요. 위젯이 잠금화면에 '
-                    '있다고 휴대폰이 알려 주지 않으면 숨길 수 없으니, 켠 뒤 '
-                    '잠금화면을 확인해 주세요.',
+                    '켜면 잠금화면에 놓은 위젯에 모리만 보여요. 홈 화면과 '
+                    '같은 위젯은 잠금화면에 있다고 휴대폰이 알려 줄 때만 '
+                    '숨길 수 있으니, "토큰모리 잠금화면"이 아닌 위젯을 '
+                    '놓았다면 켠 뒤 잠금화면을 확인해 주세요.',
                     style: noteStyle,
                   ),
                 ],

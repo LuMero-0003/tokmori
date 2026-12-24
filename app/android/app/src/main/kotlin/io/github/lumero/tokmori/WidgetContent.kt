@@ -32,9 +32,13 @@ sealed interface WidgetContent {
 
     data class Message(val title: String, val detail: String) : WidgetContent
 
-    /** [text], [used] and [level] are null without a value; [share] is what is drawn. */
+    /**
+     * [text], [used] and [level] are null without a value; [share] is what
+     * is drawn; [short]: its name where [name] has no room.
+     */
     data class Ring(
         val name: String,
+        val short: String,
         val text: String?,
         val share: Double,
         val used: Double?,
@@ -160,11 +164,14 @@ sealed interface WidgetContent {
 
         private fun ring(json: Map<*, *>): Ring? {
             val name = json["name"].text() ?: return null
-            if ("text" !in json) return Ring(name, null, 0.0, null, null, null)
+            // A model of before 0.4.2 has none.
+            val short = if ("short" in json) json["short"].text() ?: return null else name
+            if ("text" !in json) return Ring(name, short, null, 0.0, null, null, null)
             val resetAt = json["resetAt"].time()
             if (resetAt == null && "resetAt" in json) return null
             return Ring(
                 name,
+                short,
                 json["text"].text() ?: return null,
                 json["share"].percent() ?: return null,
                 json["used"].percent() ?: return null,

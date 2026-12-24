@@ -21,8 +21,14 @@ final homeWidgetProvider = Provider<HomeWidgetUpdate>((ref) => (_, _) async {});
 /// The key `UsageWidget.kt` reads.
 const homeWidgetModelKey = 'model';
 
-/// The widgets there are, by their classes in `UsageWidget.kt`.
-const homeWidgets = ['UsageWidget', 'SmallUsageWidget'];
+/// The widgets there are, by their classes in `UsageWidget.kt` and
+/// `LockUsageWidget.kt`.
+const homeWidgets = [
+  'UsageWidget',
+  'SmallUsageWidget',
+  'LockUsageWidget',
+  'LockRingWidget',
+];
 
 Future<void> updateHomeWidget(PhoneSync? sync, PhoneSettings settings) async {
   // The other engine may have changed the link since.

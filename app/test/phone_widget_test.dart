@@ -113,6 +113,7 @@ void main() {
     expect(five['period'], '5시간');
     final rings = five['rings']! as List<Map<String, Object>>;
     expect(rings.map((r) => r['name']), ['Claude Code', 'Codex', 'Gemini']);
+    expect(rings.map((r) => r['short']), ['Claude', 'Codex', 'Gemini']);
     expect(rings[0]['text'], '42%');
     expect(rings[0]['share'], 42.0);
     expect(rings[0]['level'], 'low');
@@ -175,7 +176,60 @@ void main() {
       r'<receiver\s+android:name="\.(\w+)"[^/>]*android:label',
     ).allMatches(manifest).map((m) => m[1]);
     expect(homeWidgets, unorderedEquals(receivers));
-    expect(homeWidgets, hasLength(2));
+    expect(homeWidgets, hasLength(4));
+  });
+
+  /// Without any of this One UI does not list them; it says nothing then.
+  test('the lock-screen widgets are declared as One UI reads them', () {
+    const res = 'android/app/src/main/res';
+    String read(String path) =>
+        File(path).readAsStringSync().replaceAll(RegExp(r'\s+'), ' ');
+    final manifest = read('android/app/src/main/AndroidManifest.xml');
+    for (final (widget, name, size, layouts, width) in [
+      ('LockUsageWidget', 'lock_widget', 'small', 'Small', 124),
+      ('LockRingWidget', 'lock_ring_widget', 'tiny', 'Tiny', 56),
+    ]) {
+      final receiver = RegExp(
+        '<receiver android:name="\\.$widget" (.*?)</receiver>',
+      ).firstMatch(manifest)![1]!;
+      expect(receiver, contains('android:exported="false"'));
+      expect(receiver, contains('android:label="토큰모리 잠금화면'));
+      for (final (meta, file) in [
+        ('android.appwidget.provider', '${name}_info'),
+        ('samsung.appwidget.monotone.info', '${name}_samsung_info'),
+      ]) {
+        expect(
+          receiver,
+          contains('android:name="$meta" android:resource="@xml/$file"'),
+        );
+        final info = read('$res/xml/$file.xml');
+        expect(info, contains('app:targetHost="lock_and_aod"'));
+        expect(info, contains('app:widgetSize="$size"'));
+        expect(info, contains('app:initialLayout$layouts="@layout/'));
+        expect(info, contains('app:previewLayout$layouts="@layout/'));
+      }
+      final info = read('$res/xml/${name}_info.xml');
+      // Neither a home screen's (1) nor Android's own lock screen (2).
+      expect(info, contains('android:widgetCategory="0x2000"'));
+      expect(info, contains('app:widgetStyle="monotone"'));
+      expect(info, contains('android:minWidth="${width}dp"'));
+      expect(info, contains('android:minHeight="56dp"'));
+      expect(
+        read('$res/xml/${name}_samsung_info.xml'),
+        contains('<samsung-appwidget-info '),
+      );
+    }
+    // Every other widget stays as it was.
+    expect('samsung.appwidget'.allMatches(manifest), hasLength(2));
+    final attrs = read('$res/values/samsung_widget_attrs.xml');
+    for (final flag in [
+      'lock_and_aod" value="0x2',
+      'monotone" value="0x2',
+      'tiny" value="0x1',
+      'small" value="0x2',
+    ]) {
+      expect(attrs, contains('<flag name="$flag"'));
+    }
   });
 
   test('the periods UsageWidget.kt knows', () {
