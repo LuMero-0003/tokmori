@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,11 +20,14 @@ import 'package:tokmori/mobile/link_page.dart';
 import 'package:tokmori/mobile/phone_app.dart';
 import 'package:tokmori/mobile/phone_copy.dart';
 import 'package:tokmori/mobile/phone_dashboard.dart';
+import 'package:tokmori/mobile/phone_mori.dart';
 import 'package:tokmori/mobile/phone_state.dart';
 import 'package:tokmori/mobile/phone_update.dart';
 import 'package:tokmori/mobile/qr_scanner.dart';
 import 'package:tokmori/settings.dart' show sharedPrefsProvider;
 import 'package:tokmori/shared/clock_state.dart';
+import 'package:tokmori/shared/mori.dart';
+import 'package:tokmori/shared/mori_lines.dart';
 import 'package:tokmori/shared/provider_card.dart';
 import 'package:tokmori/shared/usage_ring.dart';
 import 'package:tokmori_core/tokmori_core.dart';
@@ -728,6 +732,221 @@ void main() {
     });
   });
 
+  group('Mori', () {
+    Mori mori(WidgetTester t) => t.widget(find.byType(Mori));
+
+    /// What the bubble says once typed, for screen readers too.
+    Finder says(String text) => find.byWidgetPredicate(
+      (w) =>
+          w is Semantics &&
+          w.properties.liveRegion == true &&
+          (w.properties.label ?? '').contains(text),
+    );
+
+    testWidgets('sits above the cards and scrolls with them', (t) async {
+      await linked(payload());
+      github.text(payload());
+      await open(t);
+      expect(mori(t).stage, MoriStage.bursting);
+      final y = t.getTopLeft(find.byType(Mori)).dy;
+      expect(
+        t.getBottomLeft(find.byType(Mori)).dy,
+        lessThanOrEqualTo(t.getTopLeft(find.byType(ProviderCard).first).dy),
+      );
+      await t.drag(find.byType(ListView), const Offset(0, -60));
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(find.byType(Mori)).dy, lessThan(y));
+    });
+
+    testWidgets('a tap tells the fullest limit; nothing pets it', (t) async {
+      await linked(payload());
+      github.text(payload());
+      await open(t);
+      expect(mori(t).petLine, isNull);
+      expect(mori(t).petSound, isNull);
+      final sprite = find.descendant(
+        of: find.byType(Mori),
+        matching: find.byType(Image),
+      );
+      await t.tap(sprite, buttons: kSecondaryButton);
+      await t.pump(const Duration(seconds: 2));
+      expect(says(''), findsNothing);
+      await t.tap(sprite);
+      await t.pump(const Duration(seconds: 2));
+      expect(says('Codex 5시간 87% 사용 · 35분 뒤 리셋'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.pump(const Duration(seconds: 6));
+    });
+
+    testWidgets('a tapped card is told, while Mori is in view', (t) async {
+      await linked(payload());
+      github.text(payload());
+      await open(t);
+      await t.tap(find.byType(ProviderCard).first);
+      await t.pump();
+      await t.pump(const Duration(seconds: 2));
+      expect(says('Claude 주간 55% 사용'), findsOneWidget);
+      await t.pump(const Duration(seconds: 6));
+      await t.drag(find.byType(ListView), const Offset(0, -320));
+      await t.pumpAndSettle();
+      await t.tap(find.byType(ProviderCard).at(1));
+      await t.pump();
+      await t.pump(const Duration(seconds: 2));
+      expect(says(''), findsNothing);
+    });
+
+    testWidgets('old values: a calm face, no numbers', (t) async {
+      await linked(payload(ago: const Duration(minutes: 31)));
+      github.text(payload(ago: const Duration(minutes: 31)));
+      await open(t);
+      expect(mori(t).stage, MoriStage.calm);
+      expect(mori(t).summary, PhoneMoriState.old.lines.first);
+      expect(mori(t).reaction, isNull);
+      final dim = find.ancestor(
+        of: find.byType(Mori),
+        matching: find.byType(Opacity),
+      );
+      expect(t.widget<Opacity>(dim.first).opacity, 0.6);
+    });
+
+    testWidgets('new values: reacts as on the PC, not to old ones', (t) async {
+      await linked(payload(snaps: [claudeSnap(fiveHour: 20, week: 10)]));
+      github.text(payload(snaps: [claudeSnap(fiveHour: 85, week: 10)]));
+      final c = await open(t);
+      expect(MoriLines.rising, contains(mori(t).reaction?.text));
+      final id = mori(t).reaction!.id;
+      github.text(
+        payload(
+          snaps: [claudeSnap(fiveHour: 100, week: 10)],
+          ago: const Duration(minutes: 40),
+        ),
+        etag: '"2"',
+      );
+      now = now.add(const Duration(minutes: 1));
+      await c.read(phoneLinkProvider.notifier).refresh();
+      await t.pumpAndSettle();
+      expect(mori(t).reaction?.id, id);
+    });
+
+    testWidgets('now and then a line of its own that fits', (t) async {
+      await linked(payload(ago: const Duration(minutes: 40)));
+      github.offline();
+      await open(t);
+      final own = {
+        ...PhoneMoriState.offline.lines,
+        ...MoriLines.idle,
+        ...MoriLines.mutter,
+      };
+      MoriSay? last;
+      for (var i = 0; i < 40; i++) {
+        await t.pump(MoriChatter.maxIdle);
+        final say = mori(t).say!;
+        expect(say.id, isNot(last?.id));
+        expect(say.userAsked, isFalse);
+        expect(own, contains(say.text));
+        expect(phoneMoriSkips, isNot(contains(say.text)));
+        expect(phoneMoriSkipsWithoutNumbers, isNot(contains(say.text)));
+        last = say;
+      }
+    });
+
+    testWidgets('is there without a link and after it is gone', (t) async {
+      await open(t);
+      expect(mori(t).summary, PhoneMoriState.unlinked.lines.first);
+      await t.pumpWidget(const SizedBox());
+      await linked(payload());
+      github.status(404);
+      await open(t);
+      expect(mori(t).summary, PhoneMoriState.gone.lines.first);
+      expect(mori(t).stage, MoriStage.calm);
+    });
+
+    testWidgets('holds still when animations are off', (t) async {
+      t.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      await linked(payload());
+      github.text(payload());
+      await open(t);
+      final sprite = find.descendant(
+        of: find.byType(Mori),
+        matching: find.byType(Image),
+      );
+      final at = t.getTopLeft(sprite);
+      await t.pump(const Duration(seconds: 30));
+      expect(t.getTopLeft(sprite), at);
+      expect(t.binding.hasScheduledFrame, isFalse);
+      await t.tap(sprite);
+      await t.pump();
+      expect(find.textContaining('87% 사용'), findsOneWidget);
+      await t.pump(const Duration(seconds: 6));
+    });
+
+    test('which state', () {
+      SyncPayload p({int ago = 3, List<ProviderSnapshot>? snaps}) =>
+          SyncPayload.of(
+            snaps ?? [claudeSnap(), codexSnap()],
+            uploadedAt: fixedNow.subtract(Duration(minutes: ago)),
+          );
+      const link = PhoneLinkRecord(gistId, 1);
+      PhoneMoriState of(
+        SyncPayload? p, [
+        PhoneProblem? problem,
+        int later = 0,
+      ]) => phoneMoriState(
+        PhoneLinkState(link: link, payload: p, problem: problem),
+        fixedNow.add(Duration(minutes: later)),
+      );
+      expect(phoneMoriState(const PhoneLinkState(), fixedNow).name, 'unlinked');
+      expect(of(null), PhoneMoriState.loading);
+      expect(of(p()), PhoneMoriState.current);
+      expect(of(p(ago: 30)), PhoneMoriState.current);
+      expect(of(p(ago: 31)), PhoneMoriState.old);
+      expect(of(p(ago: -20)), PhoneMoriState.old);
+      expect(of(p(ago: -20), null, 35), PhoneMoriState.waiting);
+      expect(of(p(snaps: [])), PhoneMoriState.empty);
+      expect(
+        of(p(snaps: [codexSnap().copyWith(status: SnapshotStatus.needsLogin)])),
+        PhoneMoriState.empty,
+      );
+      for (final problem in PhoneProblem.values) {
+        expect(of(p(), problem).name, problem.name);
+        expect(of(null, problem).name, problem.name);
+      }
+    });
+
+    test('the lines: short, for the phone, no numbers', () {
+      for (final s in PhoneMoriState.values) {
+        expect(s.lines.isEmpty, s == PhoneMoriState.current);
+        for (final l in s.lines) {
+          expect(l.length, lessThanOrEqualTo(32), reason: l);
+          expect(l, isNot(matches(RegExp('[0-9%]|새로고침'))));
+        }
+      }
+      // Skipped lines are lines Mori has.
+      expect([
+        ...MoriLines.idle,
+        ...MoriLines.mutter,
+      ], containsAll({...phoneMoriSkips, ...phoneMoriSkipsWithoutNumbers}));
+    });
+
+    test('a card: only limits whose reset is still ahead', () {
+      String line(ProviderSnapshot s, {int later = 0}) => phoneCardLine(
+        s,
+        fixedNow.add(Duration(minutes: later)),
+        uploadedAt: fixedNow,
+      );
+      expect(line(codexSnap()), 'Codex 5시간 87% 사용 · 35분 뒤 리셋');
+      // 5h (87 %) has passed at 35 min, and the rest is old after 30.
+      expect(line(codexSnap(), later: 36), contains('31% 사용 · 이전 값'));
+      final five = codexSnap().copyWith(windows: [codexSnap().windows.first]);
+      expect(line(five, later: 36), 'Codex 리셋 시각이 지났어요 · PC 갱신 대기');
+      expect(
+        line(five.copyWith(status: SnapshotStatus.needsLogin, windows: [])),
+        'Codex · PC 로그인이 필요해요',
+      );
+    });
+  });
+
   group('settings', () {
     testWidgets('theme and used / remaining are kept', (t) async {
       await linked(payload());
@@ -829,6 +1048,11 @@ void main() {
               await open(t, size: size, textScale: scale);
               expect(t.takeException(), isNull);
               await capture(t, '${e.key}_$tag');
+              await t.tap(find.byType(ProviderCard).first);
+              await t.pump();
+              await t.pump(const Duration(seconds: 2));
+              expect(t.takeException(), isNull);
+              await capture(t, 'mori_${e.key}_$tag');
               await t.drag(find.byType(ListView), const Offset(0, -900));
               await t.pumpAndSettle();
               await t.drag(find.byType(ListView), const Offset(0, -3000));
@@ -852,6 +1076,15 @@ void main() {
             await open(t, size: size, textScale: scale);
             expect(t.takeException(), isNull);
             await capture(t, 'old_offline_$tag');
+            await t.tap(
+              find.descendant(
+                of: find.byType(Mori),
+                matching: find.byType(Image),
+              ),
+            );
+            await t.pump(const Duration(seconds: 2));
+            expect(t.takeException(), isNull);
+            await capture(t, 'mori_offline_$tag');
           });
         }
       }

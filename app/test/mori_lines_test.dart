@@ -18,6 +18,25 @@ class _Stuck implements math.Random {
 }
 
 void main() {
+  test('other lines instead of the stage, and lines left out', () {
+    final chatter = MoriChatter(random: math.Random(3));
+    final noon = DateTime(2026, 12, 18, 12);
+    final heard = {
+      for (var i = 0; i < 400; i++)
+        chatter.idleLine(
+          MoriStage.calm,
+          noon,
+          own: const ['own 1', 'own 2'],
+          without: {MoriLines.idle.first},
+        ),
+    };
+    expect(heard, containsAll(['own 1', 'own 2', MoriLines.idle[1]]));
+    expect(heard, isNot(contains(MoriLines.idle.first)));
+    for (final l in MoriLines.stage[MoriStage.calm]!) {
+      expect(heard, isNot(contains(l)));
+    }
+  });
+
   test('enough lines, short, no emoji', () {
     expect(
       MoriLines.idle.length + MoriLines.mutter.length,

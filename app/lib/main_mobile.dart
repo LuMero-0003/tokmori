@@ -11,6 +11,7 @@ import 'mobile/phone_debug.dart';
 import 'mobile/qr_scanner.dart';
 import 'settings.dart' show sharedPrefsProvider;
 import 'shared/clock_state.dart';
+import 'shared/mori_sprites.dart';
 
 /// The phone app's entry (`flutter build apk -t lib/main_mobile.dart`),
 /// apart from the PC's `main.dart` so that no Windows code is reachable
@@ -18,6 +19,7 @@ import 'shared/clock_state.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  await MoriSprites.load(rootBundle);
   final prefs = await SharedPreferences.getInstance();
   runApp(
     ProviderScope(

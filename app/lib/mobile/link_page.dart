@@ -5,6 +5,7 @@ import 'package:tokmori_core/tokmori_core.dart';
 
 import '../shared/theme.dart';
 import 'phone_copy.dart';
+import 'phone_mori.dart';
 import 'phone_state.dart';
 import 'qr_scanner.dart';
 
@@ -86,16 +87,7 @@ class _PhoneLinkPageState extends ConsumerState<PhoneLinkPage> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(24, 48, 24, 24),
               children: [
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Image.asset(
-                    'assets/app/app_icon.png',
-                    width: 72,
-                    height: 72,
-                    filterQuality: FilterQuality.medium,
-                    excludeFromSemantics: true,
-                  ),
-                ),
+                const PhoneMori(),
                 const SizedBox(height: 20),
                 Text(
                   'PC의 토큰모리와 연결하기',

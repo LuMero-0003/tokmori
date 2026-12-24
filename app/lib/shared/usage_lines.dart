@@ -9,12 +9,13 @@ bool _readable(ProviderSnapshot s) =>
 
 /// What Mori says when a provider's card is clicked: its highest window
 /// ("Claude 5시간 87% 사용 · 35분 뒤 리셋"), or why there is none
-/// ("Codex · 로그인이 필요해요").
+/// ("Codex · 로그인이 필요해요", in the words of [copyOf]).
 String providerSummary(
   ProviderId provider,
   ProviderSnapshot? snap,
   DateTime now, {
   bool showRemaining = false,
+  StatusCopy? Function(ProviderSnapshot, DateTime) copyOf = statusCopy,
 }) {
   final name = providerName(provider);
   if (snap == null) return '$name 사용량을 읽는 중이에요';
@@ -31,7 +32,7 @@ String providerSummary(
   if (_readable(snap) && snap.windows.isNotEmpty) {
     return moriSummary({provider: snap}, now, showRemaining: showRemaining);
   }
-  final copy = statusCopy(snap, now);
+  final copy = copyOf(snap, now);
   return copy == null ? '$name 사용량을 못 읽었어요' : '$name · ${copy.title}';
 }
 

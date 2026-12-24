@@ -14,18 +14,27 @@ import '../shared/refresh_glyph.dart';
 import '../shared/theme.dart';
 import 'native.dart';
 import 'phone_copy.dart';
+import 'phone_mori.dart';
 import 'phone_settings_page.dart';
 import 'phone_state.dart';
 import 'phone_update.dart';
 
 /// The services' cards in one column, as the PC last uploaded them.
-class PhoneDashboard extends ConsumerWidget {
+class PhoneDashboard extends ConsumerStatefulWidget {
   const PhoneDashboard({super.key});
 
+  @override
+  ConsumerState<PhoneDashboard> createState() => _PhoneDashboardState();
+}
+
+class _PhoneDashboardState extends ConsumerState<PhoneDashboard> {
   static const _ring = 148.0;
 
+  /// Not there while scrolled far away.
+  final _mori = GlobalKey<PhoneMoriRow>();
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final link = ref.watch(phoneLinkProvider);
     final notifier = ref.read(phoneLinkProvider.notifier);
     final showRemaining = ref.watch(
@@ -38,8 +47,13 @@ class PhoneDashboard extends ConsumerWidget {
 
     final update = ref.watch(phoneUpdateProvider);
 
+    final mori = Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: PhoneMori(key: _mori),
+    );
     final children = <Widget>[
       if (update != null) _UpdateNotice(update),
+      if (gone || payload == null) mori,
       if (gone)
         _Message(
           phoneProblemCopy(PhoneProblem.gone),
@@ -49,7 +63,7 @@ class PhoneDashboard extends ConsumerWidget {
       else if (payload == null)
         problem == null
             ? const Padding(
-                padding: EdgeInsets.only(top: 120),
+                padding: EdgeInsets.only(top: 48),
                 child: Center(child: CircularProgressIndicator()),
               )
             : _Message(
@@ -60,6 +74,7 @@ class PhoneDashboard extends ConsumerWidget {
       else ...[
         _Updated(uploadedAt: payload.uploadedAt, now: now),
         if (problem != null) _Banner(phoneProblemCopy(problem)),
+        mori,
         if (payload.providers.isEmpty)
           const _Message(
             StatusCopy(
@@ -102,6 +117,10 @@ class PhoneDashboard extends ConsumerWidget {
                   children: [
                     for (final c in children)
                       Center(
+                        // The same row wherever it stands in the list.
+                        key: identical(c, mori)
+                            ? const ValueKey('phone-mori')
+                            : null,
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(
                             maxWidth: maxCardWidth,
@@ -138,6 +157,7 @@ class PhoneDashboard extends ConsumerWidget {
         fillDelay: Motion.step * index,
         copyOf: phoneStatusCopy,
         resetPassed: phoneResetPassed,
+        onTap: () => _mori.currentState?.tell(snap),
       ),
     ),
   );
@@ -346,7 +366,7 @@ class _Message extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = TokPalette.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 96, 12, 24),
+      padding: const EdgeInsets.fromLTRB(12, 24, 12, 24),
       child: Column(
         children: [
           Icon(copy.icon, size: 40, color: palette.mutedText),

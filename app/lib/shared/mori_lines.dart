@@ -172,13 +172,22 @@ class MoriChatter {
   };
 
   /// A line for a quiet moment: mostly to the user, sometimes to itself,
-  /// about the cheeks ([stage]) or the time of day ([localNow]).
-  String idleLine(MoriStage stage, DateTime localNow) {
+  /// about the cheeks ([stage]) or the time of day ([localNow]). The phone
+  /// passes [own] lines to say instead of the stage's when it cannot tell
+  /// how full the cheeks are, and leaves some [without].
+  String idleLine(
+    MoriStage stage,
+    DateTime localNow, {
+    List<String>? own,
+    Set<String> without = const {},
+  }) {
+    final about = own ?? MoriLines.stage[stage]!;
     final roll = _random.nextDouble();
-    final pool = stage == MoriStage.asleep || stage == MoriStage.bursting
+    final pool =
+        own != null || stage == MoriStage.asleep || stage == MoriStage.bursting
         // Full cheeks matter more than small talk.
         ? (roll < 0.6
-              ? MoriLines.stage[stage]!
+              ? about
               : roll < 0.85
               ? MoriLines.idle
               : MoriLines.mutter)
@@ -187,9 +196,16 @@ class MoriChatter {
         : roll < 0.6
         ? MoriLines.mutter
         : roll < 0.8
-        ? MoriLines.stage[stage]!
+        ? about
         : forHour(localNow.hour);
-    return pick(pool);
+    return pick(
+      without.isEmpty
+          ? pool
+          : [
+              for (final l in pool)
+                if (!without.contains(l)) l,
+            ],
+    );
   }
 
   /// The pause before the next idle line, [minIdle]..[maxIdle].
