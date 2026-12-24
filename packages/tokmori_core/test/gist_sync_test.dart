@@ -15,6 +15,16 @@ const marker = 'a0b1c2d3a0b1c2d3a0b1c2d3a0b1c2d3';
 String payload(String marker, {String extra = ''}) =>
     jsonEncode({'version': 1, 'marker': marker, 'x': extra});
 
+class _Written implements Stdout {
+  String text = '';
+  @override
+  void write(Object? object) => text += '$object';
+  @override
+  void writeln([Object? object = '']) => text += '$object\n';
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// Every request goes through fakes: the real `gh` and GitHub are never
 /// asked.
 void main() {
@@ -590,10 +600,34 @@ void main() {
 
       test('a failure is one of a closed set, nothing else', () async {
         // The type holds an enum value alone: no text can be carried.
-        const GistFailed(GistFailure.unknown) as GistResult;
-        final r = await client(failed('gh: someone@example.com (HTTP 418)'))
-            .verify(id, marker);
+        final type = RegExp(
+          r'class GistFailed .*?\n}',
+          dotAll: true,
+        ).firstMatch(File('lib/src/gist_sync.dart').readAsStringSync())![0]!;
+        expect(
+          [for (final m in RegExp(r'final .*;').allMatches(type)) m[0]],
+          ['final GistFailure reason;'],
+        );
+        // Nor is any written anywhere.
+        final written = _Written();
+        final r = await IOOverrides.runZoned(
+          () => runZoned(
+            () => client(
+              failed(
+                'gh: someone@example.com (HTTP 418)',
+                stdout: 'someone@example.com',
+              ),
+            ).verify(id, marker),
+            zoneSpecification: ZoneSpecification(
+              print: (_, _, _, line) => written.write(line),
+            ),
+          ),
+          stdout: () => written,
+          stderr: () => written,
+        );
         expect(r, const GistFailed(GistFailure.unknown));
+        expect('$r', isNot(contains('someone')));
+        expect(written.text, isEmpty);
       });
     });
   });

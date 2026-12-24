@@ -1495,6 +1495,7 @@ void main() {
     };
     final seen = <Uri>{};
     final packages = <String>{};
+    final direct = <String>{};
     void visit(Uri file) {
       if (!seen.add(file)) return;
       final text = File.fromUri(file).readAsStringSync();
@@ -1515,6 +1516,7 @@ void main() {
           }
           final name = uri.pathSegments.first;
           packages.add(name);
+          if (file.path.contains('/app/lib/')) direct.add(name);
           if (name == 'flutter' || !roots.containsKey(name)) continue;
           visit(roots[name]!.resolve(uri.pathSegments.skip(1).join('/')));
         }
@@ -1522,10 +1524,22 @@ void main() {
     }
 
     visit(File('lib/main_mobile.dart').absolute.uri);
-    expect(packages, containsAll(['tokmori_core', 'riverpod', 'http']));
     final own = seen.where((u) => u.path.contains('/app/lib/'));
     expect(own.length, greaterThan(10));
     expect(own.where((u) => u.path.contains('/desktop/')), isEmpty);
+    // What the app itself uses there, whole: a new package is looked at
+    // whatever its name, and a directive not read here is noticed.
+    expect(direct, {
+      'flutter',
+      'flutter_riverpod',
+      'home_widget',
+      'http',
+      'material_ui',
+      'package_info_plus',
+      'shared_preferences',
+      'tokmori_core',
+      'workmanager',
+    });
     expect(
       packages.intersection({
         'window_manager',
