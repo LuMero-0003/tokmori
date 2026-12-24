@@ -15,6 +15,7 @@ import 'package:tokmori/desktop/update_controller.dart';
 import 'package:tokmori/desktop/updater.dart';
 import 'package:tokmori/settings.dart';
 import 'package:tokmori/shared/theme.dart';
+import 'package:tokmori/shared/update_button.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'update_controller_test.dart' show FakeUpdater, release;

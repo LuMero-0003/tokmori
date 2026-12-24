@@ -1,9 +1,7 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:io' as io show pid;
-import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
 import 'package:http/http.dart' as http;
@@ -11,45 +9,11 @@ import 'package:path/path.dart' as p;
 import 'package:tokmori_core/tokmori_core.dart';
 
 import '../app_config.dart';
+import '../shared/update_files.dart';
 import 'native_shell.dart' show UninstallEntry;
-
-class UpdateException implements Exception {
-  /// Korean, shown to the user.
-  final String message;
-  const UpdateException(this.message);
-
-  /// Turns anything thrown while updating into a Korean message.
-  factory UpdateException.from(Object e) {
-    if (e is UpdateException) return e;
-    if (e is DownloadException) {
-      return UpdateException(switch (e.kind) {
-        DownloadFailure.network => '업데이트를 내려받지 못했어요',
-        DownloadFailure.timeout => '업데이트를 내려받는 시간이 너무 오래 걸렸어요',
-        DownloadFailure.status => '업데이트를 내려받지 못했어요 (${e.statusCode})',
-        DownloadFailure.redirect => '허용되지 않은 주소로 연결돼서 업데이트를 취소했어요',
-        DownloadFailure.tooLarge ||
-        DownloadFailure.size => '업데이트 파일 크기가 맞지 않아 취소했어요',
-      });
-    }
-    if (e is FormatException) {
-      return const UpdateException('업데이트 파일이 손상돼서 설치를 취소했어요');
-    }
-    if (e is FileSystemException) {
-      return const UpdateException('업데이트 파일을 쓰지 못했어요. 디스크 공간과 권한을 확인해 주세요');
-    }
-    if (e is ProcessException) {
-      return const UpdateException('업데이트를 시작하지 못했어요');
-    }
-    return const UpdateException('업데이트 중 문제가 생겼어요');
-  }
-
-  @override
-  String toString() => 'UpdateException($message)';
-}
 
 /// Hard limits for a release download and its contents.
 const maxZipBytes = 200 * 1024 * 1024;
-const maxChecksumBytes = 64 * 1024;
 const maxExtractedBytes = 600 * 1024 * 1024;
 const maxZipEntries = 5000;
 
@@ -659,53 +623,17 @@ class Updater {
     if (parseReleaseVersion(r.version) != r.version || !isNewer(r.version)) {
       throw const UpdateException('설치할 수 없는 버전이에요');
     }
-    final zipAsset = assetNamed(r, windowsZipName(r.version));
-    final sumsAsset = assetNamed(r, checksumsAssetName);
-    if (zipAsset == null || sumsAsset == null) {
-      throw const UpdateException('릴리스에 업데이트 파일이 없어요');
-    }
-    if (zipAsset.size > maxZipBytes || sumsAsset.size > maxChecksumBytes) {
-      throw const UpdateException('업데이트 파일 크기가 맞지 않아 취소했어요');
-    }
 
     final work = Directory(tempDir).createTempSync(workDirPrefix);
     try {
-      final sums = BytesBuilder(copy: false);
-      await downloadHashed(
+      final actual = await downloadVerified(
         client,
-        sumsAsset.url,
-        sums.add,
-        maxBytes: maxChecksumBytes,
-        expectedBytes: sumsAsset.size,
+        r,
+        windowsZipName(r.version),
+        File(p.join(work.path, payloadName)),
+        maxBytes: maxZipBytes,
+        progress: progress,
       );
-      final expected = sha256For(utf8.decode(sums.takeBytes()), zipAsset.name);
-      if (expected == null) {
-        throw const UpdateException('업데이트 파일의 체크섬을 찾지 못했어요');
-      }
-
-      final zip = File(p.join(work.path, payloadName));
-      final sink = zip.openSync(mode: FileMode.writeOnly);
-      final String actual;
-      var done = 0;
-      progress?.call(0, zipAsset.size);
-      try {
-        actual = await downloadHashed(
-          client,
-          zipAsset.url,
-          (chunk) {
-            sink.writeFromSync(chunk);
-            done += chunk.length;
-            progress?.call(done, zipAsset.size);
-          },
-          maxBytes: maxZipBytes,
-          expectedBytes: zipAsset.size,
-        );
-      } finally {
-        sink.closeSync();
-      }
-      if (actual != expected) {
-        throw const UpdateException('업데이트 파일 검증에 실패해서 설치를 취소했어요');
-      }
       return PreparedUpdate(
         version: r.version,
         workDir: work.path,

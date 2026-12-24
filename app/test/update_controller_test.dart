@@ -3,13 +3,14 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/testing.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori/desktop/update_controller.dart';
 import 'package:tokmori/desktop/updater.dart';
 import 'package:tokmori/desktop/user_idle.dart';
 import 'package:tokmori/settings.dart';
+import 'package:tokmori/shared/update_files.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 const release = ReleaseInfo(version: '0.2.0', notes: '', assets: []);

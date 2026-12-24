@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:tokmori/desktop/updater.dart';
+import 'package:tokmori/shared/update_files.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'support/temp_tree.dart';
