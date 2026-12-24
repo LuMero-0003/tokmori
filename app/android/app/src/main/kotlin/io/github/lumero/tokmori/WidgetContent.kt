@@ -1,5 +1,17 @@
 package io.github.lumero.tokmori
 
+/** Which limits a widget shows; [key] as `WidgetPeriod.name` in the app. */
+enum class Period(val key: String) {
+    FIVE_HOUR("fiveHour"),
+    WEEKLY("weekly");
+
+    val other get() = if (this == WEEKLY) FIVE_HOUR else WEEKLY
+
+    companion object {
+        fun of(key: Any?): Period? = entries.find { it.key == key }
+    }
+}
+
 /**
  * What the app or its background job left for the widget
  * (lib/mobile/phone_widget.dart), checked before anything is drawn from it:
@@ -24,13 +36,22 @@ sealed interface WidgetContent {
         val resetAt: Long?,
     )
 
-    class Values(
-        val period: String,
-        val uploadedAt: Long,
+    /** One period's values; [label]: "5시간" or "주간". */
+    class View(
+        val label: String,
         val rings: List<Ring>,
         val resets: List<WidgetRules.Reset>,
         val limits: List<WidgetRules.Limit>,
-    ) : WidgetContent
+    )
+
+    /** [first]: the app's setting, for a widget without a choice of its own. */
+    class Values(
+        val uploadedAt: Long,
+        val first: Period,
+        private val views: Map<Period, View>,
+    ) : WidgetContent {
+        fun view(chosen: Period?): View = views.getValue(chosen ?: first)
+    }
 
     companion object {
         /**
@@ -69,9 +90,19 @@ sealed interface WidgetContent {
             return Message(m["title"].text() ?: return null, m["detail"].text() ?: return null)
         }
 
-        private fun values(json: Map<*, *>): Values? = Values(
-            period = json["period"].text() ?: return null,
-            uploadedAt = json["uploadedAt"].time() ?: return null,
+        private fun values(json: Map<*, *>): Values? {
+            val periods = json["periods"] as? Map<*, *> ?: return null
+            return Values(
+                uploadedAt = json["uploadedAt"].time() ?: return null,
+                first = Period.of(json["first"]) ?: return null,
+                views = Period.entries.associateWith {
+                    (periods[it.key] as? Map<*, *>)?.let(::view) ?: return null
+                },
+            )
+        }
+
+        private fun view(json: Map<*, *>): View? = View(
+            label = json["period"].text() ?: return null,
             rings = json["rings"].each(MAX_RINGS, ::ring) ?: return null,
             resets = json["resets"].each(MAX_LIMITS) {
                 WidgetRules.Reset(
@@ -123,7 +154,7 @@ sealed interface WidgetContent {
             (this as? Number)?.toDouble()?.takeIf { it in 0.0..100.0 }
 
         private const val MAX_CHARS = 32 * 1024
-        private const val MAX_DEPTH = 4
+        private const val MAX_DEPTH = 5
         private const val MAX_TEXT = 200
         private const val MAX_RINGS = 8
 

@@ -6,8 +6,6 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_background"
-    android:paddingHorizontal="14dp"
-    android:paddingVertical="10dp"
     tools:ignore="UnusedAttribute">
 
     <LinearLayout
@@ -15,6 +13,8 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="10dp"
         android:visibility="gone">
 
         <LinearLayout
@@ -33,9 +33,10 @@
                 android:importantForAccessibility="no"
                 android:scaleType="center" />
 
+            <!-- Tapped through period_touch, which is larger. -->
             <TextView
                 android:id="@+id/period"
-                style="@style/WidgetText"
+                style="@style/WidgetText.Period"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="6dp" />
@@ -245,7 +246,9 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:gravity="center"
-        android:orientation="vertical">
+        android:orientation="vertical"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="10dp">
 
         <ImageView
             android:id="@+id/message_mori"
@@ -274,4 +277,26 @@
             android:text="@string/widget_not_linked_detail"
             android:textSize="13sp" />
     </LinearLayout>
+
+    <!-- Around the period's label (UsageWidget.kt pads it into place); the
+         rest of the widget below opens the app. -->
+    <FrameLayout
+        android:id="@+id/period_row"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:visibility="gone">
+
+        <!-- The label again, unseen: as wide as it, whatever the font. -->
+        <TextView
+            android:id="@+id/period_touch"
+            style="@style/WidgetText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/widget_period_touch"
+            android:minWidth="48dp"
+            android:minHeight="48dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="26dp"
+            android:textColor="@android:color/transparent" />
+    </FrameLayout>
 </FrameLayout>

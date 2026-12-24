@@ -12,6 +12,16 @@
         <item name="android:textColor">@color/widget_muted</item>
         <item name="android:textStyle">normal</item>
     </style>
+    <style name="WidgetText.Period">
+        <item name="android:background">@drawable/widget_period</item>
+        <item name="android:drawableEnd">@drawable/widget_period_swap</item>
+        <item name="android:drawablePadding">3dp</item>
+        <item name="android:importantForAccessibility">no</item>
+        <item name="android:paddingStart">8dp</item>
+        <item name="android:paddingEnd">6dp</item>
+        <item name="android:paddingTop">3dp</item>
+        <item name="android:paddingBottom">3dp</item>
+    </style>
     <!-- The rings are pictures in both themes' colours; the home screen
          picks one when its theme changes, without asking the app. -->
     <style name="WidgetDay">

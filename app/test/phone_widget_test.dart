@@ -50,7 +50,7 @@ void main() {
     // Values that could be read stay.
     expect(
       model(PhoneContent(payload: p, problem: PhoneProblem.unreadable)),
-      contains('rings'),
+      contains('periods'),
     );
   });
 
@@ -78,7 +78,7 @@ void main() {
     );
   });
 
-  test('rings and resets of the chosen period', () {
+  test('rings and resets of both periods, and which one is first', () {
     final c = PhoneContent(
       payload: payload([
         claudeSnap(fiveHour: 42),
@@ -91,9 +91,19 @@ void main() {
         ),
       ]),
     );
-    final five = model(c);
+    Map<String, Object> view(Map<String, Object> model, WidgetPeriod p) =>
+        (model['periods']! as Map<String, Map<String, Object>>)[p.name]!;
+    final both = model(c);
+    expect(both['first'], 'fiveHour');
+    expect(model(c, period: WidgetPeriod.weekly)['first'], 'weekly');
+    expect(
+      model(c, period: WidgetPeriod.weekly)['periods'],
+      both['periods'],
+      reason: 'the widget has both, whichever it shows',
+    );
+    expect(both['uploadedAt'], fixedNow.millisecondsSinceEpoch);
+    final five = view(both, WidgetPeriod.fiveHour);
     expect(five['period'], '5시간');
-    expect(five['uploadedAt'], fixedNow.millisecondsSinceEpoch);
     final rings = five['rings']! as List<Map<String, Object>>;
     expect(rings.map((r) => r['initial']), ['C', 'X', 'G']);
     expect(rings[0]['text'], '42%');
@@ -102,10 +112,14 @@ void main() {
     expect(rings[1]['level'], 'stale');
     expect(rings[2].containsKey('text'), isFalse);
     expect(rings[2].containsKey('level'), isFalse);
-    final left = model(c, showRemaining: true)['rings']! as List;
+    final remaining = view(
+      model(c, showRemaining: true),
+      WidgetPeriod.fiveHour,
+    );
+    final left = remaining['rings']! as List;
     expect((left[0] as Map)['text'], '58%');
     expect((left[0] as Map)['share'], 58.0);
-    final week = model(c, period: WidgetPeriod.weekly);
+    final week = view(both, WidgetPeriod.weekly);
     expect(week['period'], '주간');
     expect(week['resets'], isNot(five['resets']));
     // Mori's mood: the period's limits that are current, used (not left).
@@ -113,9 +127,18 @@ void main() {
       for (final w in m['mood']! as List) (w as Map)['used'],
     ];
     expect(used(five), [42.0]);
-    expect(used(model(c, showRemaining: true)), used(five));
+    expect(used(remaining), used(five));
     expect(used(week), [55.0, 5.0]);
     expect((week['mood']! as List)[1], isNot(contains('resetAt')));
+  });
+
+  test('the periods UsageWidget.kt knows', () {
+    final kt = File(
+      'android/app/src/main/kotlin/io/github/lumero/tokmori/WidgetContent.kt',
+    ).readAsStringSync();
+    for (final p in WidgetPeriod.values) {
+      expect(kt, contains('("${p.name}")'));
+    }
   });
 
   test('the sprites UsageWidget.kt draws', () {

@@ -28,7 +28,7 @@ class PhoneSettings {
   final ThemeMode themeMode;
   final bool showRemaining;
 
-  /// Which limits the home-screen widget shows.
+  /// Which limits a widget shows until its own label is tapped.
   final WidgetPeriod widgetPeriod;
 
   PhoneSettings copyWith({

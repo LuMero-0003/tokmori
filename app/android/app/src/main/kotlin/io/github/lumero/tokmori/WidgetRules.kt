@@ -67,6 +67,13 @@ object WidgetRules {
         return if (scale * MORI_ART / density < MESSAGE_MORI_MIN_DP) 0 else scale
     }
 
+    /**
+     * How far down the widget the touch target of the period's label starts,
+     * in dp: around the middle of the header, which [mori] (its height) fills.
+     */
+    fun periodTouchTop(mori: Float): Float =
+        (PADDING_Y_DP + maxOf(mori, HEADER_MIN_DP) / 2 - TOUCH_DP / 2).coerceAtLeast(0f)
+
     private fun scaleFor(dp: Int, density: Float) = (dp * density / MORI_ART).toInt()
 
     /** Mori is drawn on 32x32 art pixels. */
@@ -77,9 +84,11 @@ object WidgetRules {
     private const val MORI_MAX_DP = 49
 
     // usage_widget.xml
-    private const val PADDING_X_DP = 14
+    const val PADDING_X_DP = 14
     private const val PADDING_Y_DP = 10
     private const val RING_GAP_DP = 10
+    private const val HEADER_MIN_DP = 22f
+    private const val TOUCH_DP = 48f
     private const val LABEL_DP = 18
     private const val MESSAGE_DP = 62
     private const val MESSAGE_MORI_MIN_DP = 16

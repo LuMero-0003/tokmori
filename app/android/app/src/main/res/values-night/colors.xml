@@ -4,4 +4,6 @@
     <color name="widget_card">#2E2620</color>
     <color name="widget_text">#F5E9DC</color>
     <color name="widget_muted">#CDBBAA</color>
+    <color name="widget_pill">#463A31</color>
+    <color name="widget_ripple">#33CDBBAA</color>
 </resources>

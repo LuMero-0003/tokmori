@@ -42,6 +42,13 @@ class WidgetRulesTest {
     }
 
     @Test
+    fun thePeriodsTouchTargetIsAroundItsLabel() {
+        assertEquals(0f, WidgetRules.periodTouchTop(0f))
+        assertEquals(0f, WidgetRules.periodTouchTop(24f))
+        assertEquals(10.5f, WidgetRules.periodTouchTop(49f))
+    }
+
+    @Test
     fun moriTakesOnlyTheRoomTheRingsLeave() {
         // A Pixel's 4x2: large; the smallest 4x2: 24 dp; whole pixels.
         assertEquals(4, WidgetRules.moriScale(361, 225, 3, 2.625f))

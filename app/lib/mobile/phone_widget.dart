@@ -12,7 +12,9 @@ import 'phone_state.dart';
 /// ("3분 전", what is old, which reset is next) is left to `WidgetRules.kt`,
 /// which `widget_rules.tsv` holds to the rules here and in the core.
 ///
-/// Either `message` (a title and a detail instead of rings) or the values,
+/// Either `message` (a title and a detail instead of rings) or the values
+/// of both periods, for each widget to show its own: [period] is the one of
+/// a widget whose label was not tapped yet;
 /// and the `generation` of the [link] they are of: the widget shows them
 /// only while that is the link. Without a link the model says nothing else.
 /// `WidgetContent.kt` checks all of it.
@@ -48,6 +50,21 @@ Map<String, Object> _shown(
   if (payload.providers.isEmpty) {
     return message('보여 줄 서비스가 없어요', 'PC의 토큰모리 설정에서 서비스를 켜 주세요');
   }
+  return {
+    'uploadedAt': payload.uploadedAt.millisecondsSinceEpoch,
+    'first': period.name,
+    'periods': {
+      for (final p in WidgetPeriod.values)
+        p.name: _view(payload, p, showRemaining: showRemaining),
+    },
+  };
+}
+
+Map<String, Object> _view(
+  SyncPayload payload,
+  WidgetPeriod period, {
+  required bool showRemaining,
+}) {
   final rings = <Map<String, Object>>[];
   final resets = <Map<String, Object>>[];
   // What Mori's mood goes by: all limits of the period with current values.
@@ -87,7 +104,6 @@ Map<String, Object> _shown(
   }
   return {
     'period': periodLabel(period),
-    'uploadedAt': payload.uploadedAt.millisecondsSinceEpoch,
     'rings': rings,
     'resets': resets,
     'mood': mood,

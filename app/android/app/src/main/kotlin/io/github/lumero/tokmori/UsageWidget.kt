@@ -45,9 +45,10 @@ class UsageWidget : HomeWidgetProvider() {
         val app = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
         val content = WidgetContent.of(app.all[LINK_KEY], widgetData.all["model"], ::parse)
         if (content == WidgetContent.Unavailable) Log.w("tokenmori", "widget: unreadable model")
+        val chosen = chosen(context).all
         for (id in appWidgetIds) {
-            val options = appWidgetManager.getAppWidgetOptions(id)
-            appWidgetManager.updateAppWidget(id, build(context, content, now, options))
+            val widget = Widget(id, Period.of(chosen["$id"]), appWidgetManager.getAppWidgetOptions(id))
+            appWidgetManager.updateAppWidget(id, build(context, content, now, widget))
         }
         drawAgainLater(context)
     }
@@ -63,6 +64,45 @@ class UsageWidget : HomeWidgetProvider() {
         is JSONArray -> List(json.length()) { plain(json.get(it)) }
         else -> json
     }
+
+    /** Its label was tapped: the other period, for this widget alone. */
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION_OTHER_PERIOD) return super.onReceive(context, intent)
+        val period = Period.of(intent.getStringExtra(EXTRA_PERIOD)) ?: return
+        val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 0)
+        val manager = AppWidgetManager.getInstance(context)
+        // Not one taken off the home screen meanwhile.
+        if (id !in manager.getAppWidgetIds(ComponentName(context, javaClass))) return
+        chosen(context).edit().putString("$id", period.key).apply()
+        onUpdate(context, manager, intArrayOf(id))
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        val edit = chosen(context).edit()
+        for (id in appWidgetIds) edit.remove("$id")
+        edit.apply()
+    }
+
+    /** The period each widget was set to by its label, by the widget's id. */
+    private fun chosen(context: Context) =
+        context.getSharedPreferences("widget_periods", Context.MODE_PRIVATE)
+
+    private fun otherPeriod(context: Context, id: Int, period: Period): PendingIntent {
+        val intent = Intent(context, javaClass)
+            .setAction(ACTION_OTHER_PERIOD)
+            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+            .putExtra(EXTRA_PERIOD, period.key)
+        return PendingIntent.getBroadcast(
+            context,
+            id,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    /** [chosen]: null until its label is tapped. */
+    private class Widget(val id: Int, val chosen: Period?, val options: Bundle)
 
     /** Resized: another size of Mori may fit. */
     override fun onAppWidgetOptionsChanged(
@@ -111,8 +151,9 @@ class UsageWidget : HomeWidgetProvider() {
         context: Context,
         content: WidgetContent,
         now: Long,
-        options: Bundle,
+        widget: Widget,
     ): RemoteViews {
+        val options = widget.options
         fun size(width: String, height: String) = Size(
             options.getInt(width).takeIf { it > 0 } ?: SMALLEST.width,
             options.getInt(height).takeIf { it > 0 } ?: SMALLEST.height,
@@ -126,12 +167,18 @@ class UsageWidget : HomeWidgetProvider() {
             AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,
         )
         return RemoteViews(
-            build(context, content, now, landscape),
-            build(context, content, now, portrait),
+            build(context, content, now, widget, landscape),
+            build(context, content, now, widget, portrait),
         )
     }
 
-    private fun build(context: Context, content: WidgetContent, now: Long, size: Size): RemoteViews {
+    private fun build(
+        context: Context,
+        content: WidgetContent,
+        now: Long,
+        widget: Widget,
+        size: Size,
+    ): RemoteViews {
         val density = context.resources.displayMetrics.density
         val views = RemoteViews(context.packageName, R.layout.usage_widget)
         views.setOnClickPendingIntent(
@@ -151,6 +198,7 @@ class UsageWidget : HomeWidgetProvider() {
                 )
             }
             views.setViewVisibility(R.id.values, View.GONE)
+            views.setViewVisibility(R.id.period_row, View.GONE)
             views.setViewVisibility(R.id.message, View.VISIBLE)
             views.setTextViewText(R.id.message_title, message.title)
             views.setTextViewText(R.id.message_detail, message.detail)
@@ -163,18 +211,35 @@ class UsageWidget : HomeWidgetProvider() {
             return views
         }
 
+        val period = widget.chosen ?: content.first
+        val view = content.view(period)
         views.setViewVisibility(R.id.values, View.VISIBLE)
+        views.setViewVisibility(R.id.period_row, View.VISIBLE)
         views.setViewVisibility(R.id.message, View.GONE)
         val uploadedAt = content.uploadedAt
         val old = WidgetRules.isOld(uploadedAt, now)
-        views.setTextViewText(R.id.period, content.period)
+        views.setTextViewText(R.id.period, view.label)
         views.setTextViewText(R.id.updated, WidgetRules.updated(uploadedAt, now))
-        views.setTextViewText(R.id.reset, WidgetRules.nextText(content.resets, now))
+        views.setTextViewText(R.id.reset, WidgetRules.nextText(view.resets, now))
 
-        val rings = content.rings
+        val rings = view.rings
         val scale = WidgetRules.moriScale(size.width, size.height, rings.size, density)
-        val mood = WidgetRules.mood(content.limits, uploadedAt, now)
+        val mood = WidgetRules.mood(view.limits, uploadedAt, now)
         views.setImageViewBitmap(R.id.mori, mori(context, mood, scale, old))
+        val moriDp = WidgetRules.MORI_ART * scale / density
+        views.setViewPadding(
+            R.id.period_row,
+            ((WidgetRules.PADDING_X_DP + moriDp) * density).toInt(),
+            (WidgetRules.periodTouchTop(moriDp) * density).toInt(),
+            0,
+            0,
+        )
+        views.setTextViewText(R.id.period_touch, view.label)
+        views.setContentDescription(
+            R.id.period_touch,
+            "${view.label}, 누르면 ${content.view(period.other).label} 보기",
+        )
+        views.setOnClickPendingIntent(R.id.period_touch, otherPeriod(context, widget.id, period.other))
         for ((i, slot) in SLOTS.withIndex()) {
             if (i >= rings.size) {
                 views.setViewVisibility(slot.root, View.GONE)
@@ -265,6 +330,8 @@ class UsageWidget : HomeWidgetProvider() {
     private companion object {
         /** `phoneLinkKey` in phone_sync.dart, as shared_preferences names it. */
         const val LINK_KEY = "flutter.phone.link"
+        const val ACTION_OTHER_PERIOD = "io.github.lumero.tokmori.OTHER_PERIOD"
+        const val EXTRA_PERIOD = "period"
         const val REDRAW_MS = 5 * 60_000L
         const val RING_DP = 72
 
