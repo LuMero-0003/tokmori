@@ -623,6 +623,8 @@ class Updater {
     if (parseReleaseVersion(r.version) != r.version || !isNewer(r.version)) {
       throw const UpdateException('설치할 수 없는 버전이에요');
     }
+    // Before anything is written.
+    updateAssets(r, windowsZipName(r.version), maxBytes: maxZipBytes);
 
     final work = Directory(tempDir).createTempSync(workDirPrefix);
     try {

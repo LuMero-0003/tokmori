@@ -44,6 +44,24 @@ class UpdateException implements Exception {
 /// SHA256SUMS.txt is a few short lines.
 const maxChecksumBytes = 64 * 1024;
 
+/// The file [name] of [r] and the list of checksums; throws when one is
+/// missing or larger than it may be. Leaves nothing behind.
+({ReleaseAsset file, ReleaseAsset sums}) updateAssets(
+  ReleaseInfo r,
+  String name, {
+  required int maxBytes,
+}) {
+  final file = assetNamed(r, name);
+  final sums = assetNamed(r, checksumsAssetName);
+  if (file == null || sums == null) {
+    throw const UpdateException('릴리스에 업데이트 파일이 없어요');
+  }
+  if (file.size > maxBytes || sums.size > maxChecksumBytes) {
+    throw const UpdateException('업데이트 파일 크기가 맞지 않아 취소했어요');
+  }
+  return (file: file, sums: sums);
+}
+
 /// Downloads the file [name] of [r] to [target] and checks it against the
 /// release's SHA256SUMS.txt. Returns its SHA-256; [progress] gets the bytes
 /// so far and in all. Throws for anything else than that very file; [target]
@@ -56,14 +74,11 @@ Future<String> downloadVerified(
   required int maxBytes,
   void Function(int done, int total)? progress,
 }) async {
-  final asset = assetNamed(r, name);
-  final sumsAsset = assetNamed(r, checksumsAssetName);
-  if (asset == null || sumsAsset == null) {
-    throw const UpdateException('릴리스에 업데이트 파일이 없어요');
-  }
-  if (asset.size > maxBytes || sumsAsset.size > maxChecksumBytes) {
-    throw const UpdateException('업데이트 파일 크기가 맞지 않아 취소했어요');
-  }
+  final (file: asset, sums: sumsAsset) = updateAssets(
+    r,
+    name,
+    maxBytes: maxBytes,
+  );
   final sums = BytesBuilder(copy: false);
   await downloadHashed(
     client,

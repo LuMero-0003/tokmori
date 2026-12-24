@@ -579,6 +579,40 @@ void main() {
       );
     });
 
+    test('review 0.4.1 #10: an unusable release is told before anything is '
+        'written', () async {
+      final u = Updater(
+        client: serving(newZip),
+        currentVersion: '0.1.0',
+        exePath: fake.exe,
+        // No work folder can be made there.
+        tempDir: p.join(fake.tempDir.path, 'missing'),
+        launch: (_, _, _) async => null,
+      );
+      final whole = releaseFor(newZip);
+      ReleaseInfo release(List<ReleaseAsset> assets) =>
+          ReleaseInfo(version: version, notes: '', assets: assets);
+      Future<void> refused(ReleaseInfo r, String why) => expectLater(
+        u.prepare(r),
+        throwsA(
+          isA<UpdateException>().having((e) => e.message, 'message', why),
+        ),
+      );
+      await refused(release([whole.assets.first]), '릴리스에 업데이트 파일이 없어요');
+      await refused(
+        release([
+          ReleaseAsset(
+            name: whole.assets.first.name,
+            url: whole.assets.first.url,
+            size: maxZipBytes + 1,
+          ),
+          whole.assets.last,
+        ]),
+        '업데이트 파일 크기가 맞지 않아 취소했어요',
+      );
+      await expectLater(u.prepare(whole), throwsA(isA<FileSystemException>()));
+    });
+
     test('payload version must match the release', () async {
       final wrong = zipOf({'tokmori.exe': 'new', 'version.txt': '0.0.9'});
       final launched = <(String, Map<String, String>)>[];
