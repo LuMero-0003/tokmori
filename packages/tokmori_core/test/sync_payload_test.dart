@@ -367,8 +367,37 @@ void main() {
       expect(decode(inf), isA<SyncPayloadUnreadable>());
     });
 
-    test('nothing enabled is not damage', () {
+    test('nothing enabled is not damage, nothing known is', () {
       expect(read(encode(const [])).providers, isEmpty);
+      for (final id in ['nobody', 'deepseek']) {
+        final j = json(encode(const []));
+        j['providers'] = {
+          id: {'status': 'ok'},
+        };
+        expect(decode(jsonEncode(j)), isA<SyncPayloadUnreadable>());
+      }
+    });
+
+    test('a status without windows comes alone', () {
+      Map<String, dynamic> j(Map<String, Object?> entry) =>
+          json(encode(const []))..['providers'] = {'claude': entry};
+      for (final status in SyncStatus.values) {
+        final p = read(jsonEncode(j({'status': status.name, 'later': 1})));
+        expect(p.providers[ProviderId.claude]!.status, status);
+      }
+      for (final entry in <Map<String, Object?>>[
+        {'status': 'ok', 'fetchedAt': false},
+        {'status': 'ok', 'fetchedAt': at.toIso8601String()},
+        {'status': 'stale', 'plan': 'plus'},
+        {'status': 'stale', 'plan': null},
+        {'status': 'ok', 'windows': null},
+      ]) {
+        expect(
+          decode(jsonEncode(j(entry))),
+          isA<SyncPayloadUnreadable>(),
+          reason: '$entry',
+        );
+      }
     });
 
     test('an upload from the future is not read, a clock a little off is', () {

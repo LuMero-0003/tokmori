@@ -147,7 +147,7 @@ class SyncPayloadUnreadable extends SyncPayloadResult {
 const syncClockTolerance = Duration(minutes: 5);
 
 /// Reads [SyncPayload.encode]'s text at [now]. Unknown services and fields
-/// are ignored; anything malformed or out of range in what is known, or an
+/// are ignored, unless there is no known service among those given; anything malformed or out of range in what is known, or an
 /// upload from the future, makes the whole text unreadable, so that damage
 /// never looks like a service without values. Never throws.
 SyncPayloadResult decodeSyncPayload(String text, {required DateTime now}) {
@@ -177,6 +177,8 @@ SyncPayloadResult decodeSyncPayload(String text, {required DateTime now}) {
     if (entry == null) return bad;
     read[id] = entry;
   }
+  // An empty map says that nothing is turned on; this one does not.
+  if (read.isEmpty && providers.isNotEmpty) return bad;
   return SyncPayloadRead(
     SyncPayload._(uploadedAt: uploadedAt, providers: read),
   );
@@ -187,7 +189,12 @@ SyncEntry? _entry(Object? json, DateTime uploadedAt) {
   final status = json['status'];
   final known = status is String ? SyncStatus.values.asNameMap()[status] : null;
   if (known == null) return null;
-  if (!json.containsKey('windows')) return SyncEntry(status: known);
+  // A status alone, or with all of the values.
+  if (!json.containsKey('windows')) {
+    return json.containsKey('fetchedAt') || json.containsKey('plan')
+        ? null
+        : SyncEntry(status: known);
+  }
   final values = readSafeValues(json);
   if (values == null || values.windows.isEmpty) return null;
   if (values.fetchedAt.isAfter(uploadedAt)) return null;
