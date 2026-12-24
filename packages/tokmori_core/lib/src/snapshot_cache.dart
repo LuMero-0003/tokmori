@@ -21,7 +21,11 @@ String encodeSnapshotCache(Iterable<ProviderSnapshot> snaps) {
   for (final s in snaps) {
     if (s.status != SnapshotStatus.ok || s.windows.isEmpty) continue;
     if (s.balances.isNotEmpty || s.provider == ProviderId.deepseek) continue;
-    providers[s.provider.name] = safeValuesJson(s);
+    providers[s.provider.name] = safeValuesJson(
+      plan: s.plan,
+      fetchedAt: s.fetchedAt,
+      windows: s.windows,
+    );
   }
   final text = jsonEncode({'version': _version, 'providers': providers});
   // Cannot happen with the limits above; never write what is not read.

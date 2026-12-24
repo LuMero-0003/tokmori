@@ -107,6 +107,27 @@ void main() {
     expect(readSnapshotCache(path).keys, [ProviderId.claude]);
   });
 
+  test('a file written by 0.3.6 is read', () {
+    // Hashed scopes, a plan as the provider spelled it.
+    File(path).writeAsStringSync(
+      '{"version":1,"providers":{"claude":{"plan":"Max_5x",'
+      '"fetchedAt":"2026-12-20T09:30:00.123456Z","windows":['
+      '{"id":"5h","label":"5시간","durationSeconds":18000,"usedPercent":42.0,'
+      '"resetAt":"2026-12-20T11:30:00.000Z"},'
+      '{"id":"7d:x1a2b3c4d","label":"주간 · 기타 한도","usedPercent":5.0},'
+      '{"id":"7d:opus-123","label":"주간 · Opus 123","usedPercent":6.0}]}}}',
+    );
+    final s = readSnapshotCache(path)[ProviderId.claude]!;
+    expect(s.plan, 'max_5x');
+    expect(s.fetchedAt, DateTime.utc(2026, 12, 20, 9, 30, 0, 123, 456));
+    expect(s.windows.map((w) => (w.id, w.label, w.usedPercent)), [
+      ('5h', '5시간', 42.0),
+      ('7d:x1', '주간 · 기타 한도', 5.0),
+      ('7d:x2', '주간 · 기타 한도', 6.0),
+    ]);
+    expect(s.windows.first.resetAt, at.add(const Duration(hours: 2)));
+  });
+
   test('a file over the size bound is ignored', () async {
     File(path).writeAsStringSync('x' * (snapshotCacheMaxBytes + 1));
     expect(readSnapshotCache(path), isEmpty);

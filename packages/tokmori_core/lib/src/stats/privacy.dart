@@ -136,6 +136,18 @@ const _scopeWords = {
   'standard',
 };
 
+final _modelScope = RegExp(
+  // Words, with at most one version ("opus-4.5", "gpt-5.1-codex").
+  '^(?:${_scopeWords.join('|')})(?:-(?:${_scopeWords.join('|')}))*'
+  r'(?:-\d(?:[.-]\d)?'
+  '(?:-(?:${_scopeWords.join('|')}))*)?\$',
+);
+
+/// Whether [scope] is made only of model words and at most one version
+/// number: no other digits or words, which could name an account.
+bool isModelScope(String scope) =>
+    scope.length <= 40 && _modelScope.hasMatch(scope);
+
 String _baseLabel(String base) => switch (base) {
   '7d' => '주간',
   '30d' => '월간',

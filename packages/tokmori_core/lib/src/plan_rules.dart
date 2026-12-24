@@ -24,9 +24,12 @@ const _planNames = {
 
 /// "Free", "Pro", "Max 5x", "Plus" …; null for a missing or unknown plan
 /// (the label is hidden rather than guessed).
-String? planDisplayName(String? plan) {
-  if (plan == null) return null;
-  return _planNames[plan.trim().toLowerCase()];
+String? planDisplayName(String? plan) => _planNames[canonicalPlan(plan)];
+
+/// [plan] as this file spells it; null for a missing or unknown plan.
+String? canonicalPlan(String? plan) {
+  final id = plan?.trim().toLowerCase();
+  return _planNames.containsKey(id) ? id : null;
 }
 
 /// Claude's current plan from `GET /api/oauth/profile`:

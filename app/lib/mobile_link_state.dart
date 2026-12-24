@@ -91,8 +91,10 @@ class MobileLink extends Notifier<MobileLinkState> {
     _schedule();
   }
 
-  String _payload() =>
-      encodeSyncPayload(_snaps.values, uploadedAt: ref.read(clockProvider)());
+  String _payload() => SyncPayload.of(
+    _snaps.values,
+    uploadedAt: ref.read(clockProvider)(),
+  ).encode();
 
   void _schedule() {
     _timer?.cancel();

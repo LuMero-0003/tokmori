@@ -135,7 +135,9 @@ class PhoneLink extends Notifier<PhoneLinkState> {
     final saved = readStringPref(prefs, phonePayloadKey);
     return PhoneLinkState(
       gistId: id,
-      payload: switch (saved == null ? null : decodeSyncPayload(saved)) {
+      payload: switch (saved == null
+          ? null
+          : decodeSyncPayload(saved, now: _now())) {
         SyncPayloadRead(:final payload) => payload,
         _ => null,
       },
@@ -163,7 +165,9 @@ class PhoneLink extends Notifier<PhoneLinkState> {
       problem: problem,
     );
     await prefs.setString(phoneLinkKey, id);
-    if (state.payload != null) await prefs.setString(phonePayloadKey, text!);
+    if (state.payload != null) {
+      await prefs.setString(phonePayloadKey, state.payload!.encode());
+    }
     return null;
   }
 
@@ -217,12 +221,14 @@ class PhoneLink extends Notifier<PhoneLinkState> {
       problem: problem,
     );
     if (payload != null) {
-      await ref.read(sharedPrefsProvider).setString(phonePayloadKey, text!);
+      await ref
+          .read(sharedPrefsProvider)
+          .setString(phonePayloadKey, state.payload!.encode());
     }
   }
 
-  static SyncPayload? _payloadIn(String? text) =>
-      switch (text == null ? null : decodeSyncPayload(text)) {
+  SyncPayload? _payloadIn(String? text) =>
+      switch (text == null ? null : decodeSyncPayload(text, now: _now())) {
         SyncPayloadRead(:final payload) => payload,
         _ => null,
       };
@@ -232,7 +238,7 @@ class PhoneLink extends Notifier<PhoneLinkState> {
     switch (r) {
       case GistContent(:final text, :final etag):
         _etag = etag;
-        _contentProblem = switch (decodeSyncPayload(text)) {
+        _contentProblem = switch (decodeSyncPayload(text, now: _now())) {
           SyncPayloadRead() => null,
           SyncPayloadNewer() => PhoneProblem.newer,
           SyncPayloadUnreadable() => PhoneProblem.unreadable,

@@ -76,10 +76,10 @@ class FakeScanner implements QrScanner {
 String payload({
   Iterable<ProviderSnapshot>? snaps,
   Duration ago = const Duration(minutes: 3),
-}) => encodeSyncPayload(
+}) => SyncPayload.of(
   snaps ?? [claudeSnap(), codexSnap(), agySnap()],
   uploadedAt: fixedNow.subtract(ago),
-);
+).encode();
 
 Future<bool> loadFonts() async {
   const w = r'C:\Windows\Fonts\';

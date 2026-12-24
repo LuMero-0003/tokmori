@@ -56,7 +56,7 @@ class FakeGh {
   SyncPayload payload(int i) {
     final files = (jsonDecode(bodies[i]!) as Map)['files'] as Map;
     final text = (files['tokenmori.json'] as Map)['content'] as String;
-    return (decodeSyncPayload(text) as SyncPayloadRead).payload;
+    return (decodeSyncPayload(text, now: fixedNow) as SyncPayloadRead).payload;
   }
 }
 
