@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- See UsageWidget.kt. -->
+<!-- See UsageWidget.kt; as it is here until that has drawn it once. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/widget"
@@ -14,7 +14,8 @@
         android:id="@+id/values"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:orientation="vertical">
+        android:orientation="vertical"
+        android:visibility="gone">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -59,7 +60,7 @@
             android:layout_weight="1"
             android:gravity="center_horizontal"
             android:orientation="vertical"
-            android:paddingHorizontal="2dp">
+            android:paddingHorizontal="5dp">
 
             <!-- One of the two is there, by the theme (WidgetDay). -->
             <FrameLayout
@@ -103,7 +104,7 @@
             android:layout_weight="1"
             android:gravity="center_horizontal"
             android:orientation="vertical"
-            android:paddingHorizontal="2dp">
+            android:paddingHorizontal="5dp">
 
             <!-- One of the two is there, by the theme (WidgetDay). -->
             <FrameLayout
@@ -147,7 +148,7 @@
             android:layout_weight="1"
             android:gravity="center_horizontal"
             android:orientation="vertical"
-            android:paddingHorizontal="2dp">
+            android:paddingHorizontal="5dp">
 
             <!-- One of the two is there, by the theme (WidgetDay). -->
             <FrameLayout
@@ -191,7 +192,7 @@
             android:layout_weight="1"
             android:gravity="center_horizontal"
             android:orientation="vertical"
-            android:paddingHorizontal="2dp">
+            android:paddingHorizontal="5dp">
 
             <!-- One of the two is there, by the theme (WidgetDay). -->
             <FrameLayout
@@ -235,8 +236,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:gravity="center"
-        android:orientation="vertical"
-        android:visibility="gone">
+        android:orientation="vertical">
 
         <TextView
             android:id="@+id/message_title"
@@ -244,6 +244,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="4dp"
+            android:text="@string/widget_not_linked"
             android:textSize="16sp" />
 
         <TextView
@@ -253,6 +254,7 @@
             android:layout_height="wrap_content"
             android:gravity="center"
             android:maxLines="2"
+            android:text="@string/widget_not_linked_detail"
             android:textSize="13sp" />
     </LinearLayout>
 </FrameLayout>

@@ -98,6 +98,8 @@ class UsageWidget : HomeWidgetProvider() {
             return views
         }
 
+        views.setViewVisibility(R.id.values, View.VISIBLE)
+        views.setViewVisibility(R.id.message, View.GONE)
         val uploadedAt = model.getLong("uploadedAt")
         val old = WidgetRules.isOld(uploadedAt, now)
         views.setTextViewText(R.id.period, model.getString("period"))

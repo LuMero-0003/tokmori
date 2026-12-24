@@ -256,7 +256,7 @@ class _UpdateNotice extends StatelessWidget {
       onTap: () => _open(context),
       child: _Banner(
         StatusCopy(
-          '새 버전 $version이 있어요',
+          '새 버전이 있어요 ($version)',
           '눌러서 GitHub에서 받아 주세요',
           Icons.system_update_rounded,
         ),

@@ -578,14 +578,14 @@ void main() {
         checks().single.url.toString(),
         'https://api.github.com/repos/LuMero-0003/tokmori/releases/latest',
       );
-      expect(find.text('새 버전 0.5.0이 있어요'), findsOneWidget);
-      await t.tap(find.text('새 버전 0.5.0이 있어요'));
+      expect(find.text('새 버전이 있어요 (0.5.0)'), findsOneWidget);
+      await t.tap(find.text('새 버전이 있어요 (0.5.0)'));
       expect(native, ['openReleasePage null']);
       // The next start of the day knows it without asking.
       await t.pumpWidget(const SizedBox());
       now = now.add(const Duration(hours: 23));
       await open(t);
-      expect(find.text('새 버전 0.5.0이 있어요'), findsOneWidget);
+      expect(find.text('새 버전이 있어요 (0.5.0)'), findsOneWidget);
       expect(checks(), hasLength(1));
       // Installed.
       await t.pumpWidget(const SizedBox());
