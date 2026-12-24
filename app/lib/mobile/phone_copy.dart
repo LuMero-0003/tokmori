@@ -7,6 +7,19 @@ import 'phone_state.dart';
 /// Values the PC uploaded longer ago than this are dimmed.
 const phoneOldAfter = Duration(minutes: 30);
 
+/// Not to be taken for current: from too long ago, or (the phone's clock
+/// was changed) from a time still to come.
+bool phoneIsOld(DateTime uploadedAt, DateTime now) {
+  final ago = now.difference(uploadedAt);
+  return ago > phoneOldAfter || ago < -syncClockTolerance;
+}
+
+/// "3분 전 갱신": when the PC uploaded, not when the phone asked.
+String phoneUpdatedText(DateTime uploadedAt, DateTime now) =>
+    now.difference(uploadedAt) < -syncClockTolerance
+    ? '갱신 시각을 알 수 없어요'
+    : updatedAgoText(uploadedAt, now);
+
 /// A limit whose reset time has passed: only the PC knows the new value.
 const phoneResetPassed = 'PC 갱신 대기';
 

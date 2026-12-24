@@ -48,7 +48,7 @@ class _TokmoriPhoneAppState extends ConsumerState<TokmoriPhoneApp>
     // Back on screen, and with each tick of the clock while there.
     ref.listen(appVisibleProvider, (_, _) => _refreshIfDue());
     ref.listen(nowProvider, (_, _) => _refreshIfDue());
-    final linked = ref.watch(phoneLinkProvider.select((s) => s.gistId != null));
+    final linked = ref.watch(phoneLinkProvider.select((s) => s.link != null));
     return MaterialApp(
       title: '토큰모리',
       debugShowCheckedModeBanner: false,

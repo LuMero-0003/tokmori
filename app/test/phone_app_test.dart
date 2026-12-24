@@ -119,9 +119,28 @@ void main() {
     prefs = await SharedPreferences.getInstance();
   });
 
+  /// Linked by an earlier run, which last asked long ago.
   Future<void> linked([String? content]) async {
-    await prefs.setString(phoneLinkKey, gistId);
-    if (content != null) await prefs.setString(phonePayloadKey, content);
+    await prefs.setString(phoneLinkKey, '{"id":"$gistId","generation":7}');
+    await prefs.remove(phoneRequestsKey);
+    if (content == null) {
+      await prefs.remove(phonePayloadKey);
+    } else {
+      await prefs.setString(
+        phonePayloadKey,
+        jsonEncode({'generation': 7, 'payload': content}),
+      );
+    }
+  }
+
+  PhoneSync sync() => PhoneSync(
+    prefs: prefs,
+    reader: GistReader(client: github.client, clock: () => now),
+    clock: () => now,
+  );
+  String? savedPayload() {
+    final link = sync().link;
+    return link == null ? null : sync().content(link).payload?.encode();
   }
 
   final shot = GlobalKey();
@@ -169,9 +188,13 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byType(PhoneDashboard), findsOneWidget);
       expect(find.text('3분 전 갱신'), findsOneWidget);
-      expect(prefs.getString(phoneLinkKey), gistId);
-      expect(prefs.getString(phonePayloadKey), payload());
-      expect(prefs.getKeys(), {phoneLinkKey, phonePayloadKey});
+      expect(sync().link!.gistId, gistId);
+      expect(savedPayload(), payload());
+      expect(prefs.getKeys(), {
+        phoneLinkKey,
+        phonePayloadKey,
+        phoneRequestsKey,
+      });
     });
 
     testWidgets('text that is no code is refused without a request', (t) async {
@@ -193,7 +216,7 @@ void main() {
       await t.tap(find.text('연결'));
       await t.pumpAndSettle();
       expect(find.textContaining('인터넷'), findsOneWidget);
-      expect(prefs.getKeys(), isEmpty);
+      expect(prefs.getKeys(), {phoneRequestsKey});
     });
 
     testWidgets('a scanner, when there is one, links by itself', (t) async {
@@ -220,8 +243,8 @@ void main() {
     });
 
     testWidgets('a damaged saved link counts as none', (t) async {
-      await prefs.setString(phoneLinkKey, '../user');
-      await prefs.setString(phonePayloadKey, payload());
+      await linked(payload());
+      await prefs.setString(phoneLinkKey, '{"id":"../user","generation":7}');
       await open(t);
       expect(find.byType(PhoneLinkPage), findsOneWidget);
       expect(github.asked, isEmpty);
@@ -293,11 +316,11 @@ void main() {
       await open(t);
       expect(find.text('연결이 끊어졌어요'), findsOneWidget);
       expect(find.byType(ProviderCard), findsNothing);
-      expect(prefs.getString(phoneLinkKey), gistId);
+      expect(sync().link!.gistId, gistId);
       await t.tap(find.text('다시 연결하기'));
       await t.pumpAndSettle();
       expect(find.byType(PhoneLinkPage), findsOneWidget);
-      expect(prefs.getKeys(), isEmpty);
+      expect(prefs.getKeys(), {phoneRequestsKey});
     });
 
     testWidgets('a newer format asks for an update, also after a 304', (
@@ -308,7 +331,7 @@ void main() {
       final c = await open(t);
       expect(find.text('앱을 업데이트하세요'), findsOneWidget);
       expect(find.text('42%'), findsWidgets, reason: 'last values kept');
-      expect(prefs.getString(phonePayloadKey), payload());
+      expect(savedPayload(), payload());
       await c.read(phoneLinkProvider.notifier).refresh();
       await t.pumpAndSettle();
       expect(github.asked.last.headers['If-None-Match'], '"1"');
@@ -321,7 +344,7 @@ void main() {
       await open(t);
       expect(find.text('42%'), findsWidgets);
       expect(find.textContaining('읽지 못했어요'), findsOneWidget);
-      expect(prefs.getString(phonePayloadKey), payload());
+      expect(savedPayload(), payload());
     });
 
     testWidgets('an answer after unlinking is dropped', (t) async {
@@ -335,9 +358,137 @@ void main() {
       slow.complete(http.Response('', 404));
       await done;
       await t.pumpAndSettle();
-      expect(c.read(phoneLinkProvider).gistId, isNull);
+      expect(c.read(phoneLinkProvider).link, isNull);
       expect(c.read(phoneLinkProvider).problem, isNull);
-      expect(prefs.getKeys(), isEmpty);
+      expect(prefs.getKeys(), {phoneRequestsKey});
+    });
+
+    testWidgets('an answer to the link before is not taken for the new one, '
+        'even to the same Gist', (t) async {
+      await linked(payload());
+      github.text(payload());
+      final c = await open(t);
+      final notifier = c.read(phoneLinkProvider.notifier);
+      final slow = Completer<http.Response>();
+      github.answer = (_) => slow.future;
+      final old = notifier.refresh();
+      await notifier.unlink();
+      github.text(payload(snaps: [claudeSnap(fiveHour: 9)]));
+      expect(await notifier.link(gistId), isNull);
+      slow.complete(http.Response('', 404));
+      await old;
+      await t.pumpAndSettle();
+      expect(c.read(phoneLinkProvider).problem, isNull);
+      expect(c.read(phoneLinkProvider).busy, isFalse);
+      expect(find.text('9%'), findsWidgets);
+      expect(savedPayload(), payload(snaps: [claudeSnap(fiveHour: 9)]));
+    });
+
+    testWidgets('unlinking while a code is tried links nothing', (t) async {
+      final c = await open(t);
+      final slow = Completer<http.Response>();
+      github.answer = (_) => slow.future;
+      final done = c.read(phoneLinkProvider.notifier).link(gistId);
+      await c.read(phoneLinkProvider.notifier).unlink();
+      github.text(payload());
+      slow.complete(await github.client.get(Uri.https('x')));
+      await done;
+      expect(c.read(phoneLinkProvider).link, isNull);
+      expect(sync().link, isNull);
+    });
+
+    testWidgets('back on screen: what the background job read is there', (
+      t,
+    ) async {
+      void go(List<AppLifecycleState> states) {
+        for (final s in states) {
+          t.binding.handleAppLifecycleStateChanged(s);
+        }
+      }
+
+      await linked(payload());
+      github.text(payload());
+      final c = await open(t);
+      expect(github.asked, hasLength(1));
+      go([
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]);
+      expect(c.read(appVisibleProvider), isFalse);
+      now = now.add(const Duration(minutes: 15));
+      await t.pump(const Duration(minutes: 15));
+      expect(github.asked, hasLength(1));
+      github.text(payload(snaps: [claudeSnap(fiveHour: 66)]), etag: '"2"');
+      await sync().refresh(sync().link!);
+      expect(github.asked, hasLength(2));
+      expect(github.asked[1].headers['If-None-Match'], '"1"');
+      now = now.add(const Duration(minutes: 1));
+      go([
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]);
+      await t.pumpAndSettle();
+      expect(find.text('66%'), findsWidgets);
+      expect(github.asked, hasLength(2), reason: 'asked a minute ago');
+    });
+
+    test('one budget for everything that asks, also across restarts', () async {
+      github.text(payload());
+      await linked(payload());
+      var allowed = 0;
+      for (var i = 0; i < 59; i++) {
+        now = now.add(const Duration(minutes: 1));
+        // The app, the job, linking: each its own object.
+        final before = github.asked.length;
+        if (i.isEven) {
+          await sync().refresh(sync().link!);
+        } else {
+          await sync().linkTo(gistId);
+        }
+        allowed += github.asked.length - before;
+      }
+      expect(allowed, PhoneSync.requestsPerHour);
+      expect(await sync().linkTo(gistId), PhoneProblem.rateLimited);
+      expect(await sync().reserveRequest(), isFalse);
+      now = now.add(const Duration(minutes: 5));
+      expect(await sync().reserveRequest(), isTrue);
+    });
+
+    test(
+      'a rate limit is kept; a clock put back does not stretch it',
+      () async {
+        await linked(payload());
+        github.status(403, headers: {'retry-after': '1200'});
+        await sync().refresh(sync().link!);
+        github.text(payload());
+        now = now.add(const Duration(minutes: 19));
+        final r = await sync().refresh(sync().link!);
+        expect(r!.$2, PhoneProblem.rateLimited);
+        expect(github.asked, hasLength(1));
+        now = now.subtract(const Duration(days: 3));
+        expect(await sync().reserveRequest(), isTrue);
+      },
+    );
+
+    test('the etag is only used for content that is there', () async {
+      Future<String?> asked(Map<String, Object> content) async {
+        await linked();
+        await prefs.setString(
+          phonePayloadKey,
+          jsonEncode({'generation': 7, 'etag': '"1"', ...content}),
+        );
+        github.text('{"version":2}');
+        await sync().refresh(sync().link!);
+        return github.asked.last.headers['If-None-Match'];
+      }
+
+      expect(await asked({'payload': payload()}), '"1"');
+      expect(await asked({'problem': 'newer'}), '"1"');
+      expect(await asked({}), isNull);
+      expect(await asked({'payload': '{{{'}), isNull);
+      expect(await asked({'payload': payload(), 'generation': 8}), isNull);
     });
   });
 
@@ -355,6 +506,14 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('31분 전 갱신'), findsOneWidget);
       expect(opacity(), lessThan(1));
+    });
+
+    test('a time still to come is never "just now"', () {
+      DateTime at(int minutes) => fixedNow.add(Duration(minutes: minutes));
+      expect(phoneUpdatedText(at(4), fixedNow), '방금 갱신');
+      expect(phoneIsOld(at(4), fixedNow), isFalse);
+      expect(phoneUpdatedText(at(6), fixedNow), '갱신 시각을 알 수 없어요');
+      expect(phoneIsOld(at(6), fixedNow), isTrue);
     });
 
     testWidgets('a passed reset waits for the PC, the value stays', (t) async {
@@ -498,6 +657,7 @@ void main() {
             }
             await capture(t, 'trouble_end_$tag');
             await t.pumpWidget(const SizedBox());
+            await linked();
             github.status(404);
             await open(t, size: size, textScale: scale);
             expect(t.takeException(), isNull);
@@ -519,35 +679,58 @@ void main() {
   });
 
   test('the phone entry reaches no Windows-only code', () {
-    // Everything imported or exported from lib/main_mobile.dart on.
-    final seen = <String>{};
+    // Every library reachable from lib/main_mobile.dart, through packages
+    // too (Flutter's own aside).
+    final config = jsonDecode(
+      File('.dart_tool/package_config.json').readAsStringSync(),
+    ) as Map<String, dynamic>;
+    final base = File('.dart_tool/package_config.json').absolute.uri;
+    final roots = {
+      for (final p in config['packages'] as List)
+        (p as Map)['name'] as String: base
+            .resolve('${p['rootUri']}/')
+            .resolve('${p['packageUri'] ?? ''}'),
+    };
+    final seen = <Uri>{};
     final packages = <String>{};
-    void visit(String path) {
-      if (!seen.add(path)) return;
-      final text = File(path).readAsStringSync();
-      for (final m in RegExp(
-        r"^(?:import|export|part) '([^']+)'",
+    void visit(Uri file) {
+      if (!seen.add(file)) return;
+      final text = File.fromUri(file).readAsStringSync();
+      for (final directive in RegExp(
+        r'^\s*(?:import|export|part)\s[^;]*;',
         multiLine: true,
       ).allMatches(text)) {
-        final uri = m[1]!;
-        if (uri.contains(':')) {
-          packages.add(uri.split('/').first);
-        } else {
-          visit(File(path).uri.resolve(uri).toFilePath());
+        // Each URI, those of conditional imports too.
+        for (final m in RegExp(
+          "[\"']([^\"']+)[\"']",
+        ).allMatches(directive[0]!)) {
+          final uri = Uri.parse(m[1]!);
+          if (uri.scheme == 'dart') continue;
+          if (uri.scheme != 'package') {
+            final to = file.resolveUri(uri);
+            if (File.fromUri(to).existsSync()) visit(to);
+            continue;
+          }
+          final name = uri.pathSegments.first;
+          packages.add(name);
+          if (name == 'flutter' || !roots.containsKey(name)) continue;
+          visit(roots[name]!.resolve(uri.pathSegments.skip(1).join('/')));
         }
       }
     }
 
-    visit(File('lib/main_mobile.dart').absolute.path);
-    expect(seen.length, greaterThan(10));
-    expect(seen.where((p) => p.contains('desktop')), isEmpty);
+    visit(File('lib/main_mobile.dart').absolute.uri);
+    expect(packages, containsAll(['tokmori_core', 'riverpod', 'http']));
+    final own = seen.where((u) => u.path.contains('/app/lib/'));
+    expect(own.length, greaterThan(10));
+    expect(own.where((u) => u.path.contains('/desktop/')), isEmpty);
     expect(
       packages.intersection({
-        'dart:ffi',
-        'package:window_manager',
-        'package:tray_manager',
-        'package:nativeapi',
-        'package:local_notifier',
+        'window_manager',
+        'tray_manager',
+        'nativeapi',
+        'cnativeapi',
+        'local_notifier',
       }),
       isEmpty,
     );

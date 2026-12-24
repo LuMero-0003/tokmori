@@ -17,6 +17,7 @@ export 'src/gist_sync.dart';
 export 'src/models.dart';
 export 'src/plan_rules.dart';
 export 'src/snapshot_cache.dart';
+export 'src/safe_values.dart' show readTime;
 export 'src/sync_payload.dart';
 export 'src/update_check.dart';
 export 'src/upload_policy.dart';

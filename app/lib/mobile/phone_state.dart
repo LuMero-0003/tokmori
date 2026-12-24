@@ -7,19 +7,13 @@ import 'package:tokmori_core/tokmori_core.dart';
 
 import '../settings.dart' show readStringPref, sharedPrefsProvider;
 import '../shared/clock_state.dart';
+import 'phone_sync.dart';
 
-/// All the phone keeps: the Gist's id, the last payload that was read (as
-/// it came) and the display settings.
-const phoneLinkKey = 'phone.link';
-const phonePayloadKey = 'phone.payload';
-const phoneSettingsKey = 'phone.settings';
+export 'phone_sync.dart';
 
 /// How old the last request may get while the app is on screen (GitHub
 /// allows 60 an hour without a sign-in).
 const phoneRefreshEvery = Duration(minutes: 3);
-
-/// The wait after a rate limit that did not say how long.
-const _rateLimitWait = Duration(minutes: 15);
 
 @immutable
 class PhoneSettings {
@@ -75,30 +69,17 @@ final phoneSettingsProvider =
       PhoneSettingsNotifier.new,
     );
 
-/// Why the latest refresh brought nothing.
-enum PhoneProblem {
-  offline,
-
-  /// The Gist is not there any more: unlinked on the PC.
-  gone,
-  rateLimited,
-
-  /// Written by a newer PC app than this app can read.
-  newer,
-  unreadable,
-}
-
 @immutable
 class PhoneLinkState {
   const PhoneLinkState({
-    this.gistId,
+    this.link,
     this.payload,
     this.problem,
     this.busy = false,
   });
 
   /// Null while not linked.
-  final String? gistId;
+  final PhoneLinkRecord? link;
 
   /// The last one read, also from an earlier run; kept through every
   /// [problem].
@@ -114,152 +95,116 @@ final gistReaderProvider = Provider<GistReader>(
   ),
 );
 
+final phoneSyncProvider = Provider<PhoneSync>(
+  (ref) => PhoneSync(
+    prefs: ref.watch(sharedPrefsProvider),
+    reader: ref.watch(gistReaderProvider),
+    clock: ref.watch(clockProvider),
+  ),
+);
+
 class PhoneLink extends Notifier<PhoneLinkState> {
   /// The refresh under way, shared by everyone who asks meanwhile.
   Future<void>? _running;
-  DateTime? _askedAt;
 
-  /// No request before this: GitHub said to wait.
-  DateTime? _blockedUntil;
+  /// Counts linking and unlinking: an attempt that is not the latest is
+  /// dropped.
+  int _attempt = 0;
 
-  /// Of the last answer with content, and what was wrong with it (still
-  /// so when GitHub answers "not modified").
-  String? _etag;
-  PhoneProblem? _contentProblem;
+  PhoneSync get _sync => ref.read(phoneSyncProvider);
 
   @override
-  PhoneLinkState build() {
-    final prefs = ref.read(sharedPrefsProvider);
-    final id = readStringPref(prefs, phoneLinkKey);
-    if (id == null || !isGistId(id)) return const PhoneLinkState();
-    final saved = readStringPref(prefs, phonePayloadKey);
+  PhoneLinkState build() => _saved();
+
+  PhoneLinkState _saved({bool busy = false}) {
+    final link = _sync.link;
+    if (link == null) return const PhoneLinkState();
+    final c = _sync.content(link);
     return PhoneLinkState(
-      gistId: id,
-      payload: switch (saved == null
-          ? null
-          : decodeSyncPayload(saved, now: _now())) {
-        SyncPayloadRead(:final payload) => payload,
-        _ => null,
-      },
+      link: link,
+      payload: c.payload,
+      problem: c.problem,
+      busy: busy,
     );
   }
-
-  DateTime _now() => ref.read(clockProvider)();
 
   /// Links to [id] when its Gist can be read; otherwise nothing changes
   /// and the reason is returned.
   Future<PhoneProblem?> link(String id) async {
-    if (_blocked) return PhoneProblem.rateLimited;
-    _askedAt = _now();
-    final r = await ref.read(gistReaderProvider).read(id);
-    if (!ref.mounted) return null;
-    final (problem, text) = _take(r);
-    if (problem != null && problem != PhoneProblem.newer) {
-      _etag = null;
-      return problem;
-    }
-    final prefs = ref.read(sharedPrefsProvider);
-    state = PhoneLinkState(
-      gistId: id,
-      payload: _payloadIn(text),
-      problem: problem,
+    final attempt = ++_attempt;
+    final problem = await _sync.linkTo(
+      id,
+      wanted: () => ref.mounted && attempt == _attempt,
     );
-    await prefs.setString(phoneLinkKey, id);
-    if (state.payload != null) {
-      await prefs.setString(phonePayloadKey, state.payload!.encode());
+    if (ref.mounted && problem == null) {
+      _running = null;
+      state = _saved();
     }
-    return null;
+    return problem;
   }
 
   Future<void> unlink() async {
-    _etag = null;
+    _attempt++;
     _running = null;
     state = const PhoneLinkState();
-    final prefs = ref.read(sharedPrefsProvider);
-    await prefs.remove(phoneLinkKey);
-    await prefs.remove(phonePayloadKey);
+    await _sync.unlink();
   }
 
-  bool get _blocked => _blockedUntil?.isAfter(_now()) ?? false;
-
-  /// Asks when the last request is [phoneRefreshEvery] old.
+  /// Takes up what the background job stored, then asks when the last
+  /// request is [phoneRefreshEvery] old.
   Future<void> refreshIfDue() async {
-    final asked = _askedAt;
-    if (asked != null && _now().difference(asked) < phoneRefreshEvery) return;
+    final attempt = _attempt;
+    await ref.read(sharedPrefsProvider).reload();
+    if (!ref.mounted || attempt != _attempt) return;
+    final now = state;
+    if (now.link == null || now.busy) return;
+    final saved = _saved();
+    // What is wrong only at the moment stays until the next request.
+    state = PhoneLinkState(
+      link: saved.link,
+      payload: saved.payload,
+      problem: saved.problem ?? now.problem,
+    );
+    final asked = _sync.refreshedAt;
+    if (asked != null &&
+        ref.read(clockProvider)().difference(asked) < phoneRefreshEvery) {
+      return;
+    }
     await refresh();
   }
 
   Future<void> refresh() {
-    final id = state.gistId;
-    if (id == null || _blocked) return Future.value();
+    final link = state.link;
+    if (link == null) return Future.value();
     final running = _running;
     if (running != null) return running;
     late final Future<void> f;
-    f = _refresh(id).whenComplete(() {
+    f = _refresh(link).whenComplete(() {
       if (identical(_running, f)) _running = null;
     });
     return _running = f;
   }
 
-  Future<void> _refresh(String id) async {
-    final old = state;
-    state = PhoneLinkState(
-      gistId: id,
-      payload: old.payload,
-      problem: old.problem,
-      busy: true,
-    );
-    _askedAt = _now();
-    final r = await ref.read(gistReaderProvider).read(id, etag: _etag);
-    // Unlinked (or linked to another PC) meanwhile.
-    if (!ref.mounted || state.gistId != id) return;
-    final (problem, text) = _take(r);
-    final payload = _payloadIn(text);
-    state = PhoneLinkState(
-      gistId: id,
-      payload: payload ?? old.payload,
+  Future<void> _refresh(PhoneLinkRecord link) async {
+    bool current() => ref.mounted && state.link?.generation == link.generation;
+    PhoneLinkState next(
+      SyncPayload? payload,
+      PhoneProblem? problem, {
+      bool busy = false,
+    }) => PhoneLinkState(
+      link: link,
+      payload: payload,
       problem: problem,
+      busy: busy,
     );
-    if (payload != null) {
-      await ref
-          .read(sharedPrefsProvider)
-          .setString(phonePayloadKey, state.payload!.encode());
-    }
-  }
-
-  SyncPayload? _payloadIn(String? text) =>
-      switch (text == null ? null : decodeSyncPayload(text, now: _now())) {
-        SyncPayloadRead(:final payload) => payload,
-        _ => null,
-      };
-
-  /// What is wrong with an answer, and its text when it had one.
-  (PhoneProblem?, String?) _take(GistReadResult r) {
-    switch (r) {
-      case GistContent(:final text, :final etag):
-        _etag = etag;
-        _contentProblem = switch (decodeSyncPayload(text, now: _now())) {
-          SyncPayloadRead() => null,
-          SyncPayloadNewer() => PhoneProblem.newer,
-          SyncPayloadUnreadable() => PhoneProblem.unreadable,
-        };
-        return (_contentProblem, text);
-      case GistNotModified():
-        return (_contentProblem, null);
-      case GistReadFailed(:final reason, :final retryAfter):
-        if (reason == GistFailure.rateLimited) {
-          _blockedUntil = _now().add(retryAfter ?? _rateLimitWait);
-        }
-        return (
-          switch (reason) {
-            GistFailure.gone => PhoneProblem.gone,
-            GistFailure.rateLimited => PhoneProblem.rateLimited,
-            GistFailure.network => PhoneProblem.offline,
-            // The reader reports no other; an answer it did not know.
-            _ => PhoneProblem.unreadable,
-          },
-          null,
-        );
+    state = next(state.payload, state.problem, busy: true);
+    try {
+      final r = await _sync.refresh(link);
+      // Unlinked, or linked anew, meanwhile.
+      if (r == null || !current()) return;
+      state = next(r.$1.payload, r.$2);
+    } finally {
+      if (current() && state.busy) state = next(state.payload, state.problem);
     }
   }
 }

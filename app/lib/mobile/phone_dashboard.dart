@@ -66,7 +66,7 @@ class PhoneDashboard extends ConsumerWidget {
             padding: const EdgeInsets.only(bottom: 12),
             child: Opacity(
               key: const ValueKey('phone-cards-dim'),
-              opacity: _old(payload.uploadedAt, now) ? 0.6 : 1,
+              opacity: phoneIsOld(payload.uploadedAt, now) ? 0.6 : 1,
               child: _card(
                 phoneSnapshot(e.key, e.value, uploadedAt: payload.uploadedAt),
                 now,
@@ -136,9 +136,6 @@ class PhoneDashboard extends ConsumerWidget {
   );
 }
 
-bool _old(DateTime uploadedAt, DateTime now) =>
-    now.difference(uploadedAt) > phoneOldAfter;
-
 class _Header extends StatelessWidget {
   const _Header({required this.busy, required this.onRefresh});
 
@@ -197,7 +194,6 @@ class _Header extends StatelessWidget {
   }
 }
 
-/// "3분 전 갱신": when the PC uploaded, not when the phone asked.
 class _Updated extends StatelessWidget {
   const _Updated({required this.uploadedAt, required this.now});
 
@@ -215,7 +211,7 @@ class _Updated extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              updatedAgoText(uploadedAt, now),
+              phoneUpdatedText(uploadedAt, now),
               style: TextStyle(
                 fontSize: 15,
                 height: 22 / 15,
@@ -223,7 +219,7 @@ class _Updated extends StatelessWidget {
                 color: palette.mutedText,
               ),
             ),
-            if (_old(uploadedAt, now))
+            if (phoneIsOld(uploadedAt, now))
               Text(
                 'PC가 꺼져 있거나 토큰모리가 실행되고 있지 않은 것 같아요',
                 style: TextStyle(

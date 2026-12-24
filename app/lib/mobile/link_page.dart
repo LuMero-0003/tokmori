@@ -38,13 +38,18 @@ class _PhoneLinkPageState extends ConsumerState<PhoneLinkPage> {
       _busy = true;
       _error = null;
     });
-    final problem = await ref.read(phoneLinkProvider.notifier).link(id);
-    // Linked: the app has replaced this page.
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _error = problem == null ? null : phoneLinkError(problem);
-    });
+    PhoneProblem? problem;
+    try {
+      problem = await ref.read(phoneLinkProvider.notifier).link(id);
+    } finally {
+      // Linked: the app has replaced this page.
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = problem == null ? null : phoneLinkError(problem);
+        });
+      }
+    }
   }
 
   Future<void> _paste() async {
