@@ -46,6 +46,7 @@ $badging = & (Join-Path $tools.FullName 'aapt2.exe') dump badging $built
 if ($LASTEXITCODE -ne 0) { throw "aapt2 failed ($LASTEXITCODE)" }
 if (-not ($badging -match "^package: name='io\.github\.lumero\.tokmori' .*versionName='$([regex]::Escape($version))'")) { throw "The APK is not version $version" }
 if ($badging -match '^application-debuggable') { throw 'The APK is a debug build' }
+if (-not ($badging -match "^native-code: 'arm64-v8a' 'armeabi-v7a'$")) { throw 'The APK is not for arm64-v8a and armeabi-v7a alone' }
 $allowed = @(
     'android.permission.INTERNET',
     'android.permission.CAMERA',

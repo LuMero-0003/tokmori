@@ -64,6 +64,13 @@ android {
     }
 }
 
+// Flutter leaves its own libraries out by --target-platform, but not those of
+// the plugins: with only these an x86_64 device would take the app and crash.
+val platforms = (findProperty("target-platform") as String?)?.split(",")
+if (platforms != null && "android-x64" !in platforms) {
+    androidComponents.onVariants { it.packaging.jniLibs.excludes.add("lib/x86_64/**") }
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
