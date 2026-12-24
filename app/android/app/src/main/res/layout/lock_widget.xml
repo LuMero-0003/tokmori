@@ -11,5 +11,5 @@
         android:layout_height="match_parent"
         android:importantForAccessibility="no"
         android:scaleType="fitCenter"
-        android:src="@drawable/lock_widget_mori" />
+        android:src="@drawable/lock_widget_start" />
 </FrameLayout>
