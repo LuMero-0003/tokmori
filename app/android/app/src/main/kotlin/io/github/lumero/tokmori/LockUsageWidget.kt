@@ -1,6 +1,7 @@
 package io.github.lumero.tokmori
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -27,6 +28,12 @@ open class LockUsageWidget : UsageWidget() {
 
     /** How many services there is room for. */
     protected open val count = 3
+
+    /** Open to other apps (the manifest): no period is taken from a broadcast. */
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_OTHER_PERIOD) return
+        super.onReceive(context, intent)
+    }
 
     override fun build(
         context: Context,

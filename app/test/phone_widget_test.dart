@@ -192,7 +192,8 @@ void main() {
       final receiver = RegExp(
         '<receiver android:name="\\.$widget" (.*?)</receiver>',
       ).firstMatch(manifest)![1]!;
-      expect(receiver, contains('android:exported="false"'));
+      // Open to the lock screen's host, as in the apps One UI is known to list.
+      expect(receiver, contains('android:exported="true"'));
       expect(receiver, contains('android:label="토큰모리 잠금화면'));
       for (final (meta, file) in [
         ('android.appwidget.provider', '${name}_info'),

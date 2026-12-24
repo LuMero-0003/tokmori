@@ -65,9 +65,11 @@
         <!-- Android's word on an update (UpdateInstaller.kt), addressed to it. -->
         <!-- One UI's lock screen: it lists only widgets with the second
              meta-data and its own category (samsung_widget_attrs.xml). -->
+        <!-- The two for One UI's lock screen are open to its host, as in every app
+             it is known to list; they take no period from a broadcast. -->
         <receiver
             android:name=".LockUsageWidget"
-            android:exported="false"
+            android:exported="true"
             android:label="토큰모리 잠금화면">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
@@ -81,7 +83,7 @@
         </receiver>
         <receiver
             android:name=".LockRingWidget"
-            android:exported="false"
+            android:exported="true"
             android:label="토큰모리 잠금화면 (원형)">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
