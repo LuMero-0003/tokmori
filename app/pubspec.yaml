@@ -76,7 +76,9 @@ flutter:
   assets:
     - assets/app/
     - assets/mori/
-    - assets/pet/
+    # The PC dashboard's only.
+    - path: assets/pet/
+      platforms: [windows]
     - assets/providers/
     - assets/tray/
 
