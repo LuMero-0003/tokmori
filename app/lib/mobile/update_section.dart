@@ -14,38 +14,39 @@ import 'phone_update.dart';
 
 /// Updates to the new version; first asks for Android's leave to install
 /// apps when this app has none, and goes on once the user is back with it.
-Future<void> startPhoneUpdate(BuildContext context, WidgetRef ref) async {
-  final update = ref.read(phoneUpdateProvider.notifier);
-  try {
-    if (!await mayInstallApps()) {
-      if (!context.mounted) return;
-      final go = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('설치를 허용해 주세요'),
-          content: const Text(
-            '스토어를 거치지 않는 앱이라 Android의 허용이 필요해요. '
-            '다음 화면에서 토큰모리를 허용하고 돌아오면 업데이트를 이어서 해요.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('취소'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('설정 열기'),
-            ),
-          ],
+Future<void> startPhoneUpdate(BuildContext context, WidgetRef ref) =>
+    ref.read(phoneUpdateProvider.notifier).install(() => _leave(context));
+
+Future<InstallLeave> _leave(BuildContext context) async {
+  if (await mayInstallApps()) return InstallLeave.given;
+  if (!context.mounted) return InstallLeave.notNow;
+  final go = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('설치를 허용해 주세요'),
+      content: const Text(
+        '스토어를 거치지 않는 앱이라 Android의 허용이 필요해요. '
+        '다음 화면에서 토큰모리를 허용하고 돌아오면 업데이트를 이어서 해요.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('취소'),
         ),
-      );
-      if (go != true) return;
-      if (!await askToInstallApps()) return update.notAllowed();
-    }
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('설정 열기'),
+        ),
+      ],
+    ),
+  );
+  if (go != true) return InstallLeave.notNow;
+  try {
+    return await askToInstallApps() ? InstallLeave.given : InstallLeave.refused;
   } on PlatformException {
-    return update.notAllowed();
+    // The phone has no such setting.
+    return InstallLeave.refused;
   }
-  await update.install();
 }
 
 /// This app's releases in the browser.

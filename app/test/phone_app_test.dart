@@ -787,6 +787,8 @@ void main() {
     late bool allowedAfterwards;
     late Future<String> Function() installer;
     List<int>? handedOver;
+    Object? handedSum;
+    String? beginFails;
     Iterable<http.BaseRequest> checks() =>
         github.asked.where((r) => r.url.path.startsWith('/repos/'));
 
@@ -797,7 +799,7 @@ void main() {
       native = [];
       allowed = allowedAfterwards = true;
       installer = () async => 'aborted';
-      handedOver = null;
+      handedOver = handedSum = beginFails = null;
       final folder = Directory.systemTemp.createTempSync('tokmori_apk');
       addTearDown(() => deleteTempTree(folder));
       file = File('${folder.path}${Platform.pathSeparator}update.apk');
@@ -805,15 +807,24 @@ void main() {
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       const channel = MethodChannel('tokmori/phone');
       messenger.setMockMethodCallHandler(channel, (c) async {
-        native.add([c.method, ?c.arguments].join(' '));
+        final args = c.arguments;
+        native.add(
+          [c.method, ?(args is Map ? args['version'] : args)].join(' '),
+        );
         switch (c.method) {
           case 'mayInstallApps':
             return allowed;
           case 'askToInstallApps':
             return allowed = allowedAfterwards;
-          case 'newUpdateFile':
-            return file.path;
+          case 'beginUpdate':
+            if (beginFails case final code?) {
+              throw PlatformException(code: code);
+            }
+            return (file..createSync()).path;
+          case 'endUpdate':
+            if (file.existsSync()) file.deleteSync();
           case 'installUpdate':
+            handedSum = (args as Map)['sha256'];
             handedOver = file.readAsBytesSync();
             return installer();
         }
@@ -879,11 +890,13 @@ void main() {
       await open(t);
       await press(t, '새 버전이 있어요 (0.5.0)');
       expect(native, [
+        'beginUpdate',
         'mayInstallApps',
-        'newUpdateFile',
         'installUpdate 0.5.0',
+        'endUpdate',
       ]);
       expect(handedOver, apkBytes);
+      expect(handedSum, '${sha256.convert(apkBytes)}');
       expect(file.existsSync(), isFalse);
       expect(find.text('설치를 취소했어요'), findsOneWidget);
     });
@@ -902,11 +915,11 @@ void main() {
       github.release = http.Response('', 500);
       await press(t, '새 버전이 있어요 (0.5.0)');
       expect(find.text('업데이트 서버에 문제가 있어 확인하지 못했어요'), findsOneWidget);
-      expect(native, ['mayInstallApps']);
+      expect(native, isEmpty);
       release('v0.5.0');
       await press(t, '새 버전이 있어요 (0.5.0)');
       expect(checks(), hasLength(2));
-      expect(native.last, 'installUpdate 0.5.0');
+      expect(native, contains('installUpdate 0.5.0'));
     });
 
     testWidgets('the settings check when asked, whatever the day', (t) async {
@@ -987,7 +1000,7 @@ void main() {
       await openSettings(t);
       await press(t, '업데이트 하기');
       expect(find.text('업데이트 파일 검증에 실패해서 설치를 취소했어요'), findsOneWidget);
-      expect(native, ['mayInstallApps', 'newUpdateFile']);
+      expect(native, ['beginUpdate', 'mayInstallApps', 'endUpdate']);
       expect(file.existsSync(), isFalse);
     });
 
@@ -1000,7 +1013,7 @@ void main() {
       await press(t, '업데이트 하기');
       expect(find.text('허용되지 않은 주소로 연결돼서 업데이트를 취소했어요'), findsOneWidget);
       expect(github.asked.where((r) => r.url.host == 'example.com'), isEmpty);
-      expect(native, ['mayInstallApps', 'newUpdateFile']);
+      expect(native, ['beginUpdate', 'mayInstallApps', 'endUpdate']);
     });
 
     testWidgets('one without checksums is not offered yet', (t) async {
@@ -1014,32 +1027,93 @@ void main() {
       release('v0.5.0');
       allowed = false;
       await openSettings(t);
-      await press(t, '업데이트 하기');
-      expect(find.text('설치를 허용해 주세요'), findsOneWidget);
-      await press(t, '취소');
-      expect(native, ['mayInstallApps']);
+      // Its button turns while the question is open.
+      Future<void> ask() async {
+        await t.ensureVisible(find.text('업데이트 하기'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('업데이트 하기'));
+        for (var i = 0; i < 10; i++) {
+          await t.pump(const Duration(milliseconds: 50));
+        }
+        expect(find.text('설치를 허용해 주세요'), findsOneWidget);
+      }
+
+      Future<void> answer(String label) async {
+        await t.tap(find.text(label));
+        await settle(t);
+      }
+
+      await ask();
+      await answer('취소');
+      expect(native, ['beginUpdate', 'mayInstallApps', 'endUpdate']);
       expect(find.text('업데이트 하기'), findsOneWidget);
+      expect(find.text('새 버전이 있어요 (0.5.0)'), findsOneWidget);
       // Came back without it.
       allowedAfterwards = false;
-      await press(t, '업데이트 하기');
-      await press(t, '설정 열기');
+      await ask();
+      await answer('설정 열기');
       expect(find.text('이 앱의 설치를 허용해야 업데이트할 수 있어요'), findsOneWidget);
-      expect(native, isNot(contains('newUpdateFile')));
+      expect(github.asked.where((r) => r.url.host == 'github.com'), isEmpty);
+      expect(file.existsSync(), isFalse);
       allowedAfterwards = true;
       native.clear();
-      await press(t, '업데이트 하기');
-      await press(t, '설정 열기');
+      await ask();
+      await answer('설정 열기');
       expect(native, [
+        'beginUpdate',
         'mayInstallApps',
         'askToInstallApps',
-        'newUpdateFile',
         'installUpdate 0.5.0',
+        'endUpdate',
       ]);
     });
+
+    testWidgets(
+      'review 0.4.1 #11: one update at a time, from its question on',
+      (t) async {
+        release('v0.5.0');
+        final c = await open(t);
+        final asked = Completer<InstallLeave>();
+        var questions = 0;
+        Future<InstallLeave> leave() {
+          questions++;
+          return asked.future;
+        }
+
+        final update = c.read(phoneUpdateProvider.notifier);
+        final first = update.install(leave);
+        await t.pump();
+        expect(c.read(phoneUpdateProvider).busy, isTrue);
+        await update.install(leave);
+        await update.checkNow();
+        expect(questions, 1);
+        asked.complete(InstallLeave.notNow);
+        await first;
+        expect(native, ['beginUpdate', 'endUpdate']);
+        expect(c.read(phoneUpdateProvider).busy, isFalse);
+        await t.pumpAndSettle();
+      },
+    );
+
+    for (final (code, text) in [
+      ('busy', '이미 업데이트하는 중이에요'),
+      ('no_file', '업데이트를 시작하지 못했어요'),
+    ]) {
+      testWidgets('review 0.4.1 #11: not begun ($code) is told', (t) async {
+        release('v0.5.0');
+        beginFails = code;
+        await openSettings(t);
+        await press(t, '업데이트 하기');
+        expect(find.text(text), findsOneWidget);
+        // Not of ours: another update's is not ended.
+        expect(native, ['beginUpdate']);
+      });
+    }
 
     for (final (word, text) in [
       ('signer', '받은 파일의 서명이 이 앱과 달라서 취소했어요'),
       ('package', '받은 파일이 토큰모리가 아니라서 취소했어요'),
+      ('changed', '받은 파일이 확인한 것과 달라져서 취소했어요'),
       ('version', '받은 파일의 버전이 릴리스와 달라서 취소했어요'),
       ('unreadable', '받은 파일이 설치 파일이 아니라서 취소했어요'),
       ('blocked', '휴대폰이 설치를 막았어요. 보안 설정을 확인해 주세요'),

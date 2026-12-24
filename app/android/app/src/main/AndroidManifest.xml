@@ -62,6 +62,10 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/usage_widget_small_info"/>
         </receiver>
+        <!-- Android's word on an update (UpdateInstaller.kt), addressed to it. -->
+        <receiver
+            android:name=".UpdateResultReceiver"
+            android:exported="false"/>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

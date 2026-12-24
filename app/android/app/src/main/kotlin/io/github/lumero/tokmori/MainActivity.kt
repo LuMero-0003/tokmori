@@ -45,8 +45,18 @@ class MainActivity : FlutterActivity() {
                     }
                     "mayInstallApps" -> result.success(updates.mayInstall())
                     "askToInstallApps" -> askToInstall(result)
-                    "newUpdateFile" -> updates.newFile(result::success)
-                    "installUpdate" -> updates.install(call.arguments as String, result::success)
+                    "beginUpdate" -> updates.begin { path, problem ->
+                        if (problem == null) result.success(path) else result.error(problem, null, null)
+                    }
+                    "endUpdate" -> {
+                        updates.end()
+                        result.success(null)
+                    }
+                    "installUpdate" -> updates.install(
+                        call.argument<String>("version")!!,
+                        call.argument<String>("sha256")!!,
+                        result::success,
+                    )
                     // No address is taken from Dart, let alone from the network.
                     "openReleasePage" -> {
                         startActivity(

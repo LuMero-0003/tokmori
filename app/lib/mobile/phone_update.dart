@@ -27,7 +27,7 @@ final phoneVersionProvider = FutureProvider<String>(
   (ref) async => (await PackageInfo.fromPlatform()).version,
 );
 
-enum PhoneUpdatePhase { idle, checking, downloading, installing }
+enum PhoneUpdatePhase { idle, checking, preparing, downloading, installing }
 
 class PhoneUpdateState {
   const PhoneUpdateState({
@@ -222,16 +222,10 @@ class PhoneUpdate extends Notifier<PhoneUpdateState> {
     return known(latest, checkedAt: answeredAt, checkProblem: problem);
   }
 
-  /// The user did not allow this app to install apps.
-  void notAllowed() => _set(
-    PhoneUpdatePhase.idle,
-    available: state.available,
-    problem: '이 앱의 설치를 허용해야 업데이트할 수 있어요',
-  );
-
   /// Downloads the new version, checks it and opens Android's installer.
-  /// When that installs it, this app ends.
-  Future<void> install() async {
+  /// When that installs it, this app ends. Before that [leave] asks for
+  /// Android's leave to install apps, when the app has none.
+  Future<void> install(Future<InstallLeave> Function() leave) async {
     if (state.busy) return;
     // Found by an earlier run: its files are not known any more.
     if (_release == null) await checkNow();
@@ -247,43 +241,61 @@ class PhoneUpdate extends Notifier<PhoneUpdateState> {
       );
     }
     String? problem;
-    _set(PhoneUpdatePhase.downloading, available: version);
+    // Busy from here on: no second question, no second download.
+    _set(PhoneUpdatePhase.preparing, available: version);
     try {
-      final file = File(await newUpdateFile());
+      final file = File(await beginUpdate());
       try {
-        var shown = -1;
-        await downloadVerified(
-          ref.read(httpClientProvider),
-          release!,
-          androidApkName(version),
-          file,
-          maxBytes: maxApkBytes,
-          progress: (done, total) {
-            final percent = done * 100 ~/ total;
-            if (percent == shown) return;
-            shown = percent;
-            _set(
-              PhoneUpdatePhase.downloading,
-              available: version,
-              progress: percent / 100,
-            );
-          },
-        );
-        if (!ref.mounted) return;
-        _set(PhoneUpdatePhase.installing, available: version);
-        problem = installProblem(await installUpdate(version));
+        switch (await leave()) {
+          case InstallLeave.given:
+            problem = await _install(release!, file);
+          case InstallLeave.refused:
+            problem = '이 앱의 설치를 허용해야 업데이트할 수 있어요';
+          case InstallLeave.notNow:
+        }
       } finally {
-        if (file.existsSync()) file.deleteSync();
+        await endUpdate();
       }
-    } on PlatformException {
-      problem = const UpdateException('업데이트를 시작하지 못했어요').message;
+    } on PlatformException catch (e) {
+      problem = e.code == 'busy' ? '이미 업데이트하는 중이에요' : '업데이트를 시작하지 못했어요';
     } on Exception catch (e) {
       problem = UpdateException.from(e).message;
     } finally {
       _set(PhoneUpdatePhase.idle, available: version, problem: problem);
     }
   }
+
+  Future<String?> _install(ReleaseInfo release, File file) async {
+    final version = release.version;
+    _set(PhoneUpdatePhase.downloading, available: version);
+    var shown = -1;
+    final sha256 = await downloadVerified(
+      ref.read(httpClientProvider),
+      release,
+      androidApkName(version),
+      file,
+      maxBytes: maxApkBytes,
+      progress: (done, total) {
+        final percent = done * 100 ~/ total;
+        if (percent == shown) return;
+        shown = percent;
+        _set(
+          PhoneUpdatePhase.downloading,
+          available: version,
+          progress: percent / 100,
+        );
+      },
+    );
+    if (!ref.mounted) return null;
+    _set(PhoneUpdatePhase.installing, available: version);
+    return installProblem(
+      await installUpdate(version: version, sha256: sha256),
+    );
+  }
 }
+
+/// The user's answer to whether this app may install apps.
+enum InstallLeave { given, refused, notNow }
 
 /// What came of `UpdateInstaller.kt`; null when there is nothing to say.
 String? installProblem(String result) => switch (result) {
@@ -293,6 +305,7 @@ String? installProblem(String result) => switch (result) {
   'storage' => '저장 공간이 부족해서 설치하지 못했어요',
   'unreadable' => '받은 파일이 설치 파일이 아니라서 취소했어요',
   'package' => '받은 파일이 토큰모리가 아니라서 취소했어요',
+  'changed' => '받은 파일이 확인한 것과 달라져서 취소했어요',
   'version' => '받은 파일의 버전이 릴리스와 달라서 취소했어요',
   'signer' => '받은 파일의 서명이 이 앱과 달라서 취소했어요',
   _ => '설치하지 못했어요',
@@ -307,6 +320,8 @@ UpdateStatusLine phoneUpdateLine(PhoneUpdateState s, DateTime now) {
   switch (s.phase) {
     case PhoneUpdatePhase.checking:
       return line('checking', '새 버전이 있는지 확인하는 중이에요');
+    case PhoneUpdatePhase.preparing:
+      return line('preparing', '업데이트를 준비하는 중이에요');
     case PhoneUpdatePhase.downloading:
       return line('downloading', '새 버전을 받는 중이에요 (${s.available})');
     case PhoneUpdatePhase.installing:
@@ -334,6 +349,7 @@ UpdateStatusLine phoneUpdateLine(PhoneUpdateState s, DateTime now) {
 
 UpdateButtonKind phoneUpdateButton(PhoneUpdateState s) => switch (s.phase) {
   PhoneUpdatePhase.checking => UpdateButtonKind.checking,
+  PhoneUpdatePhase.preparing ||
   PhoneUpdatePhase.downloading => UpdateButtonKind.preparing,
   PhoneUpdatePhase.installing => UpdateButtonKind.installing,
   PhoneUpdatePhase.idle =>
