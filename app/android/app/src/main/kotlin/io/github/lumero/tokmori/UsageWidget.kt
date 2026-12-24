@@ -50,9 +50,9 @@ open class UsageWidget : HomeWidgetProvider() {
         val content = WidgetContent.of(app.all[LINK_KEY], widgetData.all["model"], ::parse)
         if (content == WidgetContent.Unavailable) Log.w("tokenmori", "widget: unreadable model")
         val hides = WidgetContent.hides(app.all[SETTINGS_KEY], ::parse)
-        val chosen = chosen(context).all
+        val periods = periods(context)
         for (id in appWidgetIds) {
-            val widget = Widget(id, Period.of(chosen["$id"]), appWidgetManager.getAppWidgetOptions(id))
+            val widget = Widget(id, periods.of(id), appWidgetManager.getAppWidgetOptions(id))
             val shown = if (widget.lock) content.onLockScreen(hides) else content
             appWidgetManager.updateAppWidget(id, build(context, shown, now, widget))
         }
@@ -79,20 +79,23 @@ open class UsageWidget : HomeWidgetProvider() {
         val manager = AppWidgetManager.getInstance(context)
         // Not one taken off the home screen meanwhile.
         if (id !in manager.getAppWidgetIds(ComponentName(context, javaClass))) return
-        chosen(context).edit().putString("$id", period.key).apply()
+        periods(context).choose(id, period)
         onUpdate(context, manager, intArrayOf(id))
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         super.onDeleted(context, appWidgetIds)
-        val edit = chosen(context).edit()
-        for (id in appWidgetIds) edit.remove("$id")
-        edit.apply()
+        periods(context).forget(appWidgetIds)
     }
 
-    /** The period each widget was set to by its label, by the widget's id. */
-    private fun chosen(context: Context) =
-        context.getSharedPreferences("widget_periods", Context.MODE_PRIVATE)
+    /** From a backup, under other ids; they are drawn next (onUpdate). */
+    override fun onRestored(context: Context, oldWidgetIds: IntArray, newWidgetIds: IntArray) {
+        super.onRestored(context, oldWidgetIds, newWidgetIds)
+        periods(context).move(oldWidgetIds, newWidgetIds)
+    }
+
+    private fun periods(context: Context) =
+        WidgetPeriods(context.getSharedPreferences("widget_periods", Context.MODE_PRIVATE))
 
     private fun otherPeriod(context: Context, id: Int, period: Period): PendingIntent {
         val intent = Intent(context, javaClass)
