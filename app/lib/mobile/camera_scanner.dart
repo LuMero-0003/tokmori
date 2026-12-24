@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:tokmori_core/tokmori_core.dart';
 
 import 'native.dart';
 import 'phone_camera.dart';
@@ -21,14 +20,12 @@ class CameraQrScanner implements QrScanner {
           .push(MaterialPageRoute<String>(builder: (_) => const ScannerPage()));
 }
 
-/// [text] of a scanned code when it is a PC's: the whole link, not just an
-/// id as may be typed.
+final _link = RegExp(r'^tokenmori://link\?g=[0-9a-f]{20,64}$');
+
+/// [text] of a scanned code when it is a PC's: exactly what `syncLink`
+/// makes. What is typed may differ in case and blanks, or be a bare id.
 String? scannedLink(String? text) =>
-    text != null &&
-        text.startsWith('tokenmori://') &&
-        gistIdFromLink(text) != null
-    ? text
-    : null;
+    text != null && _link.hasMatch(text) ? text : null;
 
 enum CameraTrouble { denied, deniedForGood, other }
 

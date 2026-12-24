@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori/mobile/camera_scanner.dart';
+import 'package:tokmori_core/tokmori_core.dart' show syncLink;
 
 const id = '0123456789abcdef0123456789abcdef';
 
@@ -71,7 +72,7 @@ void main() {
   }
 
   test('only the PC\'s whole link counts', () {
-    expect(scannedLink('tokenmori://link?g=$id'), isNotNull);
+    expect(scannedLink(syncLink(id)), syncLink(id));
     for (final other in [
       null,
       '',
@@ -80,6 +81,13 @@ void main() {
       'tokenmori://link?g=x',
       'tokenmori://other?g=$id',
       'WIFI:S:x;;',
+      'tokenmori://LINK/?G=$id',
+      'tokenmori://link/?g=$id',
+      'TOKENMORI://link?g=$id',
+      'tokenmori://link?g=${'A' * 32}',
+      ' tokenmori://link?g=$id',
+      'tokenmori://link?g=$id\n',
+      'tokenmori://link?g=$id&x=1',
     ]) {
       expect(scannedLink(other), isNull, reason: '$other');
     }
