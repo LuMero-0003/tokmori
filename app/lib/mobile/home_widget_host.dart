@@ -1,14 +1,17 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:home_widget/home_widget.dart';
 
 import 'phone_state.dart';
 import 'phone_widget.dart';
 
-/// Hands the widget what is on disk now and has it drawn again.
+/// Hands the widget what is on disk now and has it drawn again; without a
+/// [PhoneSync] (unlinking) it gets nothing, whatever is on disk.
 typedef HomeWidgetUpdate = Future<void> Function(
-  PhoneSync sync,
+  PhoneSync? sync,
   PhoneSettings settings,
 );
 
@@ -18,18 +21,27 @@ final homeWidgetProvider = Provider<HomeWidgetUpdate>((ref) => (_, _) async {});
 /// The key `UsageWidget.kt` reads.
 const homeWidgetModelKey = 'model';
 
-Future<void> updateHomeWidget(PhoneSync sync, PhoneSettings settings) async {
-  final link = sync.link;
+Future<void> updateHomeWidget(PhoneSync? sync, PhoneSettings settings) async {
+  // The other engine may have changed the link since.
+  await sync?.prefs.reload();
+  final link = sync?.link;
   final model = homeWidgetModel(
-    link == null ? null : sync.content(link),
+    link,
+    link == null ? const PhoneContent() : sync!.content(link),
     period: settings.widgetPeriod,
     showRemaining: settings.showRemaining,
   );
-  await HomeWidget.saveWidgetData<String>(
-    homeWidgetModelKey,
-    jsonEncode(model),
-  );
-  await HomeWidget.updateWidget(
-    qualifiedAndroidName: 'io.github.lumero.tokmori.UsageWidget',
-  );
+  try {
+    final saved = await HomeWidget.saveWidgetData<String>(
+      homeWidgetModelKey,
+      jsonEncode(model),
+    );
+    if (saved != true) debugPrint('phone: the widget model was not saved');
+    await HomeWidget.updateWidget(
+      qualifiedAndroidName: 'io.github.lumero.tokmori.UsageWidget',
+    );
+  } on PlatformException catch (e) {
+    // The widget checks the link itself: it never shows another one's.
+    debugPrint('phone: the widget was not updated (${e.code})');
+  }
 }

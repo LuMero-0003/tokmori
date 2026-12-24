@@ -8,6 +8,7 @@ import 'package:tokmori_core/tokmori_core.dart';
 import '../settings.dart'
     show WidgetPeriod, readStringPref, sharedPrefsProvider;
 import '../shared/clock_state.dart';
+import 'home_widget_host.dart';
 import 'phone_sync.dart';
 
 export 'phone_sync.dart';
@@ -162,7 +163,9 @@ class PhoneLink extends Notifier<PhoneLinkState> {
   Future<void> unlink() async {
     _attempt++;
     _running = null;
-    // The disk first: the widget reads it as soon as the state changes.
+    // The widget first: ended here, it shows nothing any more. Then the
+    // disk: the widget reads it as soon as the state changes.
+    await ref.read(homeWidgetProvider)(null, ref.read(phoneSettingsProvider));
     final done = await _sync.unlink();
     if (!ref.mounted) return;
     state = done

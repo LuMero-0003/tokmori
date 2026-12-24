@@ -166,6 +166,7 @@ void main() {
   late FakeJob job;
   var version = '0.4.0';
   PhoneContent? widgetShows;
+  void Function()? onWidget;
   var realFonts = false;
   setUpAll(() async => realFonts = await loadFonts());
   setUp(() async {
@@ -174,6 +175,7 @@ void main() {
     job = FakeJob();
     version = '0.4.0';
     widgetShows = null;
+    onWidget = null;
     // Asked for the latest release just now, except in its own tests.
     SharedPreferences.setMockInitialValues({
       phoneUpdateKey: jsonEncode({
@@ -232,11 +234,11 @@ void main() {
             qrScannerProvider.overrideWithValue(scanner),
             phoneVersionProvider.overrideWith((ref) async => version),
             phoneJobProvider.overrideWithValue(job),
-            homeWidgetProvider.overrideWithValue(
-              (sync, settings) async => widgetShows = sync.link == null
-                  ? null
-                  : sync.content(sync.link!),
-            ),
+            homeWidgetProvider.overrideWithValue((sync, settings) async {
+              final link = sync?.link;
+              widgetShows = link == null ? null : sync!.content(link);
+              onWidget?.call();
+            }),
           ],
           child: const TokmoriPhoneApp(),
         ),
@@ -822,6 +824,18 @@ void main() {
       expect(widgetShows, isNull);
     });
 
+    testWidgets('unlinking clears the widget before the link', (t) async {
+      await linked(payload());
+      github.text(payload());
+      final c = await open(t);
+      final seen = <(bool, bool)>[];
+      onWidget = () => seen.add((widgetShows == null, sync().link == null));
+      await c.read(phoneLinkProvider.notifier).unlink();
+      expect(seen.first, (true, false));
+      await t.pumpAndSettle();
+      expect(seen.last, (true, true));
+    });
+
     testWidgets('is seen to at each start', (t) async {
       await linked(payload());
       github.text(payload());
@@ -838,12 +852,13 @@ void main() {
         clock: () => now,
         updateWidget: (sync, _) async {
           updates++;
-          widgetShows = sync.content(sync.link!);
+          final link = sync!.link;
+          widgetShows = link == null ? null : sync.content(link);
         },
       );
       await run();
       expect(github.asked, isEmpty, reason: 'not linked');
-      expect(updates, 0);
+      expect(updates, 1, reason: 'the widget may still show a former link');
       await linked();
       github.text(payload());
       await run();
@@ -854,7 +869,7 @@ void main() {
       await run();
       await run();
       expect(github.asked, hasLength(3));
-      expect(updates, 4);
+      expect(updates, 5);
       expect(widgetShows!.payload, isNotNull);
     });
   });

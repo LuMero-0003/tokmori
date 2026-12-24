@@ -20,16 +20,20 @@ SyncPayload payload(List<ProviderSnapshot> snaps) =>
 
 void main() {
   Map<String, Object> model(
-    PhoneContent? content, {
+    PhoneContent content, {
     WidgetPeriod period = WidgetPeriod.fiveHour,
     bool showRemaining = false,
-  }) => homeWidgetModel(content, period: period, showRemaining: showRemaining);
+  }) => homeWidgetModel(
+    const PhoneLinkRecord('0', 7),
+    content,
+    period: period,
+    showRemaining: showRemaining,
+  );
 
   test('what there is to say without values', () {
-    String title(PhoneContent? c) =>
+    String title(PhoneContent c) =>
         (model(c)['message']! as Map)['title'] as String;
     final p = payload([claudeSnap()]);
-    expect(title(null), contains('연결해'));
     expect(
       title(PhoneContent(payload: p, problem: PhoneProblem.gone)),
       contains('끊어졌어요'),
@@ -47,6 +51,30 @@ void main() {
     expect(
       model(PhoneContent(payload: p, problem: PhoneProblem.unreadable)),
       contains('rings'),
+    );
+  });
+
+  test('is marked with its link; without one there is nothing in it', () {
+    expect(model(const PhoneContent())['generation'], 7);
+    expect(
+      model(PhoneContent(payload: payload([claudeSnap()])))['generation'],
+      7,
+    );
+    expect(
+      homeWidgetModel(
+        null,
+        PhoneContent(payload: payload([claudeSnap()])),
+        period: WidgetPeriod.fiveHour,
+        showRemaining: false,
+      ),
+      isEmpty,
+    );
+    // What UsageWidget.kt looks up in the app's preferences.
+    expect(
+      File(
+        'android/app/src/main/kotlin/io/github/lumero/tokmori/UsageWidget.kt',
+      ).readAsStringSync(),
+      contains('"flutter.$phoneLinkKey"'),
     );
   });
 

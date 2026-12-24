@@ -23,13 +23,14 @@ import android.view.View
 import android.widget.RemoteViews
 import es.antonborri.home_widget.HomeWidgetLaunchIntent
 import es.antonborri.home_widget.HomeWidgetProvider
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
 /**
  * The 4x2 widget. Shows the model that the app or its background job left
- * (lib/mobile/phone_widget.dart) as it is to be read now; starts no Flutter
- * engine and asks the network nothing.
+ * (lib/mobile/phone_widget.dart) as it is to be read now, as long as it is
+ * of the present link; starts no Flutter engine and asks the network nothing.
  */
 class UsageWidget : HomeWidgetProvider() {
     override fun onUpdate(
@@ -40,18 +41,27 @@ class UsageWidget : HomeWidgetProvider() {
     ) {
         if (appWidgetIds.isEmpty()) return
         val now = System.currentTimeMillis()
-        val saved = widgetData.getString("model", null)
+        // Not getString: it throws for a value of another type.
+        val app = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        val content = WidgetContent.of(app.all[LINK_KEY], widgetData.all["model"], ::parse)
+        if (content == WidgetContent.Unavailable) Log.w("tokenmori", "widget: unreadable model")
         for (id in appWidgetIds) {
             val options = appWidgetManager.getAppWidgetOptions(id)
-            val views = try {
-                build(context, saved?.let(::JSONObject), now, options)
-            } catch (e: JSONException) {
-                Log.w("tokenmori", "widget: unreadable model")
-                build(context, null, now, options)
-            }
-            appWidgetManager.updateAppWidget(id, views)
+            appWidgetManager.updateAppWidget(id, build(context, content, now, options))
         }
         drawAgainLater(context)
+    }
+
+    private fun parse(json: String): Map<*, *>? = try {
+        plain(JSONObject(json)) as Map<*, *>
+    } catch (_: JSONException) {
+        null
+    }
+
+    private fun plain(json: Any?): Any? = when (json) {
+        is JSONObject -> json.keys().asSequence().associateWith { plain(json.get(it)) }
+        is JSONArray -> List(json.length()) { plain(json.get(it)) }
+        else -> json
     }
 
     /** Resized: another size of Mori may fit. */
@@ -99,7 +109,7 @@ class UsageWidget : HomeWidgetProvider() {
     /** One for the phone held either way, as the widget's size differs. */
     private fun build(
         context: Context,
-        model: JSONObject?,
+        content: WidgetContent,
         now: Long,
         options: Bundle,
     ): RemoteViews {
@@ -116,30 +126,34 @@ class UsageWidget : HomeWidgetProvider() {
             AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,
         )
         return RemoteViews(
-            build(context, model, now, landscape),
-            build(context, model, now, portrait),
+            build(context, content, now, landscape),
+            build(context, content, now, portrait),
         )
     }
 
-    private fun build(context: Context, model: JSONObject?, now: Long, size: Size): RemoteViews {
+    private fun build(context: Context, content: WidgetContent, now: Long, size: Size): RemoteViews {
         val density = context.resources.displayMetrics.density
         val views = RemoteViews(context.packageName, R.layout.usage_widget)
         views.setOnClickPendingIntent(
             R.id.widget,
             HomeWidgetLaunchIntent.getActivity(context, MainActivity::class.java),
         )
-        val message = model?.optJSONObject("message")
-        if (model == null || message != null) {
+        if (content !is WidgetContent.Values) {
+            val message = when (content) {
+                is WidgetContent.Message -> content
+                WidgetContent.Unavailable -> WidgetContent.Message(
+                    context.getString(R.string.widget_unavailable),
+                    context.getString(R.string.widget_unavailable_detail),
+                )
+                else -> WidgetContent.Message(
+                    context.getString(R.string.widget_not_linked),
+                    context.getString(R.string.widget_not_linked_detail),
+                )
+            }
             views.setViewVisibility(R.id.values, View.GONE)
             views.setViewVisibility(R.id.message, View.VISIBLE)
-            views.setTextViewText(
-                R.id.message_title,
-                message?.getString("title") ?: context.getString(R.string.widget_not_linked),
-            )
-            views.setTextViewText(
-                R.id.message_detail,
-                message?.getString("detail") ?: context.getString(R.string.widget_not_linked_detail),
-            )
+            views.setTextViewText(R.id.message_title, message.title)
+            views.setTextViewText(R.id.message_detail, message.detail)
             val scale = WidgetRules.messageMoriScale(size.height, density)
             views.setViewVisibility(R.id.message_mori, if (scale > 0) View.VISIBLE else View.GONE)
             if (scale > 0) {
@@ -151,44 +165,29 @@ class UsageWidget : HomeWidgetProvider() {
 
         views.setViewVisibility(R.id.values, View.VISIBLE)
         views.setViewVisibility(R.id.message, View.GONE)
-        val uploadedAt = model.getLong("uploadedAt")
+        val uploadedAt = content.uploadedAt
         val old = WidgetRules.isOld(uploadedAt, now)
-        views.setTextViewText(R.id.period, model.getString("period"))
+        views.setTextViewText(R.id.period, content.period)
         views.setTextViewText(R.id.updated, WidgetRules.updated(uploadedAt, now))
-        val resets = model.getJSONArray("resets").let { a ->
-            List(a.length()) {
-                val r = a.getJSONObject(it)
-                WidgetRules.Reset(r.getString("name"), r.getLong("at"), r.getDouble("used"))
-            }
-        }
-        views.setTextViewText(R.id.reset, WidgetRules.nextText(resets, now))
+        views.setTextViewText(R.id.reset, WidgetRules.nextText(content.resets, now))
 
-        val rings = model.getJSONArray("rings")
-        val limits = model.getJSONArray("mood").let { a ->
-            List(a.length()) {
-                val l = a.getJSONObject(it)
-                WidgetRules.Limit(
-                    l.getDouble("used"),
-                    if (l.has("resetAt")) l.getLong("resetAt") else null,
-                )
-            }
-        }
-        val scale = WidgetRules.moriScale(size.width, size.height, rings.length(), density)
-        val mood = WidgetRules.mood(limits, uploadedAt, now)
+        val rings = content.rings
+        val scale = WidgetRules.moriScale(size.width, size.height, rings.size, density)
+        val mood = WidgetRules.mood(content.limits, uploadedAt, now)
         views.setImageViewBitmap(R.id.mori, mori(context, mood, scale, old))
         for ((i, slot) in SLOTS.withIndex()) {
-            if (i >= rings.length()) {
+            if (i >= rings.size) {
                 views.setViewVisibility(slot.root, View.GONE)
                 continue
             }
-            val ring = rings.getJSONObject(i)
-            val passed = ring.has("resetAt") && WidgetRules.passed(ring.getLong("resetAt"), now)
+            val ring = rings[i]
+            val passed = ring.resetAt != null && WidgetRules.passed(ring.resetAt, now)
             val waits = if (passed) " · ${WidgetRules.RESET_PASSED}" else ""
             views.setViewVisibility(slot.root, View.VISIBLE)
-            views.setTextViewText(slot.label, ring.getString("initial") + waits)
+            views.setTextViewText(slot.label, ring.initial + waits)
             views.setContentDescription(
                 slot.root,
-                "${ring.getString("name")} ${ring.optString("text", "값 없음")}$waits",
+                "${ring.name} ${ring.text ?: "값 없음"}$waits",
             )
             views.setImageViewBitmap(slot.day, draw(context, ring, DAY, old))
             views.setImageViewBitmap(slot.night, draw(context, ring, NIGHT, old))
@@ -219,7 +218,7 @@ class UsageWidget : HomeWidgetProvider() {
 
     private class Colors(val text: Int, val muted: Int, val track: Int)
 
-    private fun draw(context: Context, ring: JSONObject, colors: Colors, old: Boolean): Bitmap {
+    private fun draw(context: Context, ring: WidgetContent.Ring, colors: Colors, old: Boolean): Bitmap {
         val size = (RING_DP * context.resources.displayMetrics.density).toInt()
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -231,8 +230,7 @@ class UsageWidget : HomeWidgetProvider() {
             strokeWidth = stroke
             strokeCap = Paint.Cap.ROUND
         }
-        val text = ring.optString("text", "")
-        if (text.isEmpty()) {
+        if (ring.text == null) {
             // No value: dashes, never an empty 0 % ring.
             val step = (Math.PI * box.width() / 12).toFloat()
             arc.color = colors.muted
@@ -242,30 +240,31 @@ class UsageWidget : HomeWidgetProvider() {
         } else {
             arc.color = colors.track
             canvas.drawOval(box, arc)
-            val share = ring.getDouble("share")
-            if (share > 0) {
-                arc.color = when (ring.getString("level")) {
+            if (ring.share > 0) {
+                arc.color = when (ring.level) {
                     "low" -> GREEN
                     "mid" -> YELLOW
                     "high" -> RED
                     else -> STALE
                 }
-                canvas.drawArc(box, -90f, (share * 3.6).toFloat(), false, arc)
+                canvas.drawArc(box, -90f, (ring.share * 3.6).toFloat(), false, arc)
             }
         }
         val number = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (text.isEmpty() || ring.optString("level") == "stale") colors.muted else colors.text
+            color = if (ring.text == null || ring.level == "stale") colors.muted else colors.text
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
             textSize = size * 0.25f
         }
         val middle = (size - number.ascent() - number.descent()) / 2
-        canvas.drawText(text.ifEmpty { "—" }, size / 2f, middle, number)
+        canvas.drawText(ring.text ?: "—", size / 2f, middle, number)
         if (old) canvas.restore()
         return bitmap
     }
 
     private companion object {
+        /** `phoneLinkKey` in phone_sync.dart, as shared_preferences names it. */
+        const val LINK_KEY = "flutter.phone.link"
         const val REDRAW_MS = 5 * 60_000L
         const val RING_DP = 72
 

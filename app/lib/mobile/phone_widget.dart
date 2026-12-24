@@ -12,18 +12,30 @@ import 'phone_state.dart';
 /// ("3분 전", what is old, which reset is next) is left to `WidgetRules.kt`,
 /// which `widget_rules.tsv` holds to the rules here and in the core.
 ///
-/// Either `message` (a title and a detail instead of rings) or the values.
+/// Either `message` (a title and a detail instead of rings) or the values,
+/// and the `generation` of the [link] they are of: the widget shows them
+/// only while that is the link. Without a link the model says nothing else.
+/// `WidgetContent.kt` checks all of it.
 Map<String, Object> homeWidgetModel(
-  PhoneContent? content, {
+  PhoneLinkRecord? link,
+  PhoneContent content, {
+  required WidgetPeriod period,
+  required bool showRemaining,
+}) => {
+  if (link != null) ...{
+    'generation': link.generation,
+    ..._shown(content, period: period, showRemaining: showRemaining),
+  },
+};
+
+Map<String, Object> _shown(
+  PhoneContent content, {
   required WidgetPeriod period,
   required bool showRemaining,
 }) {
   Map<String, Object> message(String title, String detail) => {
     'message': {'title': title, 'detail': detail},
   };
-  if (content == null) {
-    return message('PC와 연결해 주세요', '눌러서 연결 코드를 입력하면 사용량이 보여요');
-  }
   switch (content.problem) {
     case PhoneProblem.gone:
       return message('연결이 끊어졌어요', '눌러서 다시 연결해 주세요');

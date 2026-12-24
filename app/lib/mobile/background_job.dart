@@ -68,7 +68,8 @@ void phoneJobMain() => Workmanager().executeTask((_, _) async {
 });
 
 /// Reads the Gist with what the app and earlier runs left (etag, wait,
-/// budget) and hands the result to the widget.
+/// budget) and hands the result to the widget. Unlinked, it asks nothing
+/// and only takes from the widget what an unlinking cut short left there.
 Future<void> runPhoneJob({
   required SharedPreferences prefs,
   required http.Client client,
@@ -82,7 +83,6 @@ Future<void> runPhoneJob({
     clock: clock,
   );
   final link = sync.link;
-  if (link == null) return;
-  await sync.refresh(link);
+  if (link != null) await sync.refresh(link);
   await updateWidget(sync, PhoneSettings.read(prefs));
 }
