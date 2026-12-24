@@ -81,6 +81,7 @@ Map<String, Object> _view(
       'name': id == ProviderId.claude ? providerFullName(id) : providerName(id),
       if (used != null) ...{
         'text': percentText(used, showRemaining: showRemaining),
+        'used': used,
         'share': showRemaining ? 100 - used : used,
         'level': levelFor(used, stale: snap.status != SnapshotStatus.ok).name,
         'resetAt': ?w!.resetAt?.millisecondsSinceEpoch,

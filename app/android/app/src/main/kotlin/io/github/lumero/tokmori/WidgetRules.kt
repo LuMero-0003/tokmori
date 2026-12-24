@@ -63,19 +63,45 @@ object WidgetRules {
         return maxOf(fits, if (roomForClear) clear else 1)
     }
 
+    /** What there is room for in a small widget; see [small]. */
+    class Small(val rows: Int, val moriScale: Int, val lines: Int)
+
+    /**
+     * The 2x2 widget at [width] x [height] dp: a row for each of [rings] up
+     * to three, and below them one line or two (reset, update). A Mori to
+     * make out if that costs no row, larger where there is room to spare.
+     */
+    fun small(width: Int, height: Int, rings: Int, density: Float): Small {
+        val body = height - 2 * SMALL_PADDING_Y_DP
+        fun header(scale: Int) = maxOf(scale * MORI_ART / density, HEADER_MIN_DP)
+        fun rows(scale: Int) = ((body - header(scale) - LINE_DP) / ROW_DP).toInt()
+            .coerceIn(1, rings.coerceIn(1, SMALL_ROWS))
+        val rows = rows(1)
+        val clear = ceil(MORI_CLEAR_DP * density / MORI_ART).toInt()
+        val room = minOf(
+            body - rows * EASY_ROW_DP - 2 * LINE_DP,
+            width - 2 * SMALL_PADDING_X_DP - PERIOD_DP,
+            MORI_MAX_DP,
+        )
+        val scale = maxOf(scaleFor(room, density), if (rows(clear) == rows) clear else 1)
+        val left = body - header(scale) - rows * (ROW_DP + 2)
+        return Small(rows, scale, if (left >= 2 * LINE_DP) 2 else 1)
+    }
+
     /** The same above a message; 0 when there is no room for a Mori to make out. */
-    fun messageMoriScale(height: Int, density: Float): Int {
-        val spare = height - 2 * PADDING_Y_DP - MESSAGE_DP
+    fun messageMoriScale(height: Int, density: Float, small: Boolean = false): Int {
+        val spare = height - 2 * PADDING_Y_DP - if (small) SMALL_MESSAGE_DP else MESSAGE_DP
         val scale = scaleFor(spare.coerceIn(0, MORI_MAX_DP), density)
         return if (scale * MORI_ART / density < MESSAGE_MORI_MIN_DP) 0 else scale
     }
 
     /**
      * How far down the widget the touch target of the period's label starts,
-     * in dp: around the middle of the header, which [mori] (its height) fills.
+     * in dp: around the middle of the header, which [mori] (its height) fills,
+     * [paddingY] from the top.
      */
-    fun periodTouchTop(mori: Float): Float =
-        (PADDING_Y_DP + maxOf(mori, HEADER_MIN_DP) / 2 - TOUCH_DP / 2).coerceAtLeast(0f)
+    fun periodTouchTop(mori: Float, paddingY: Int): Float =
+        (paddingY + maxOf(mori, HEADER_MIN_DP) / 2 - TOUCH_DP / 2).coerceAtLeast(0f)
 
     private fun scaleFor(dp: Int, density: Float) = (dp * density / MORI_ART).toInt()
 
@@ -88,13 +114,25 @@ object WidgetRules {
 
     // usage_widget.xml
     const val PADDING_X_DP = 14
-    private const val PADDING_Y_DP = 10
+    const val PADDING_Y_DP = 10
     private const val RING_GAP_DP = 10
     private const val HEADER_MIN_DP = 22f
     private const val TOUCH_DP = 48f
     private const val LABEL_DP = 18
     private const val MESSAGE_DP = 62
     private const val MESSAGE_MORI_MIN_DP = 16
+
+    // usage_widget_small.xml
+    const val SMALL_PADDING_X_DP = 12
+    const val SMALL_PADDING_Y_DP = 8
+    const val SMALL_ROWS = 3
+    private const val ROW_DP = 18
+    private const val EASY_ROW_DP = 24
+    private const val LINE_DP = 14
+
+    /** The label with its arrows and the gap before it. */
+    private const val PERIOD_DP = 64
+    private const val SMALL_MESSAGE_DP = 88
 
     class Reset(val name: String, val at: Long, val used: Double)
 

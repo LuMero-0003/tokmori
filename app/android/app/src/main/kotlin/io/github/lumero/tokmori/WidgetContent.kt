@@ -26,11 +26,12 @@ sealed interface WidgetContent {
 
     data class Message(val title: String, val detail: String) : WidgetContent
 
-    /** [text], [share] and [level] are null without a value. */
+    /** [text], [used] and [level] are null without a value; [share] is what is drawn. */
     data class Ring(
         val name: String,
         val text: String?,
         val share: Double,
+        val used: Double?,
         val level: String?,
         val resetAt: Long?,
     )
@@ -41,7 +42,13 @@ sealed interface WidgetContent {
         val rings: List<Ring>,
         val resets: List<WidgetRules.Reset>,
         val limits: List<WidgetRules.Limit>,
-    )
+    ) {
+        /** The [count] services with the most used, in their own order. */
+        fun fullest(count: Int): List<Ring> {
+            val kept = rings.sortedByDescending { it.used ?: -1.0 }.take(count)
+            return rings.filter { it in kept }
+        }
+    }
 
     /** [first]: the app's setting, for a widget without a choice of its own. */
     class Values(
@@ -120,13 +127,14 @@ sealed interface WidgetContent {
 
         private fun ring(json: Map<*, *>): Ring? {
             val name = json["name"].text() ?: return null
-            if ("text" !in json) return Ring(name, null, 0.0, null, null)
+            if ("text" !in json) return Ring(name, null, 0.0, null, null, null)
             val resetAt = json["resetAt"].time()
             if (resetAt == null && "resetAt" in json) return null
             return Ring(
                 name,
                 json["text"].text() ?: return null,
                 json["share"].percent() ?: return null,
+                json["used"].percent() ?: return null,
                 json["level"].text() ?: return null,
                 resetAt,
             )

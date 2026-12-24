@@ -43,9 +43,9 @@ class WidgetRulesTest {
 
     @Test
     fun thePeriodsTouchTargetIsAroundItsLabel() {
-        assertEquals(0f, WidgetRules.periodTouchTop(0f))
-        assertEquals(0f, WidgetRules.periodTouchTop(24f))
-        assertEquals(10.5f, WidgetRules.periodTouchTop(49f))
+        assertEquals(0f, WidgetRules.periodTouchTop(0f, 10))
+        assertEquals(0f, WidgetRules.periodTouchTop(24f, 10))
+        assertEquals(10.5f, WidgetRules.periodTouchTop(49f, 10))
     }
 
     @Test
@@ -54,6 +54,23 @@ class WidgetRulesTest {
         assertEquals("53분 전", WidgetRules.updatedFor(320, "53분 전 갱신"))
         assertEquals("방금", WidgetRules.updatedFor(320, "방금 갱신"))
         assertEquals("", WidgetRules.updatedFor(250, "53분 전 갱신"))
+    }
+
+    @Test
+    fun theSmallWidget() {
+        fun small(width: Int, height: Int, rings: Int, density: Float) =
+            WidgetRules.small(width, height, rings, density).let { listOf(it.rows, it.moriScale, it.lines) }
+        // A Pixel's 2x2: large Mori, both lines.
+        assertEquals(listOf(3, 4, 2), small(175, 225, 3, 2.625f))
+        assertEquals(listOf(3, 4, 2), small(175, 225, 5, 2.625f))
+        assertEquals(listOf(1, 4, 2), small(175, 225, 1, 2.625f))
+        // A 360 dp phone's (320 dpi), and the smallest.
+        assertEquals(listOf(3, 2, 2), small(150, 148, 3, 2f))
+        assertEquals(listOf(3, 2, 1), small(110, 110, 3, 2.625f))
+        // Rather a row than a large Mori.
+        assertEquals(listOf(3, 1, 1), small(110, 110, 3, 2f))
+        assertEquals(listOf(2, 1, 1), small(110, 90, 4, 2.625f))
+        assertEquals(listOf(1, 2, 1), small(40, 40, 0, 2f))
     }
 
     @Test
@@ -69,5 +86,7 @@ class WidgetRulesTest {
         assertEquals(4, WidgetRules.messageMoriScale(225, 2.625f))
         assertEquals(2, WidgetRules.messageMoriScale(110, 2.625f))
         assertEquals(0, WidgetRules.messageMoriScale(90, 2.625f))
+        assertEquals(0, WidgetRules.messageMoriScale(110, 2.625f, small = true))
+        assertEquals(4, WidgetRules.messageMoriScale(225, 2.625f, small = true))
     }
 }

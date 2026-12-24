@@ -28,11 +28,14 @@ import org.json.JSONException
 import org.json.JSONObject
 
 /**
- * The 4x2 widget. Shows the model that the app or its background job left
+ * The 4x2 widget, and most of the small one. Shows the model that the app or its background job left
  * (lib/mobile/phone_widget.dart) as it is to be read now, as long as it is
  * of the present link; starts no Flutter engine and asks the network nothing.
  */
-class UsageWidget : HomeWidgetProvider() {
+open class UsageWidget : HomeWidgetProvider() {
+    /** Rows instead of rings. */
+    protected open val small = false
+
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
@@ -134,8 +137,8 @@ class UsageWidget : HomeWidgetProvider() {
 
     private fun redraw(context: Context): PendingIntent {
         val ids = AppWidgetManager.getInstance(context)
-            .getAppWidgetIds(ComponentName(context, UsageWidget::class.java))
-        val intent = Intent(context, UsageWidget::class.java)
+            .getAppWidgetIds(ComponentName(context, javaClass))
+        val intent = Intent(context, javaClass)
             .setAction(AppWidgetManager.ACTION_APPWIDGET_UPDATE)
             .putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
         return PendingIntent.getBroadcast(
@@ -154,9 +157,10 @@ class UsageWidget : HomeWidgetProvider() {
         widget: Widget,
     ): RemoteViews {
         val options = widget.options
+        val smallest = if (small) SMALLEST_SMALL else SMALLEST
         fun size(width: String, height: String) = Size(
-            options.getInt(width).takeIf { it > 0 } ?: SMALLEST.width,
-            options.getInt(height).takeIf { it > 0 } ?: SMALLEST.height,
+            options.getInt(width).takeIf { it > 0 } ?: smallest.width,
+            options.getInt(height).takeIf { it > 0 } ?: smallest.height,
         )
         val landscape = size(
             AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH,
@@ -180,7 +184,10 @@ class UsageWidget : HomeWidgetProvider() {
         size: Size,
     ): RemoteViews {
         val density = context.resources.displayMetrics.density
-        val views = RemoteViews(context.packageName, R.layout.usage_widget)
+        val views = RemoteViews(
+            context.packageName,
+            if (small) R.layout.usage_widget_small else R.layout.usage_widget,
+        )
         views.setOnClickPendingIntent(
             R.id.widget,
             HomeWidgetLaunchIntent.getActivity(context, MainActivity::class.java),
@@ -202,7 +209,7 @@ class UsageWidget : HomeWidgetProvider() {
             views.setViewVisibility(R.id.message, View.VISIBLE)
             views.setTextViewText(R.id.message_title, message.title)
             views.setTextViewText(R.id.message_detail, message.detail)
-            val scale = WidgetRules.messageMoriScale(size.height, density)
+            val scale = WidgetRules.messageMoriScale(size.height, density, small)
             views.setViewVisibility(R.id.message_mori, if (scale > 0) View.VISIBLE else View.GONE)
             if (scale > 0) {
                 val mori = mori(context, WidgetRules.Mood.CALM, scale, old = false)
@@ -219,19 +226,20 @@ class UsageWidget : HomeWidgetProvider() {
         val uploadedAt = content.uploadedAt
         val old = WidgetRules.isOld(uploadedAt, now)
         views.setTextViewText(R.id.period, view.label)
-        val updated = WidgetRules.updated(uploadedAt, now)
-        views.setTextViewText(R.id.updated, WidgetRules.updatedFor(size.width, updated))
-        views.setTextViewText(R.id.reset, WidgetRules.nextText(view.resets, now))
-
-        val rings = view.rings
-        val scale = WidgetRules.moriScale(size.width, size.height, rings.size, density)
+        val scale = if (small) {
+            rows(context, views, view, uploadedAt, now, size)
+        } else {
+            rings(context, views, view, uploadedAt, now, size)
+        }
         val mood = WidgetRules.mood(view.limits, uploadedAt, now)
         views.setImageViewBitmap(R.id.mori, mori(context, mood, scale, old))
+        val paddingX = if (small) WidgetRules.SMALL_PADDING_X_DP else WidgetRules.PADDING_X_DP
+        val paddingY = if (small) WidgetRules.SMALL_PADDING_Y_DP else WidgetRules.PADDING_Y_DP
         val moriDp = WidgetRules.MORI_ART * scale / density
         views.setViewPadding(
             R.id.period_row,
-            ((WidgetRules.PADDING_X_DP + moriDp) * density).toInt(),
-            (WidgetRules.periodTouchTop(moriDp) * density).toInt(),
+            ((paddingX + moriDp) * density).toInt(),
+            (WidgetRules.periodTouchTop(moriDp, paddingY) * density).toInt(),
             0,
             0,
         )
@@ -241,6 +249,23 @@ class UsageWidget : HomeWidgetProvider() {
             "${view.label}, 누르면 ${content.view(period.other).label} 보기",
         )
         views.setOnClickPendingIntent(R.id.period_touch, otherPeriod(context, widget.id, period.other))
+        return views
+    }
+
+    /** The 4x2 widget's rings and texts. Returns Mori's scale. */
+    private fun rings(
+        context: Context,
+        views: RemoteViews,
+        view: WidgetContent.View,
+        uploadedAt: Long,
+        now: Long,
+        size: Size,
+    ): Int {
+        val old = WidgetRules.isOld(uploadedAt, now)
+        val updated = WidgetRules.updated(uploadedAt, now)
+        views.setTextViewText(R.id.updated, WidgetRules.updatedFor(size.width, updated))
+        views.setTextViewText(R.id.reset, WidgetRules.nextText(view.resets, now))
+        val rings = view.rings
         for ((i, slot) in SLOTS.withIndex()) {
             if (i >= rings.size) {
                 views.setViewVisibility(slot.root, View.GONE)
@@ -248,18 +273,63 @@ class UsageWidget : HomeWidgetProvider() {
             }
             val ring = rings[i]
             val passed = ring.resetAt != null && WidgetRules.passed(ring.resetAt, now)
-            val waits = if (passed) " · ${WidgetRules.RESET_PASSED}" else ""
             views.setViewVisibility(slot.root, View.VISIBLE)
             views.setTextViewText(slot.label, ring.name)
-            views.setContentDescription(
-                slot.root,
-                "${ring.name} ${ring.text ?: "값 없음"}$waits",
-            )
+            views.setContentDescription(slot.root, spoken(ring, passed))
             views.setImageViewBitmap(slot.day, draw(context, ring, DAY, old, passed))
             views.setImageViewBitmap(slot.night, draw(context, ring, NIGHT, old, passed))
         }
-        return views
+        val density = context.resources.displayMetrics.density
+        return WidgetRules.moriScale(size.width, size.height, rings.size, density)
     }
+
+    /** The 2x2 widget's rows and the lines below them. Returns Mori's scale. */
+    private fun rows(
+        context: Context,
+        views: RemoteViews,
+        view: WidgetContent.View,
+        uploadedAt: Long,
+        now: Long,
+        size: Size,
+    ): Int {
+        val old = WidgetRules.isOld(uploadedAt, now)
+        val density = context.resources.displayMetrics.density
+        val fits = WidgetRules.small(size.width, size.height, view.rings.size, density)
+        val rings = view.fullest(fits.rows)
+        for ((i, row) in ROWS.withIndex()) {
+            if (i >= rings.size) {
+                views.setViewVisibility(row.root, View.GONE)
+                continue
+            }
+            val ring = rings[i]
+            val passed = ring.resetAt != null && WidgetRules.passed(ring.resetAt, now)
+            views.setViewVisibility(row.root, View.VISIBLE)
+            views.setContentDescription(row.root, spoken(ring, passed))
+            views.setTextViewText(row.name, ring.name)
+            // The number is of before the reset: what counts is that it waits.
+            val value = if (passed) WidgetRules.RESET_PASSED_SHORT else ring.text ?: "—"
+            val muted = old || passed || ring.text == null || ring.level == "stale"
+            views.setTextViewText(row.value, value)
+            views.setTextViewText(row.mutedValue, value)
+            views.setViewVisibility(row.value, if (muted) View.GONE else View.VISIBLE)
+            views.setViewVisibility(row.mutedValue, if (muted) View.VISIBLE else View.GONE)
+            views.setImageViewBitmap(row.day, draw(context, ring, DAY, old, passed, mini = true))
+            views.setImageViewBitmap(row.night, draw(context, ring, NIGHT, old, passed, mini = true))
+        }
+        val updated = WidgetRules.updated(uploadedAt, now)
+        val reset = WidgetRules.nextText(view.resets, now)
+        val both = fits.lines == 2 && reset.isNotEmpty()
+        // Room for one: that the values are old says more than their reset.
+        val showReset = reset.isNotEmpty() && (both || !old)
+        views.setTextViewText(R.id.reset, reset)
+        views.setTextViewText(R.id.updated, updated)
+        views.setViewVisibility(R.id.reset, if (showReset) View.VISIBLE else View.GONE)
+        views.setViewVisibility(R.id.updated, if (both || !showReset) View.VISIBLE else View.GONE)
+        return fits.moriScale
+    }
+
+    private fun spoken(ring: WidgetContent.Ring, passed: Boolean) =
+        "${ring.name} ${ring.text ?: "값 없음"}" + if (passed) " · ${WidgetRules.RESET_PASSED}" else ""
 
     /**
      * The app's own sprite, [scale] pixels per art pixel: the files hold
@@ -282,11 +352,21 @@ class UsageWidget : HomeWidgetProvider() {
 
     private class Slot(val root: Int, val day: Int, val night: Int, val label: Int)
 
+    private class Row(
+        val root: Int,
+        val day: Int,
+        val night: Int,
+        val name: Int,
+        val value: Int,
+        val mutedValue: Int,
+    )
+
     private class Colors(val text: Int, val muted: Int, val track: Int)
 
     /**
      * Dim when [old] or when its reset has passed ([waits]), which it also
      * says below the number: beside the name there is no room for it.
+     * [mini]: for a row, without any text.
      */
     private fun draw(
         context: Context,
@@ -294,13 +374,15 @@ class UsageWidget : HomeWidgetProvider() {
         colors: Colors,
         old: Boolean,
         waits: Boolean,
+        mini: Boolean = false,
     ): Bitmap {
-        val size = (RING_DP * context.resources.displayMetrics.density).toInt()
+        val size = ((if (mini) MINI_RING_DP else RING_DP) * context.resources.displayMetrics.density).toInt()
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         if (old || waits) canvas.saveLayerAlpha(null, OLD_ALPHA)
-        val stroke = size * RING_SHARE * 0.1f
-        val edge = (size * (1 - RING_SHARE) + stroke) / 2
+        val outer = if (mini) size.toFloat() else size * RING_SHARE
+        val stroke = outer * if (mini) 0.17f else 0.1f
+        val edge = (size - outer + stroke) / 2
         val box = RectF(edge, edge, size - edge, size - edge)
         val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -327,6 +409,18 @@ class UsageWidget : HomeWidgetProvider() {
                 canvas.drawArc(box, -90f, (ring.share * 3.6).toFloat(), false, arc)
             }
         }
+        if (!mini) number(canvas, ring, colors, size, waits)
+        if (old || waits) canvas.restore()
+        return bitmap
+    }
+
+    private fun number(
+        canvas: Canvas,
+        ring: WidgetContent.Ring,
+        colors: Colors,
+        size: Int,
+        waits: Boolean,
+    ) {
         val number = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (ring.text == null || ring.level == "stale") colors.muted else colors.text
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -341,8 +435,6 @@ class UsageWidget : HomeWidgetProvider() {
             number.textSize = size * 0.14f
             canvas.drawText(WidgetRules.RESET_PASSED_SHORT, size / 2f, size * 0.7f, number)
         }
-        if (old || waits) canvas.restore()
-        return bitmap
     }
 
     private companion object {
@@ -353,11 +445,14 @@ class UsageWidget : HomeWidgetProvider() {
         const val REDRAW_MS = 5 * 60_000L
         const val RING_DP = 72
 
+        const val MINI_RING_DP = 28
+
         /** How much of its place a ring takes. */
         const val RING_SHARE = 0.9f
 
         /** res/xml/usage_widget_info.xml; until the launcher tells more. */
         val SMALLEST = Size(250, 110)
+        val SMALLEST_SMALL = Size(110, 110)
         const val OLD_ALPHA = 153 // 0.6, as the cards in the app
 
         // lib/shared/theme.dart
@@ -374,5 +469,15 @@ class UsageWidget : HomeWidgetProvider() {
             Slot(R.id.ring3, R.id.ring3_day, R.id.ring3_night, R.id.ring3_label),
             Slot(R.id.ring4, R.id.ring4_day, R.id.ring4_night, R.id.ring4_label),
         )
+        val ROWS = listOf(
+            Row(R.id.row1, R.id.row1_day, R.id.row1_night, R.id.row1_name, R.id.row1_value, R.id.row1_muted),
+            Row(R.id.row2, R.id.row2_day, R.id.row2_night, R.id.row2_name, R.id.row2_value, R.id.row2_muted),
+            Row(R.id.row3, R.id.row3_day, R.id.row3_night, R.id.row3_name, R.id.row3_value, R.id.row3_muted),
+        )
     }
+}
+
+/** The 2x2 widget: a row for each service, up to three. */
+class SmallUsageWidget : UsageWidget() {
+    override val small = true
 }

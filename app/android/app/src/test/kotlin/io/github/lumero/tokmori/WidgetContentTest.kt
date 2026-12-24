@@ -11,7 +11,7 @@ class WidgetContentTest {
     private val link = mapOf("id" to "a", "generation" to 4_000_000_000L)
     private val ring = mapOf(
         "name" to "Claude Code", "text" to "42%",
-        "share" to 42, "level" to "low", "resetAt" to now,
+        "share" to 42, "used" to 42, "level" to "low", "resetAt" to now,
     )
     private val five = mapOf(
         "period" to "5시간",
@@ -54,6 +54,25 @@ class WidgetContentTest {
         assertEquals(Period.FIVE_HOUR, Period.WEEKLY.other)
         for (p in Period.entries) assertEquals(p, Period.of(p.key))
         for (odd in listOf(null, 5, "", "monthly")) assertEquals(null, Period.of(odd))
+    }
+
+    @Test
+    fun theFullestWhenThereIsNoRoomForAll() {
+        fun ring(name: String, used: Double?) =
+            WidgetContent.Ring(name, used?.let { "$it" }, 0.0, used, null, null)
+        val view = WidgetContent.View(
+            "",
+            listOf(ring("a", 10.0), ring("b", null), ring("c", 90.0), ring("d", 10.0), ring("e", 0.0)),
+            emptyList(),
+            emptyList(),
+        )
+        fun shown(count: Int) = view.fullest(count).joinToString("") { it.name }
+        assertEquals("abcde", shown(5))
+        assertEquals("acde", shown(4))
+        assertEquals("acd", shown(3))
+        // Of two as full the first; always in the app's order.
+        assertEquals("ac", shown(2))
+        assertEquals("c", shown(1))
     }
 
     @Test
@@ -103,6 +122,7 @@ class WidgetContentTest {
             ringWith("share", -1),
             ringWith("share", Double.NaN),
             ringWith("share", "42"),
+            ringWith("used", 101),
             ringWith("text", 42),
             ringWith("level", null),
             ringWith("resetAt", "soon"),

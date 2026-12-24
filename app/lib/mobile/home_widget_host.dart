@@ -8,8 +8,8 @@ import 'package:home_widget/home_widget.dart';
 import 'phone_state.dart';
 import 'phone_widget.dart';
 
-/// Hands the widget what is on disk now and has it drawn again; without a
-/// [PhoneSync] (unlinking) it gets nothing, whatever is on disk.
+/// Hands the widgets what is on disk now and has them drawn again; without a
+/// [PhoneSync] (unlinking) they get nothing, whatever is on disk.
 typedef HomeWidgetUpdate = Future<void> Function(
   PhoneSync? sync,
   PhoneSettings settings,
@@ -20,6 +20,9 @@ final homeWidgetProvider = Provider<HomeWidgetUpdate>((ref) => (_, _) async {});
 
 /// The key `UsageWidget.kt` reads.
 const homeWidgetModelKey = 'model';
+
+/// The widgets there are, by their classes in `UsageWidget.kt`.
+const homeWidgets = ['UsageWidget', 'SmallUsageWidget'];
 
 Future<void> updateHomeWidget(PhoneSync? sync, PhoneSettings settings) async {
   // The other engine may have changed the link since.
@@ -37,9 +40,11 @@ Future<void> updateHomeWidget(PhoneSync? sync, PhoneSettings settings) async {
       jsonEncode(model),
     );
     if (saved != true) debugPrint('phone: the widget model was not saved');
-    await HomeWidget.updateWidget(
-      qualifiedAndroidName: 'io.github.lumero.tokmori.UsageWidget',
-    );
+    for (final widget in homeWidgets) {
+      await HomeWidget.updateWidget(
+        qualifiedAndroidName: 'io.github.lumero.tokmori.$widget',
+      );
+    }
   } on PlatformException catch (e) {
     // The widget checks the link itself: it never shows another one's.
     debugPrint('phone: the widget was not updated (${e.code})');

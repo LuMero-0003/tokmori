@@ -3,6 +3,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tokmori/mobile/home_widget_host.dart' show homeWidgets;
 import 'package:tokmori/mobile/phone_copy.dart';
 import 'package:tokmori/mobile/phone_mori.dart';
 import 'package:tokmori/mobile/phone_state.dart';
@@ -119,6 +120,7 @@ void main() {
     final left = remaining['rings']! as List;
     expect((left[0] as Map)['text'], '58%');
     expect((left[0] as Map)['share'], 58.0);
+    expect((left[0] as Map)['used'], 42.0);
     final week = view(both, WidgetPeriod.weekly);
     expect(week['period'], '주간');
     expect(week['resets'], isNot(five['resets']));
@@ -130,6 +132,16 @@ void main() {
     expect(used(remaining), used(five));
     expect(used(week), [55.0, 5.0]);
     expect((week['mood']! as List)[1], isNot(contains('resetAt')));
+  });
+
+  test('every widget there is gets drawn again', () {
+    final manifest = File('android/app/src/main/AndroidManifest.xml')
+        .readAsStringSync();
+    final receivers = RegExp(r'<receiver\s+android:name="\.(\w+)"')
+        .allMatches(manifest)
+        .map((m) => m[1]);
+    expect(homeWidgets, unorderedEquals(receivers));
+    expect(homeWidgets, hasLength(2));
   });
 
   test('the periods UsageWidget.kt knows', () {
