@@ -1,10 +1,10 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'native.dart';
+import 'phone_camera.dart';
 import 'qr_scanner.dart';
 
 /// Scans with the phone's camera; asks for the permission when the page
@@ -38,21 +38,13 @@ typedef CameraView = Widget Function({
   required Widget Function(bool permissionDenied) trouble,
 });
 
-Widget _mobileScanner({
+Widget _phoneCamera({
   required void Function(String text) onText,
   required Widget Function(bool permissionDenied) trouble,
-}) => MobileScanner(
-  onDetect: (capture) {
-    for (final code in capture.barcodes) {
-      if (code.rawValue case final text?) onText(text);
-    }
-  },
-  errorBuilder: (_, e) =>
-      trouble(e.errorCode == MobileScannerErrorCode.permissionDenied),
-);
+}) => PhoneCamera(onText: onText, trouble: trouble);
 
 class ScannerPage extends StatefulWidget {
-  const ScannerPage({super.key, this.camera = _mobileScanner});
+  const ScannerPage({super.key, this.camera = _phoneCamera});
 
   final CameraView camera;
 
