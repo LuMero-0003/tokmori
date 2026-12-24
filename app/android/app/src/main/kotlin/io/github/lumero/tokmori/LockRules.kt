@@ -38,6 +38,12 @@ object LockRules {
 
     const val LINE = 1.2f
     const val PADDING_DP = 3f
+
+    /** Of the dark edge around the rings and Mori. */
+    const val EDGE_DP = 1f
+
+    /** The same of the letters, by their size: a wider one would fill them where it is tinted. */
+    const val TEXT_EDGE = 0.038f
     private const val GAP_DP = 4f
     private const val NAME_MAX_DP = 10f
 }

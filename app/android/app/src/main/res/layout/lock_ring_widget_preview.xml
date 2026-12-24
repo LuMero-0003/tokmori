@@ -4,4 +4,5 @@
     android:layout_height="match_parent"
     android:contentDescription="@string/widget_description"
     android:scaleType="fitCenter"
-    android:src="@drawable/lock_ring_widget_preview" />
+    android:src="@drawable/lock_ring_widget_preview"
+    android:tag="keepColor" />

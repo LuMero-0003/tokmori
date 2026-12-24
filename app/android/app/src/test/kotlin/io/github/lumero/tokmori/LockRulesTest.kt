@@ -54,6 +54,9 @@ class LockRulesTest {
                 assertTrue(at, look.ring + look.name * LockRules.LINE <= height)
                 for (t in texts.take(count)) assertTrue(at, measure(t, look.text) <= look.ring - 2 * look.stroke)
                 assertTrue(at, look.text >= 8)
+                // The dark edges stay in the picture and off the next ring.
+                assertTrue(at, look.ring + 2 * LockRules.EDGE_DP <= minOf(look.place, height.toFloat()))
+                assertTrue(at, LockRules.paddingX(count) >= LockRules.EDGE_DP)
                 if (look.name > 0) for (n in names!!.take(count)) assertTrue(at, measure(n, look.name) <= look.place)
             }
         }

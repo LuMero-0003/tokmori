@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Layout
@@ -19,8 +21,10 @@ import kotlin.math.ceil
 /**
  * The pill under the clock of One UI's lock screen: a ring for each service,
  * up to three. Only for hosts that know Samsung's attributes
- * (res/values/samsung_widget_attrs.xml). One picture on nothing: the lock
- * screen draws what is behind it, and tints it as the clock.
+ * (res/values/samsung_widget_attrs.xml). One picture on nothing, white
+ * with a dark edge, to be read on any wallpaper. Its view asks One UI to keep
+ * its colours (`keepColor` in the layout); should it be tinted as the clock all
+ * the same, the edge only makes the strokes a little bolder.
  */
 open class LockUsageWidget : UsageWidget() {
     override val lockOnly = true
@@ -47,8 +51,6 @@ open class LockUsageWidget : UsageWidget() {
             R.id.widget,
             HomeWidgetLaunchIntent.getActivity(context, MainActivity::class.java),
         )
-        // The lock screen asks for one colour; it says so if not.
-        val colors = if (widget.options.getInt("semWidgetStyle") == COLORFUL) NIGHT else WHITE
         val density = context.resources.displayMetrics.density
         // Pictures go through a limited pipe, whatever the host says.
         val width = size.width.coerceIn(40, 400)
@@ -63,10 +65,10 @@ open class LockUsageWidget : UsageWidget() {
         val view = (content as? WidgetContent.Values)?.view(null)
         val shown = view?.let { LockRules.shown(it, count, now) }.orEmpty()
         val said = if (view == null || shown.isEmpty()) {
-            message(context, canvas, content, width.toFloat(), height.toFloat(), colors)
+            message(context, canvas, content, width.toFloat(), height.toFloat())
         } else {
             val old = WidgetRules.isOld(content.uploadedAt, now)
-            rings(canvas, shown, old, width.toFloat(), height.toFloat(), colors)
+            rings(canvas, shown, old, width.toFloat(), height.toFloat())
             "${view.label}, " + shown.joinToString { spoken(it.ring, it.waits) }
         }
         views.setImageViewBitmap(R.id.picture, picture)
@@ -80,7 +82,6 @@ open class LockUsageWidget : UsageWidget() {
         old: Boolean,
         width: Float,
         height: Float,
-        colors: Colors,
     ) {
         val names = shown.map { it.ring.short }.takeIf { count > 1 }
         val look = LockRules.look(width, height, shown.map { it.text }, names, measure)
@@ -94,17 +95,44 @@ open class LockUsageWidget : UsageWidget() {
             if (old || one.waits) canvas.saveLayerAlpha(null, OLD_ALPHA)
             val half = (look.ring - look.stroke) / 2
             val center = top + look.ring / 2
-            arcs(canvas, RectF(middle - half, center - half, middle + half, center + half), look.stroke, one.ring, colors)
-            text.color = if (one.ring.text == null || one.ring.level == "stale") colors.muted else colors.text
+            ring(canvas, RectF(middle - half, center - half, middle + half, center + half), look.stroke, one.ring)
+            text.color = if (one.ring.text == null || one.ring.level == "stale") WHITE.muted else WHITE.text
             text.textSize = look.text
-            canvas.drawText(one.text, middle, center - (text.ascent() + text.descent()) / 2, text)
+            val base = center - (text.ascent() + text.descent()) / 2
+            edged(text) { canvas.drawText(one.text, middle, base, text) }
             if (look.name > 0) {
-                text.color = colors.text
+                text.color = WHITE.text
                 text.textSize = look.name
-                canvas.drawText(one.ring.short, middle, top + look.ring - text.ascent() + 1, text)
+                val foot = top + look.ring - text.ascent() + 1
+                edged(text) { canvas.drawText(one.ring.short, middle, foot, text) }
             }
             if (old || one.waits) canvas.restore()
         }
+    }
+
+    /** The track, then the arc with its edge, so that its end is seen on the track. */
+    private fun ring(canvas: Canvas, box: RectF, stroke: Float, ring: WidgetContent.Ring) {
+        if (ring.text == null) {
+            // Its dashes are a third as wide (arcs).
+            arcs(canvas, box, stroke + 6 * LockRules.EDGE_DP, ring, DARK)
+        } else {
+            arcs(canvas, box, stroke, ring.copy(share = 0.0), TRACK)
+            arcs(canvas, box, stroke + 2 * LockRules.EDGE_DP, ring, DARK)
+        }
+        arcs(canvas, box, stroke, ring, WHITE)
+    }
+
+    /** [draw] with [paint], over the same as an outline. */
+    private fun edged(paint: Paint, draw: () -> Unit) {
+        val color = paint.color
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2 * LockRules.TEXT_EDGE * paint.textSize
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.color = EDGE
+        draw()
+        paint.style = Paint.Style.FILL
+        paint.color = color
+        draw()
     }
 
     /** Mori alone where the values are hidden or there is no room, else beside what is wrong. */
@@ -114,7 +142,6 @@ open class LockUsageWidget : UsageWidget() {
         content: WidgetContent,
         width: Float,
         height: Float,
-        colors: Colors,
     ): String {
         val said = when (content) {
             is WidgetContent.Message -> content.title
@@ -126,16 +153,16 @@ open class LockUsageWidget : UsageWidget() {
         val density = context.resources.displayMetrics.density
         val scale = ((if (alone) height * 0.8f else 30f) * density / WidgetRules.MORI_ART).toInt().coerceAtLeast(1)
         val art = mori(context, WidgetRules.Mood.CALM, scale, old = false)
-        val mori = if (colors.one == null) art else light(art)
-        val moriDp = mori.width / density
+        val edge = ceil(LockRules.EDGE_DP * density).toInt()
+        val moriDp = art.width / density
         val left = if (alone) (width - moriDp) / 2 else LockRules.paddingX(count)
         // Whole pixels only: this is pixel art.
         canvas.save()
         canvas.scale(1 / density, 1 / density)
         canvas.drawBitmap(
-            mori,
-            ceil(left * density),
-            ceil((height - moriDp) / 2 * density),
+            edged(light(art), edge),
+            ceil(left * density) - edge,
+            ceil((height - moriDp) / 2 * density) - edge,
             null,
         )
         canvas.restore()
@@ -144,7 +171,7 @@ open class LockUsageWidget : UsageWidget() {
         val room = width - start - LockRules.PADDING_DP
         val part = WidgetText.message(room, height - 2 * LockRules.PADDING_DP, said to 13f, "" to 1f, measure)
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = colors.text
+            color = WHITE.text
             typeface = Typeface.DEFAULT_BOLD
             textSize = 13f * part
         }
@@ -154,26 +181,50 @@ open class LockUsageWidget : UsageWidget() {
             .build()
         canvas.save()
         canvas.translate(start, (height - lines.height) / 2)
-        lines.draw(canvas)
+        edged(paint) { lines.draw(canvas) }
         canvas.restore()
         return said
     }
 
-    /** In white, the lighter the denser: a tint leaves the face to be seen. */
+    /** [art] with a dark edge of [edge] pixels around it. */
+    private fun edged(art: Bitmap, edge: Int): Bitmap {
+        val all = Bitmap.createBitmap(art.width + 2 * edge, art.height + 2 * edge, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(all)
+        val shape = art.extractAlpha()
+        canvas.saveLayerAlpha(null, Color.alpha(EDGE))
+        val dark = Paint().apply { color = Color.BLACK }
+        for (x in 0..2 * edge) for (y in 0..2 * edge) canvas.drawBitmap(shape, x.toFloat(), y.toFloat(), dark)
+        dark.xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+        canvas.drawBitmap(shape, edge.toFloat(), edge.toFloat(), dark)
+        canvas.restore()
+        canvas.drawBitmap(art, edge.toFloat(), edge.toFloat(), null)
+        return all
+    }
+
+    /** In greys, the lighter the denser: a tint leaves the face to be seen. */
     private fun light(art: Bitmap): Bitmap {
         val pixels = IntArray(art.width * art.height)
         art.getPixels(pixels, 0, art.width, 0, 0, art.width, art.height)
         for ((i, c) in pixels.withIndex()) {
             val luma = (0.3f * Color.red(c) + 0.59f * Color.green(c) + 0.11f * Color.blue(c)) / 255
-            pixels[i] = Color.argb((Color.alpha(c) * luma * luma).toInt(), 255, 255, 255)
+            val white = luma * luma
+            val dense = white + (1 - white) * FACE
+            val grey = (255 * white / dense).toInt()
+            pixels[i] = Color.argb((Color.alpha(c) * dense).toInt(), grey, grey, grey)
         }
         return Bitmap.createBitmap(pixels, art.width, art.height, Bitmap.Config.ARGB_8888)
     }
 
     private companion object {
-        /** `widgetStyle` in samsung_widget_attrs.xml. */
-        const val COLORFUL = 1
-        val WHITE = Colors(Color.WHITE, 0xCCFFFFFF.toInt(), 0x4DFFFFFF, one = Color.WHITE)
+        const val EDGE = 0xB3000000.toInt()
+
+        /** How dense the darkest of Mori is. */
+        const val FACE = 0.45f
+        val WHITE = Colors(Color.WHITE, 0xCCFFFFFF.toInt(), Color.TRANSPARENT, one = Color.WHITE)
+        val DARK = Colors(EDGE, EDGE, Color.TRANSPARENT, one = EDGE)
+
+        /** Grey: a white one is not seen on white, nor a black one on black. */
+        val TRACK = Colors(0, 0, 0x73606060)
     }
 }
 

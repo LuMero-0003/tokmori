@@ -221,6 +221,18 @@ void main() {
         contains('<samsung-appwidget-info '),
       );
     }
+    // By this word, on the image itself, One UI leaves a picture's colours.
+    for (final (layout, tagged) in [
+      ('lock_widget', 1),
+      ('lock_widget_preview', 1),
+      ('lock_ring_widget_preview', 1),
+      ('usage_widget', 0),
+      ('usage_widget_small', 0),
+    ]) {
+      final images = RegExp('<ImageView [^>]*android:tag="keepColor"')
+          .allMatches(read('$res/layout/$layout.xml'));
+      expect(images, hasLength(tagged), reason: layout);
+    }
     // Every other widget stays as it was.
     expect('samsung.appwidget'.allMatches(manifest), hasLength(2));
     final attrs = read('$res/values/samsung_widget_attrs.xml');
