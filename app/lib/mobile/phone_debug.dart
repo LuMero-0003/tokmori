@@ -1,13 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:tokmori_core/tokmori_core.dart';
 
+import '../app_config.dart' show checksumsAssetName;
+import 'phone_update.dart';
+
 /// `--dart-define=TOKMORI_FAKE_GITHUB=true` in a debug build: a pretend
 /// api.github.com, so that an emulator can show every state without a
-/// request going out. Null in every other build.
+/// request going out. Its release 9.9.9 is `fake_update.apk` in the app's
+/// temporary folder, with the checksum in `fake_update.sha256` or else its
+/// own. Null in every other build.
 http.Client? debugGitHub() =>
     kDebugMode && const bool.fromEnvironment('TOKMORI_FAKE_GITHUB')
     ? _FakeGitHub()
@@ -36,20 +42,59 @@ class _FakeGitHub extends http.BaseClient {
         );
     final path = request.url.pathSegments;
     debugPrint('fake GitHub: ${path.first}');
+    final temp = Directory.systemTemp.path;
+    final apk = File('$temp/fake_update.apk');
+    final name = androidApkName('9.9.9');
+    Future<List<int>> sums() async {
+      final other = File('$temp/fake_update.sha256');
+      final sum = other.existsSync()
+          ? other.readAsStringSync().trim()
+          : await sha256OfStream(apk.openRead());
+      return utf8.encode('$sum  $name\n');
+    }
+
     if (path.first == 'repos') {
+      if (!apk.existsSync()) return answer(404);
       return answer(200, {
         'tag_name': 'v9.9.9',
         'body': '',
         'assets': [
-          {
-            'name': 'tokenmori-9.9.9-android.apk',
-            'browser_download_url':
-                'https://github.com/${path[1]}/${path[2]}/releases/download/'
-                'v9.9.9/tokenmori-9.9.9-android.apk',
-            'size': 1,
-          },
+          for (final (name, size) in [
+            (name, apk.lengthSync()),
+            (checksumsAssetName, (await sums()).length),
+          ])
+            {
+              'name': name,
+              'browser_download_url':
+                  'https://github.com/${path[1]}/${path[2]}/releases/download/'
+                  'v9.9.9/$name',
+              'size': size,
+            },
         ],
       });
+    }
+    if (request.url.host == 'github.com') {
+      return http.StreamedResponse(
+        const Stream.empty(),
+        302,
+        headers: {
+          'location':
+              'https://release-assets.githubusercontent.com/${path.last}',
+        },
+      );
+    }
+    if (request.url.host == 'release-assets.githubusercontent.com') {
+      if (path.last == checksumsAssetName) {
+        return http.StreamedResponse(Stream.value(await sums()), 200);
+      }
+      // Slow enough to see.
+      return http.StreamedResponse(
+        apk.openRead().asyncMap((chunk) async {
+          await Future<void>.delayed(const Duration(milliseconds: 3));
+          return chunk;
+        }),
+        200,
+      );
     }
     final kind = _answers.keys.where((k) => path.last == k * 32).firstOrNull;
     if (kind == '5') return answer(429);

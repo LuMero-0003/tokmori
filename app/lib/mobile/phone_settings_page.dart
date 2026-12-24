@@ -6,6 +6,7 @@ import '../settings.dart' show WidgetPeriod;
 import '../shared/theme.dart';
 import '../shared/usage_period.dart';
 import 'phone_state.dart';
+import 'update_section.dart';
 
 class PhoneSettingsPage extends ConsumerWidget {
   const PhoneSettingsPage({super.key});
@@ -159,6 +160,7 @@ class PhoneSettingsPage extends ConsumerWidget {
                 ],
               ),
             ),
+            section('업데이트', const PhoneUpdateSection()),
             section(
               'PC 연결',
               Column(

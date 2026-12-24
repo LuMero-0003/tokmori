@@ -21,6 +21,7 @@ void main() {
   const permissions = [
     'android.permission.INTERNET',
     'android.permission.CAMERA',
+    'android.permission.REQUEST_INSTALL_PACKAGES',
     'android.permission.FOREGROUND_SERVICE',
     'android.permission.WAKE_LOCK',
     'android.permission.ACCESS_NETWORK_STATE',

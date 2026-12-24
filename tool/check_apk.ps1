@@ -26,6 +26,8 @@ $signer = 'a4e9690cdaa9e28f9c6e10d0a5c85b21e95f8fd0778512db93b9b003e9b1bc61'
 $permissions = @(
     'android.permission.INTERNET',
     'android.permission.CAMERA',
+    # The app's own update, which Android asks the user about
+    'android.permission.REQUEST_INSTALL_PACKAGES',
     # WorkManager's own (the background job)
     'android.permission.ACCESS_NETWORK_STATE',
     'android.permission.WAKE_LOCK',

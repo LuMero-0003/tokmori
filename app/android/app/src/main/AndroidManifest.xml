@@ -3,6 +3,8 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- Only for scanning the PC's QR code; it can be typed instead. -->
     <uses-permission android:name="android.permission.CAMERA"/>
+    <!-- Only for an update the user asked for; Android asks again. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- The workmanager plugin asks for these; the background job neither
          notifies nor runs as a foreground service. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" tools:node="remove"/>

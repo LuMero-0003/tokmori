@@ -16,6 +16,25 @@ Future<bool> canAskForCamera() async =>
 Future<void> openAppSettings() =>
     _channel.invokeMethod<void>('openAppSettings');
 
+/// Whether Android lets this app open its installer.
+Future<bool> mayInstallApps() async =>
+    await _channel.invokeMethod<bool>('mayInstallApps') ?? false;
+
+/// Opens the setting for that; [mayInstallApps] once the user is back.
+Future<bool> askToInstallApps() async =>
+    await _channel.invokeMethod<bool>('askToInstallApps') ?? false;
+
+/// Where to put a downloaded APK: the one place [installUpdate] takes it
+/// from, empty now.
+Future<String> newUpdateFile() async =>
+    (await _channel.invokeMethod<String>('newUpdateFile'))!;
+
+/// Has Android install the file at [newUpdateFile], if it is a newer
+/// version of this very app, signed the same, and named [version]. Says how
+/// it went (`UpdateInstaller.kt`).
+Future<String> installUpdate(String version) async =>
+    (await _channel.invokeMethod<String>('installUpdate', version))!;
+
 /// This app's latest release on GitHub, in the browser.
 Future<void> openReleasePage() =>
     _channel.invokeMethod<void>('openReleasePage');

@@ -665,11 +665,6 @@ UpdateButtonKind updateButtonFor(UpdateStatus s, {String? offered}) =>
         offered != null ? UpdateButtonKind.install : UpdateButtonKind.check,
     };
 
-/// The line under the version: [text] to show, [key] that changes only
-/// when the meaning does (the line fades then, not on every percent or
-/// minute), and whether it reports a [problem].
-typedef UpdateStatusLine = ({String text, String key, bool problem});
-
 UpdateStatusLine updateStatusLine(
   UpdateStatus s, {
   String? offered,

@@ -1,23 +1,21 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
-import '../app_config.dart';
 import '../shared/clock_state.dart';
 import '../shared/motion.dart';
 import '../shared/provider_card.dart';
 import '../shared/provider_meta.dart';
 import '../shared/refresh_glyph.dart';
 import '../shared/theme.dart';
-import 'native.dart';
 import 'phone_copy.dart';
 import 'phone_mori.dart';
 import 'phone_settings_page.dart';
 import 'phone_state.dart';
 import 'phone_update.dart';
+import 'update_section.dart';
 
 /// The services' cards in one column, as the PC last uploaded them.
 class PhoneDashboard extends ConsumerStatefulWidget {
@@ -52,7 +50,7 @@ class _PhoneDashboardState extends ConsumerState<PhoneDashboard> {
       child: PhoneMori(key: _mori),
     );
     final children = <Widget>[
-      if (update != null) _UpdateNotice(update),
+      if (update.available != null) const _UpdateNotice(),
       if (gone || payload == null) mori,
       if (gone)
         _Message(
@@ -262,48 +260,42 @@ class _Updated extends StatelessWidget {
   }
 }
 
-/// A newer app is on GitHub; the user downloads and installs it there.
-class _UpdateNotice extends StatelessWidget {
-  const _UpdateNotice(this.version);
-
-  final String version;
+/// A newer app is there: a tap updates, as the settings' button does.
+class _UpdateNotice extends ConsumerWidget {
+  const _UpdateNotice();
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    button: true,
-    child: InkWell(
-      borderRadius: BorderRadius.circular(12),
-      onTap: () => _open(context),
-      child: _Banner(
-        StatusCopy(
-          '새 버전이 있어요 ($version)',
-          '눌러서 GitHub에서 받아 주세요',
-          Icons.system_update_rounded,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(phoneUpdateProvider);
+    final progress = s.progress;
+    return Semantics(
+      button: true,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: s.busy ? null : () => unawaited(startPhoneUpdate(context, ref)),
+        child: _Banner(
+          StatusCopy(
+            '새 버전이 있어요 (${s.available})',
+            progress != null
+                ? '받는 중 ${(progress * 100).round()}%'
+                : s.phase == PhoneUpdatePhase.installing || s.problem != null
+                ? phoneUpdateLine(s, ref.watch(nowProvider)).text
+                : '눌러서 업데이트해 주세요',
+            Icons.system_update_rounded,
+          ),
+          below: const ReleasePageLink(),
         ),
       ),
-    ),
-  );
-
-  Future<void> _open(BuildContext context) async {
-    try {
-      await openReleasePage();
-    } on PlatformException {
-      // No browser on the phone.
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('브라우저를 열지 못했어요. github.com/$githubOwner/$githubRepo'),
-        ),
-      );
-    }
+    );
   }
 }
 
 /// A problem above cards that stay.
 class _Banner extends StatelessWidget {
-  const _Banner(this.copy);
+  const _Banner(this.copy, {this.below});
 
   final StatusCopy copy;
+  final Widget? below;
 
   @override
   Widget build(BuildContext context) {
@@ -343,6 +335,7 @@ class _Banner extends StatelessWidget {
                         color: palette.text,
                       ),
                     ),
+                    ?below,
                   ],
                 ),
               ),

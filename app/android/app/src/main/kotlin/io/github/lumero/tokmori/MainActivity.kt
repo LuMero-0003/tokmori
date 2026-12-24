@@ -1,6 +1,7 @@
 package io.github.lumero.tokmori
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -10,11 +11,17 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private lateinit var updates: UpdateInstaller
+
+    /** Waits for the user to be back from the installing permission. */
+    private var installQuestion: MethodChannel.Result? = null
+
     /** Those that wait for the answer to the camera question. */
     private val cameraQuestions = mutableListOf<MethodChannel.Result>()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        updates = UpdateInstaller(this)
         flutterEngine.platformViewsController.registry.registerViewFactory(
             "tokmori/camera",
             ScannerView.Factory(this, flutterEngine.dartExecutor.binaryMessenger),
@@ -36,6 +43,10 @@ class MainActivity : FlutterActivity() {
                         )
                         result.success(null)
                     }
+                    "mayInstallApps" -> result.success(updates.mayInstall())
+                    "askToInstallApps" -> askToInstall(result)
+                    "newUpdateFile" -> updates.newFile(result::success)
+                    "installUpdate" -> updates.install(call.arguments as String, result::success)
                     // No address is taken from Dart, let alone from the network.
                     "openReleasePage" -> {
                         startActivity(
@@ -49,6 +60,42 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updates.onResume()
+    }
+
+    override fun onPause() {
+        updates.onPause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        updates.onDestroy()
+        super.onDestroy()
+    }
+
+    private fun askToInstall(result: MethodChannel.Result) {
+        if (updates.mayInstall()) return result.success(true)
+        installQuestion?.success(false)
+        installQuestion = result
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(updates.permissionPage(), INSTALL_QUESTION)
+        } catch (_: ActivityNotFoundException) {
+            installQuestion = null
+            result.error("no_page", null, null)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != INSTALL_QUESTION) return
+        installQuestion?.success(updates.mayInstall())
+        installQuestion = null
     }
 
     private fun mayUseCamera() =
@@ -77,5 +124,6 @@ class MainActivity : FlutterActivity() {
 
     private companion object {
         const val CAMERA_QUESTION = 1
+        const val INSTALL_QUESTION = 2
     }
 }

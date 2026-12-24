@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -34,6 +35,7 @@ import 'package:tokmori/shared/usage_ring.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
 import 'support/fixtures.dart';
+import 'support/temp_tree.dart';
 
 const gistId = '0123456789abcdef0123456789abcdef';
 
@@ -43,6 +45,10 @@ class FakeGitHub {
 
   /// The answer to the question for the latest release.
   http.Response? release;
+
+  /// The files of the release by name, behind a redirect to [fileHost].
+  final files = <String, List<int>>{};
+  var fileHost = 'release-assets.githubusercontent.com';
   FutureOr<http.Response> Function(http.Request r) answer = (_) =>
       http.Response('', 404);
 
@@ -50,6 +56,20 @@ class FakeGitHub {
     asked.add(r);
     if (r.url.path.startsWith('/repos/')) {
       return release ?? http.Response('', 500);
+    }
+    if (r.url.host == 'github.com') {
+      final name = r.url.pathSegments.last;
+      return http.Response(
+        '',
+        302,
+        headers: {'location': 'https://$fileHost/$name?sig=x'},
+      );
+    }
+    if (r.url.host == fileHost) {
+      final file = files[r.url.pathSegments.last];
+      return file == null
+          ? http.Response('', 404)
+          : http.Response.bytes(file, 200);
     }
     return answer(r);
   });
@@ -307,6 +327,8 @@ void main() {
       github.text(payload());
       await open(t);
       await t.tap(find.byTooltip('설정'));
+      await t.pumpAndSettle();
+      await t.ensureVisible(find.text('연결 해제'));
       await t.pumpAndSettle();
       await t.tap(find.text('연결 해제'));
       await t.pumpAndSettle();
@@ -719,22 +741,52 @@ void main() {
   });
 
   group('a newer app', () {
-    void release(String tag, {String? apk}) => github.release = http.Response(
-      jsonEncode({
-        'tag_name': tag,
-        'assets': [
-          for (final name in ['tokenmori-0.5.0-windows-x64.zip', ?apk])
-            {
-              'name': name,
-              'browser_download_url':
-                  'https://github.com/LuMero-0003/tokmori/releases/download/'
-                  '$tag/$name',
-              'size': 5,
-            },
-        ],
-      }),
-      200,
-    );
+    const apkName = 'tokenmori-0.5.0-android.apk';
+    final apkBytes = List.generate(5000, (i) => i % 251);
+
+    /// The release [tag] with the phone app [apk], if any, whose [digest] is
+    /// in the list of checksums, if there is a list.
+    void release(
+      String tag, {
+      String? apk = apkName,
+      bool sums = true,
+      String? digest,
+    }) {
+      github.files
+        ..clear()
+        ..['tokenmori-0.5.0-windows-x64.zip'] = [1, 2, 3];
+      if (apk != null) github.files[apk] = apkBytes;
+      if (sums) {
+        github.files['SHA256SUMS.txt'] = utf8.encode(
+          '${'a' * 64}  tokenmori-0.5.0-windows-x64.zip\n'
+          '${digest ?? sha256.convert(apkBytes)}  $apk\n',
+        );
+      }
+      github.release = http.Response(
+        jsonEncode({
+          'tag_name': tag,
+          'assets': [
+            for (final f in github.files.entries)
+              {
+                'name': f.key,
+                'browser_download_url':
+                    'https://github.com/LuMero-0003/tokmori/releases/download/'
+                    '$tag/${f.key}',
+                'size': f.value.length,
+              },
+          ],
+        }),
+        200,
+      );
+    }
+
+    // Android's side.
+    late List<String> native;
+    late File file;
+    late bool allowed;
+    late bool allowedAfterwards;
+    late Future<String> Function() installer;
+    List<int>? handedOver;
     Iterable<http.BaseRequest> checks() =>
         github.asked.where((r) => r.url.path.startsWith('/repos/'));
 
@@ -742,34 +794,71 @@ void main() {
       await prefs.remove(phoneUpdateKey);
       await linked(payload());
       github.text(payload());
-    });
-
-    testWidgets('is told of, once a day asked for, and opens the page', (
-      t,
-    ) async {
-      final native = <String>[];
+      native = [];
+      allowed = allowedAfterwards = true;
+      installer = () async => 'aborted';
+      handedOver = null;
+      final folder = Directory.systemTemp.createTempSync('tokmori_apk');
+      addTearDown(() => deleteTempTree(folder));
+      file = File('${folder.path}${Platform.pathSeparator}update.apk');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       const channel = MethodChannel('tokmori/phone');
-      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
-        c,
-      ) async {
-        native.add('${c.method} ${c.arguments}');
+      messenger.setMockMethodCallHandler(channel, (c) async {
+        native.add([c.method, ?c.arguments].join(' '));
+        switch (c.method) {
+          case 'mayInstallApps':
+            return allowed;
+          case 'askToInstallApps':
+            return allowed = allowedAfterwards;
+          case 'newUpdateFile':
+            return file.path;
+          case 'installUpdate':
+            handedOver = file.readAsBytesSync();
+            return installer();
+        }
         return null;
       });
-      addTearDown(
-        () => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          channel,
-          null,
-        ),
-      );
-      release('v0.5.0', apk: 'tokenmori-0.5.0-android.apk');
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    });
+
+    Future<ProviderContainer> openSettings(WidgetTester t) async {
+      final c = await open(t);
+      await t.tap(find.byTooltip('설정'));
+      await t.pumpAndSettle();
+      return c;
+    }
+
+    /// The end of a download's stream is a real event, which the fake time
+    /// of a widget test does not bring about.
+    Future<void> settle(WidgetTester t) async {
+      final c = ProviderScope.containerOf(t.element(find.byType(MaterialApp)));
+      for (var i = 0; i < 50; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+        if (!c.read(phoneUpdateProvider).busy) break;
+        await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+      await t.pumpAndSettle();
+    }
+
+    Future<void> press(WidgetTester t, String label) async {
+      await t.ensureVisible(find.text(label));
+      await t.pumpAndSettle();
+      await t.tap(find.text(label));
+      await settle(t);
+    }
+
+    testWidgets('is told of, once a day asked for', (t) async {
+      release('v0.5.0');
       await open(t);
       expect(
         checks().single.url.toString(),
         'https://api.github.com/repos/LuMero-0003/tokmori/releases/latest',
       );
       expect(find.text('새 버전이 있어요 (0.5.0)'), findsOneWidget);
-      await t.tap(find.text('새 버전이 있어요 (0.5.0)'));
-      expect(native, ['openReleasePage null']);
+      expect(native, isEmpty);
+      await t.tap(find.text('GitHub에서 보기'));
+      expect(native, ['openReleasePage']);
       // The next start of the day knows it without asking.
       await t.pumpWidget(const SizedBox());
       now = now.add(const Duration(hours: 23));
@@ -785,8 +874,203 @@ void main() {
       expect(checks(), hasLength(2));
     });
 
-    testWidgets('a release without the phone app is none', (t) async {
+    testWidgets('the notice downloads, checks and installs it', (t) async {
       release('v0.5.0');
+      await open(t);
+      await press(t, '새 버전이 있어요 (0.5.0)');
+      expect(native, [
+        'mayInstallApps',
+        'newUpdateFile',
+        'installUpdate 0.5.0',
+      ]);
+      expect(handedOver, apkBytes);
+      expect(file.existsSync(), isFalse);
+      expect(find.text('설치를 취소했어요'), findsOneWidget);
+    });
+
+    testWidgets('one of an earlier run is looked up again first', (t) async {
+      await prefs.setString(
+        phoneUpdateKey,
+        jsonEncode({
+          'checkedAt': now.toIso8601String(),
+          'answeredAt': now.toIso8601String(),
+          'latest': '0.5.0',
+        }),
+      );
+      await open(t);
+      expect(checks(), isEmpty);
+      github.release = http.Response('', 500);
+      await press(t, '새 버전이 있어요 (0.5.0)');
+      expect(find.text('업데이트 서버에 문제가 있어 확인하지 못했어요'), findsOneWidget);
+      expect(native, ['mayInstallApps']);
+      release('v0.5.0');
+      await press(t, '새 버전이 있어요 (0.5.0)');
+      expect(checks(), hasLength(2));
+      expect(native.last, 'installUpdate 0.5.0');
+    });
+
+    testWidgets('the settings check when asked, whatever the day', (t) async {
+      release('v0.4.0', apk: 'tokenmori-0.4.0-android.apk');
+      await openSettings(t);
+      expect(checks(), hasLength(1));
+      expect(find.text('현재 버전 0.4.0'), findsOneWidget);
+      expect(find.text('최신 버전이에요 · 방금 확인'), findsOneWidget);
+      expect(find.text('GitHub에서 보기'), findsNothing);
+      now = now.add(const Duration(minutes: 5));
+      github.release = http.Response('', 500);
+      await press(t, '업데이트 확인');
+      await t.pump(const Duration(minutes: 1));
+      expect(checks(), hasLength(2));
+      expect(
+        find.text('업데이트 서버에 문제가 있어 확인하지 못했어요 · 마지막 확인 5분 전'),
+        findsOneWidget,
+      );
+      release('v0.5.0');
+      await press(t, '업데이트 확인');
+      expect(find.text('새 버전이 있어요 (0.5.0)'), findsOneWidget);
+      expect(find.text('업데이트 하기'), findsOneWidget);
+      expect(find.text('업데이트 확인'), findsNothing);
+      await press(t, 'GitHub에서 보기');
+      expect(native, ['openReleasePage']);
+    });
+
+    testWidgets('a check asked for waits out a rate limit and the budget', (
+      t,
+    ) async {
+      github.release = http.Response('', 429, headers: {'retry-after': '600'});
+      await openSettings(t);
+      now = now.add(const Duration(minutes: 9));
+      await press(t, '업데이트 확인');
+      expect(checks(), hasLength(1));
+      expect(find.text('확인 요청이 잠시 제한돼 확인하지 못했어요'), findsOneWidget);
+      release('v0.4.0', apk: 'tokenmori-0.4.0-android.apk');
+      now = now.add(const Duration(minutes: 1));
+      var before = 1;
+      for (var i = 0; i < 100; i++) {
+        await press(t, '업데이트 확인');
+        if (checks().length == before) break;
+        before = checks().length;
+      }
+      expect(before, inInclusiveRange(2, 60));
+      expect(find.textContaining('확인 요청이 잠시 제한돼'), findsOneWidget);
+    });
+
+    testWidgets('shows how far the download is, then the installation', (
+      t,
+    ) async {
+      release('v0.5.0');
+      final done = Completer<String>();
+      installer = () => done.future;
+      final c = await openSettings(t);
+      final seen = <int>{};
+      c.listen(phoneUpdateProvider, (_, s) {
+        if (s.progress case final p?) seen.add((p * 100).round());
+      });
+      await t.ensureVisible(find.text('업데이트 하기'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('업데이트 하기'));
+      for (var i = 0; i < 20; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+        await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+      expect(seen, containsAll([0, 100]));
+      expect(find.text('설치 중'), findsOneWidget);
+      expect(find.text('설치가 끝나면 앱이 닫혀요. 다시 열어 주세요'), findsOneWidget);
+      done.complete('aborted');
+      await t.pumpAndSettle();
+      expect(find.text('설치를 취소했어요'), findsOneWidget);
+      expect(find.text('업데이트 하기'), findsOneWidget);
+    });
+
+    testWidgets('a wrong checksum: not handed over, and deleted', (t) async {
+      release('v0.5.0', digest: 'b' * 64);
+      await openSettings(t);
+      await press(t, '업데이트 하기');
+      expect(find.text('업데이트 파일 검증에 실패해서 설치를 취소했어요'), findsOneWidget);
+      expect(native, ['mayInstallApps', 'newUpdateFile']);
+      expect(file.existsSync(), isFalse);
+    });
+
+    testWidgets('a redirect to another host: nothing is asked there', (
+      t,
+    ) async {
+      release('v0.5.0');
+      github.fileHost = 'example.com';
+      await openSettings(t);
+      await press(t, '업데이트 하기');
+      expect(find.text('허용되지 않은 주소로 연결돼서 업데이트를 취소했어요'), findsOneWidget);
+      expect(github.asked.where((r) => r.url.host == 'example.com'), isEmpty);
+      expect(native, ['mayInstallApps', 'newUpdateFile']);
+    });
+
+    testWidgets('one without checksums is not offered yet', (t) async {
+      release('v0.5.0', sums: false);
+      await openSettings(t);
+      expect(find.text('새 버전 파일이 아직 준비되지 않아 확인하지 못했어요'), findsOneWidget);
+      expect(find.text('업데이트 하기'), findsNothing);
+    });
+
+    testWidgets('without leave to install: explains, asks, goes on', (t) async {
+      release('v0.5.0');
+      allowed = false;
+      await openSettings(t);
+      await press(t, '업데이트 하기');
+      expect(find.text('설치를 허용해 주세요'), findsOneWidget);
+      await press(t, '취소');
+      expect(native, ['mayInstallApps']);
+      expect(find.text('업데이트 하기'), findsOneWidget);
+      // Came back without it.
+      allowedAfterwards = false;
+      await press(t, '업데이트 하기');
+      await press(t, '설정 열기');
+      expect(find.text('이 앱의 설치를 허용해야 업데이트할 수 있어요'), findsOneWidget);
+      expect(native, isNot(contains('newUpdateFile')));
+      allowedAfterwards = true;
+      native.clear();
+      await press(t, '업데이트 하기');
+      await press(t, '설정 열기');
+      expect(native, [
+        'mayInstallApps',
+        'askToInstallApps',
+        'newUpdateFile',
+        'installUpdate 0.5.0',
+      ]);
+    });
+
+    for (final (word, text) in [
+      ('signer', '받은 파일의 서명이 이 앱과 달라서 취소했어요'),
+      ('package', '받은 파일이 토큰모리가 아니라서 취소했어요'),
+      ('version', '받은 파일의 버전이 릴리스와 달라서 취소했어요'),
+      ('unreadable', '받은 파일이 설치 파일이 아니라서 취소했어요'),
+      ('blocked', '휴대폰이 설치를 막았어요. 보안 설정을 확인해 주세요'),
+      ('storage', '저장 공간이 부족해서 설치하지 못했어요'),
+      ('failed', '설치하지 못했어요'),
+    ]) {
+      testWidgets('not installed ($word): says why', (t) async {
+        release('v0.5.0');
+        installer = () async => word;
+        await openSettings(t);
+        await press(t, '업데이트 하기');
+        expect(find.text(text), findsOneWidget);
+        expect(file.existsSync(), isFalse);
+      });
+    }
+
+    testWidgets('the section fits a small phone with large text', (t) async {
+      release('v0.5.0');
+      await open(t, size: const Size(360, 640), textScale: 2);
+      await t.tap(find.byTooltip('설정'));
+      await t.pumpAndSettle();
+      await t.scrollUntilVisible(find.text('업데이트 하기'), 200);
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      await press(t, '업데이트 하기');
+      expect(t.takeException(), isNull);
+      expect(find.text('설치를 취소했어요'), findsOneWidget);
+    });
+
+    testWidgets('a release without the phone app is none', (t) async {
+      release('v0.5.0', apk: null);
       await open(t);
       expect(checks(), hasLength(1));
       expect(find.textContaining('새 버전'), findsNothing);

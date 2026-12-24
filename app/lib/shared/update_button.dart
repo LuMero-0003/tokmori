@@ -37,6 +37,11 @@ String checkedAgo(DateTime at, DateTime now) {
   return '${ago.inDays}일 전';
 }
 
+/// The line under the version: [text] to show, [key] that changes only
+/// when the meaning does (the line fades then, not on every percent or
+/// minute), and whether it reports a [problem].
+typedef UpdateStatusLine = ({String text, String key, bool problem});
+
 /// The update button of the settings: its label cross-fades and its width
 /// eases to the new one; nothing moves while it rests.
 class UpdateButton extends StatefulWidget {
