@@ -1,12 +1,72 @@
 package io.github.lumero.tokmori
 
+import com.google.gson.JsonElement
+import com.google.gson.JsonParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The parser is Android's; here the "parsed" JSON is given. */
+/** The parser is Android's; here the "parsed" JSON is given, or Gson's. */
 class WidgetContentTest {
+    /** As `UsageWidget.parse` does with Android's. */
+    private fun parse(json: String): Map<*, *>? = plain(JsonParser.parseString(json)) as? Map<*, *>
+
+    private fun plain(json: JsonElement): Any? = when {
+        json.isJsonObject -> json.asJsonObject.entrySet().associate { it.key to plain(it.value) }
+        json.isJsonArray -> json.asJsonArray.map(::plain)
+        json.isJsonNull -> null
+        json.asJsonPrimitive.isBoolean -> json.asBoolean
+        json.asJsonPrimitive.isString -> json.asString
+        else -> json.asString.toLongOrNull() ?: json.asDouble
+    }
+
+    /** widget_models.tsv is what the app writes (test/phone_widget_test.dart). */
+    @Test
+    fun theTextTheAppWrites() {
+        val said = javaClass.getResource("/widget_models.tsv")!!.readText().trim().lines().associate {
+            val (what, link, model) = it.trimEnd('\r').split('\t')
+            what to WidgetContent.of(link, model, ::parse)
+        }
+        val v = said["values"] as WidgetContent.Values
+        assertEquals(Period.WEEKLY, v.first)
+        val five = v.view(Period.FIVE_HOUR)
+        assertEquals("5시간", five.label)
+        assertEquals(listOf("Claude Code", "Codex", "Gemini", "OpenCode"), five.rings.map { it.name })
+        assertEquals("42%", five.rings[0].text)
+        assertEquals(42.0, five.rings[0].used!!, 0.0)
+        assertEquals("low", five.rings[0].level)
+        assertTrue(five.resets.isNotEmpty() && five.limits.isNotEmpty())
+        assertEquals("주간", v.view(Period.WEEKLY).label)
+        assertEquals("아직 받은 값이 없어요", (said["nothing yet"] as WidgetContent.Message).title)
+        assertEquals("연결이 끊어졌어요", (said["gone"] as WidgetContent.Message).title)
+        assertEquals(WidgetContent.Unlinked, said["another link"])
+        assertEquals(4, said.size)
+    }
+
+    /** Review 0.4.1 #8. */
+    @Test
+    fun bracketsInATextAreNoDepth() {
+        // Closing ones do not make room for more opening ones.
+        val deep = """{"a":"]]]]]]]]","b":[[[[[[1]]]]]]}"""
+        assertFalse(WidgetContent.bounded(deep))
+        assertEquals(WidgetContent.Unavailable, WidgetContent.of("{}", deep) { if (it == "{}") link else parse(it) })
+        assertFalse(WidgetContent.bounded("""{"a":"\\\"]]]]]]","b":[[[[[[1]]]]]]}"""))
+        assertFalse(WidgetContent.bounded("""]]]]]][[[[[[[[[["""))
+        // Opening ones within a text are only that.
+        val odd = """{"generation":4000000000,"message":{"title":"[[[[[[ \"{{{{ \\","detail":"]}'"}}"""
+        assertTrue(WidgetContent.bounded(odd))
+        assertEquals(
+            WidgetContent.Message("[[[[[[ \"{{{{ \\", "]}'"),
+            WidgetContent.of("{}", odd) { if (it == "{}") link else parse(it) },
+        )
+        // Android's parser takes more than JSON; that is not read as a text here.
+        for (lenient in listOf("""{'"':[[[[[[1]]]]]]}""", """{"a":1/*"*/}""", "{\"a\":1#\"\n}", """{"a"=1}""")) {
+            assertFalse(lenient, WidgetContent.bounded(lenient))
+        }
+        assertFalse(WidgetContent.bounded("""{"a":"b"""))
+    }
+
     private val now = 1_800_000_000_000L
     private val link = mapOf("id" to "a", "generation" to 4_000_000_000L)
     private val ring = mapOf(

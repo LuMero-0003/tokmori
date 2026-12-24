@@ -1,5 +1,6 @@
 // The home-screen widget's model, and the test vectors that hold its
 // Kotlin rules (WidgetRules.kt) to the app's.
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -137,6 +138,34 @@ void main() {
     expect(used(remaining), used(five));
     expect(used(week), [55.0, 5.0]);
     expect((week['mood']! as List)[1], isNot(contains('resetAt')));
+  });
+
+  test('widget_models.tsv is what is written here', () {
+    final snaps = payload([
+      claudeSnap(fiveHour: 42),
+      codexSnap(),
+      agySnap(),
+      ocSnap(),
+    ]);
+    final link = jsonEncode({'id': '0', 'generation': 7});
+    final lines = [
+      for (final (what, link, json) in [
+        (
+          'values',
+          link,
+          model(PhoneContent(payload: snaps), period: WidgetPeriod.weekly),
+        ),
+        ('nothing yet', link, model(const PhoneContent())),
+        ('gone', link, model(const PhoneContent(problem: PhoneProblem.gone))),
+        (
+          'another link',
+          jsonEncode({'id': '0', 'generation': 8}),
+          model(PhoneContent(payload: snaps)),
+        ),
+      ])
+        '$what\t$link\t${jsonEncode(json)}',
+    ];
+    _expectVectors('widget_models.tsv', lines);
   });
 
   test('every widget there is gets drawn again', () {
@@ -326,16 +355,20 @@ void main() {
         ].join('\t'),
       );
     }
-    final file = File('android/app/src/test/resources/widget_rules.tsv');
-    if (Platform.environment['TOKMORI_WRITE_VECTORS'] == '1') {
-      file.writeAsStringSync('${lines.join('\n')}\n');
-    }
-    expect(
-      file.readAsStringSync().replaceAll('\r\n', '\n').trim().split('\n'),
-      lines,
-      reason:
-          'A rule changed: run this test with TOKMORI_WRITE_VECTORS=1, then '
-          'gradlew :app:testDebugUnitTest, and change WidgetRules.kt to match',
-    );
+    _expectVectors('widget_rules.tsv', lines);
   });
+}
+
+void _expectVectors(String name, List<String> lines) {
+  final file = File('android/app/src/test/resources/$name');
+  if (Platform.environment['TOKMORI_WRITE_VECTORS'] == '1') {
+    file.writeAsStringSync('${lines.join('\n')}\n');
+  }
+  expect(
+    file.readAsStringSync().replaceAll('\r\n', '\n').trim().split('\n'),
+    lines,
+    reason:
+        'A rule changed: run this test with TOKMORI_WRITE_VECTORS=1, then '
+        'gradlew :app:testDebugUnitTest, and change the Kotlin to match',
+  );
 }

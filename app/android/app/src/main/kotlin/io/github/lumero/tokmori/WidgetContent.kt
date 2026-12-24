@@ -96,17 +96,32 @@ sealed interface WidgetContent {
         private fun read(saved: Any?, parse: (String) -> Map<*, *>?): Map<*, *>? =
             (saved as? String)?.takeIf(::bounded)?.let(parse)
 
-        /** Not too long or too deeply nested to be parsed. */
+        /**
+         * Not too long or too deeply nested to be parsed. Brackets within a
+         * text do not count; what only Android's parser takes for JSON (other
+         * quotes, comments) is refused, as texts would be told wrongly then.
+         */
         fun bounded(json: String): Boolean {
             if (json.length > MAX_CHARS) return false
             var depth = 0
-            // Brackets within a text count too: ours has none.
+            var text = false
+            var escaped = false
             for (c in json) {
-                if (c == '{' || c == '[') depth++
-                if (c == '}' || c == ']') depth--
-                if (depth > MAX_DEPTH) return false
+                if (text) {
+                    if (escaped) escaped = false
+                    else if (c == '\\') escaped = true
+                    else if (c == '"') text = false
+                    continue
+                }
+                when (c) {
+                    '"' -> text = true
+                    '{', '[' -> if (++depth > MAX_DEPTH) return false
+                    '}', ']' -> if (--depth < 0) return false
+                    ':', ',', '+', '-', '.', ' ', '\t', '\r', '\n' -> {}
+                    else -> if (c !in '0'..'9' && c !in 'a'..'z' && c !in 'A'..'Z') return false
+                }
             }
-            return true
+            return !text && depth == 0
         }
 
         private fun message(json: Map<*, *>): Message? {

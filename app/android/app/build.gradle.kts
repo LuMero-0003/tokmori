@@ -103,4 +103,6 @@ dependencies {
     implementation("androidx.camera:camera-view:1.6.2")
     implementation("com.google.zxing:core:3.5.4")
     testImplementation("junit:junit:4.13.2")
+    // Reads real JSON where Android's own parser is only a stub.
+    testImplementation("com.google.code.gson:gson:2.11.0")
 }
