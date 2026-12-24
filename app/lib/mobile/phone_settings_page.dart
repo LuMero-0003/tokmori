@@ -113,6 +113,53 @@ class PhoneSettingsPage extends ConsumerWidget {
               ),
             ),
             section(
+              '잠금화면 위젯',
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // The whole row is one target.
+                  MergeSemantics(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => notifier.update(
+                        (s) =>
+                            s.copyWith(hideOnLockScreen: !s.hideOnLockScreen),
+                      ),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 48),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '잠금화면에서 사용량 숨기기',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  color: palette.text,
+                                ),
+                              ),
+                            ),
+                            Switch(
+                              value: s.hideOnLockScreen,
+                              onChanged: (v) => notifier.update(
+                                (s) => s.copyWith(hideOnLockScreen: v),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '잠금화면에 놓은 위젯에는 모리만 보여요. 위젯이 잠금화면에 '
+                    '있다고 휴대폰이 알려 주지 않으면 숨길 수 없으니, 켠 뒤 '
+                    '잠금화면을 확인해 주세요.',
+                    style: noteStyle,
+                  ),
+                ],
+              ),
+            ),
+            section(
               'PC 연결',
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

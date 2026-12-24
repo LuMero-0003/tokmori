@@ -1,15 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <style name="WidgetTheme" parent="">
+        <item name="widgetText">@color/widget_text</item>
+        <item name="widgetMuted">@color/widget_muted</item>
+        <item name="widgetPill">@color/widget_pill</item>
+        <item name="widgetShadow">@android:color/transparent</item>
+        <item name="widgetDay">@integer/widget_day</item>
+        <item name="widgetNight">@integer/widget_night</item>
+    </style>
+    <!-- The dark theme's colours; with a shadow, should the lock screen
+         leave our background out. -->
+    <style name="WidgetTheme.Lock">
+        <item name="widgetText">#F5E9DC</item>
+        <item name="widgetMuted">#CDBBAA</item>
+        <item name="widgetPill">#463A31</item>
+        <item name="widgetShadow">#B3000000</item>
+        <item name="widgetDay">@integer/widget_gone</item>
+        <item name="widgetNight">@integer/widget_visible</item>
+    </style>
     <style name="WidgetText">
-        <item name="android:textColor">@color/widget_text</item>
+        <item name="android:textColor">?attr/widgetText</item>
         <item name="android:textSize">12sp</item>
         <item name="android:textStyle">bold</item>
         <item name="android:maxLines">1</item>
         <item name="android:ellipsize">end</item>
         <item name="android:includeFontPadding">false</item>
+        <item name="android:shadowColor">?attr/widgetShadow</item>
+        <item name="android:shadowRadius">3</item>
     </style>
     <style name="WidgetText.Muted">
-        <item name="android:textColor">@color/widget_muted</item>
+        <item name="android:textColor">?attr/widgetMuted</item>
         <item name="android:textStyle">normal</item>
     </style>
     <style name="WidgetText.Period">
@@ -25,9 +45,9 @@
     <!-- The rings are pictures in both themes' colours; the home screen
          picks one when its theme changes, without asking the app. -->
     <style name="WidgetDay">
-        <item name="android:visibility">visible</item>
+        <item name="android:visibility">?attr/widgetDay</item>
     </style>
     <style name="WidgetNight">
-        <item name="android:visibility">gone</item>
+        <item name="android:visibility">?attr/widgetNight</item>
     </style>
 </resources>

@@ -3,6 +3,7 @@ package io.github.lumero.tokmori
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -157,6 +158,9 @@ open class UsageWidget : HomeWidgetProvider() {
         widget: Widget,
     ): RemoteViews {
         val options = widget.options
+        val lock = options.getInt(AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY) ==
+            AppWidgetProviderInfo.WIDGET_CATEGORY_KEYGUARD
+        val shown = content.on(lock)
         val smallest = if (small) SMALLEST_SMALL else SMALLEST
         fun size(width: String, height: String) = Size(
             options.getInt(width).takeIf { it > 0 } ?: smallest.width,
@@ -171,8 +175,8 @@ open class UsageWidget : HomeWidgetProvider() {
             AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,
         )
         return RemoteViews(
-            build(context, content, now, widget, landscape),
-            build(context, content, now, widget, portrait),
+            build(context, shown, now, widget, lock, landscape),
+            build(context, shown, now, widget, lock, portrait),
         )
     }
 
@@ -181,12 +185,18 @@ open class UsageWidget : HomeWidgetProvider() {
         content: WidgetContent,
         now: Long,
         widget: Widget,
+        lock: Boolean,
         size: Size,
     ): RemoteViews {
         val density = context.resources.displayMetrics.density
         val views = RemoteViews(
             context.packageName,
-            if (small) R.layout.usage_widget_small else R.layout.usage_widget,
+            when {
+                lock && small -> R.layout.usage_widget_small_lock
+                lock -> R.layout.usage_widget_lock
+                small -> R.layout.usage_widget_small
+                else -> R.layout.usage_widget
+            },
         )
         views.setOnClickPendingIntent(
             R.id.widget,
@@ -199,6 +209,10 @@ open class UsageWidget : HomeWidgetProvider() {
                     context.getString(R.string.widget_unavailable),
                     context.getString(R.string.widget_unavailable_detail),
                 )
+                WidgetContent.Hidden -> WidgetContent.Message(
+                    context.getString(R.string.widget_hidden),
+                    "",
+                )
                 else -> WidgetContent.Message(
                     context.getString(R.string.widget_not_linked),
                     context.getString(R.string.widget_not_linked_detail),
@@ -209,6 +223,10 @@ open class UsageWidget : HomeWidgetProvider() {
             views.setViewVisibility(R.id.message, View.VISIBLE)
             views.setTextViewText(R.id.message_title, message.title)
             views.setTextViewText(R.id.message_detail, message.detail)
+            views.setViewVisibility(
+                R.id.message_detail,
+                if (message.detail.isEmpty()) View.GONE else View.VISIBLE,
+            )
             val scale = WidgetRules.messageMoriScale(size.height, density, small)
             views.setViewVisibility(R.id.message_mori, if (scale > 0) View.VISIBLE else View.GONE)
             if (scale > 0) {

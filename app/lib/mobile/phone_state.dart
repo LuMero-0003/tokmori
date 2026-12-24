@@ -23,6 +23,7 @@ class PhoneSettings {
     this.themeMode = ThemeMode.system,
     this.showRemaining = false,
     this.widgetPeriod = WidgetPeriod.fiveHour,
+    this.hideOnLockScreen = false,
   });
 
   final ThemeMode themeMode;
@@ -31,14 +32,19 @@ class PhoneSettings {
   /// Which limits a widget shows until its own label is tapped.
   final WidgetPeriod widgetPeriod;
 
+  /// A widget on the lock screen shows no usage.
+  final bool hideOnLockScreen;
+
   PhoneSettings copyWith({
     ThemeMode? themeMode,
     bool? showRemaining,
     WidgetPeriod? widgetPeriod,
+    bool? hideOnLockScreen,
   }) => PhoneSettings(
     themeMode: themeMode ?? this.themeMode,
     showRemaining: showRemaining ?? this.showRemaining,
     widgetPeriod: widgetPeriod ?? this.widgetPeriod,
+    hideOnLockScreen: hideOnLockScreen ?? this.hideOnLockScreen,
   );
 
   static PhoneSettings read(SharedPreferences prefs) {
@@ -56,6 +62,7 @@ class PhoneSettings {
       widgetPeriod:
           WidgetPeriod.values.asNameMap()[json['widgetPeriod']] ??
           WidgetPeriod.fiveHour,
+      hideOnLockScreen: json['hideOnLockScreen'] == true,
     );
   }
 
@@ -65,6 +72,7 @@ class PhoneSettings {
       'themeMode': themeMode.name,
       'showRemaining': showRemaining,
       'widgetPeriod': widgetPeriod.name,
+      'hideOnLockScreen': hideOnLockScreen,
     }),
   );
 }

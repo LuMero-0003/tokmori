@@ -24,7 +24,7 @@ import 'package:tokmori/mobile/phone_mori.dart';
 import 'package:tokmori/mobile/phone_state.dart';
 import 'package:tokmori/mobile/phone_update.dart';
 import 'package:tokmori/mobile/qr_scanner.dart';
-import 'package:tokmori/settings.dart' show sharedPrefsProvider;
+import 'package:tokmori/settings.dart' show WidgetPeriod, sharedPrefsProvider;
 import 'package:tokmori/shared/bubble_tail.dart';
 import 'package:tokmori/shared/clock_state.dart';
 import 'package:tokmori/shared/mori.dart';
@@ -1356,6 +1356,30 @@ void main() {
       final saved = PhoneSettings.read(prefs);
       expect(saved.themeMode, ThemeMode.dark);
       expect(saved.showRemaining, isTrue);
+    });
+
+    testWidgets('the widgets: the period to start with, and no usage on the '
+        'lock screen', (t) async {
+      await linked(payload());
+      github.text(payload());
+      await open(t);
+      await t.tap(find.byTooltip('설정'));
+      await t.pumpAndSettle();
+      expect(PhoneSettings.read(prefs).hideOnLockScreen, isFalse);
+      var drawn = 0;
+      onWidget = () => drawn++;
+      await t.tap(find.text('주간'));
+      await t.pumpAndSettle();
+      expect(PhoneSettings.read(prefs).widgetPeriod, WidgetPeriod.weekly);
+      final hide = find.text('잠금화면에서 사용량 숨기기');
+      await t.ensureVisible(hide);
+      await t.tap(hide);
+      await t.pumpAndSettle();
+      expect(PhoneSettings.read(prefs).hideOnLockScreen, isTrue);
+      expect(drawn, 2);
+      await t.tap(find.byType(Switch));
+      await t.pumpAndSettle();
+      expect(PhoneSettings.read(prefs).hideOnLockScreen, isFalse);
     });
 
     test('unreadable settings are the defaults', () async {

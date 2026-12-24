@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- android:visibility as numbers, for a theme to hold: 0 visible, 2 gone. -->
+<resources>
+    <integer name="widget_visible">0</integer>
+    <integer name="widget_gone">2</integer>
+    <integer name="widget_day">0</integer>
+    <integer name="widget_night">2</integer>
+</resources>

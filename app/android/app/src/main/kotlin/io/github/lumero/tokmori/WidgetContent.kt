@@ -24,6 +24,13 @@ sealed interface WidgetContent {
     /** There is a model, but not one that can be shown. */
     data object Unavailable : WidgetContent
 
+    /** On the lock screen, where the app's setting hides the values. */
+    data object Hidden : WidgetContent
+
+    /** What of it a widget there shows; [lockScreen]: its host is that. */
+    fun on(lockScreen: Boolean): WidgetContent =
+        if (lockScreen && this is Values && hideOnLockScreen) Hidden else this
+
     data class Message(val title: String, val detail: String) : WidgetContent
 
     /** [text], [used] and [level] are null without a value; [share] is what is drawn. */
@@ -54,6 +61,7 @@ sealed interface WidgetContent {
     class Values(
         val uploadedAt: Long,
         val first: Period,
+        val hideOnLockScreen: Boolean,
         private val views: Map<Period, View>,
     ) : WidgetContent {
         fun view(chosen: Period?): View = views.getValue(chosen ?: first)
@@ -101,6 +109,7 @@ sealed interface WidgetContent {
             return Values(
                 uploadedAt = json["uploadedAt"].time() ?: return null,
                 first = Period.of(json["first"]) ?: return null,
+                hideOnLockScreen = json["hideOnLockScreen"] as? Boolean ?: return null,
                 views = Period.entries.associateWith {
                     (periods[it.key] as? Map<*, *>)?.let(::view) ?: return null
                 },

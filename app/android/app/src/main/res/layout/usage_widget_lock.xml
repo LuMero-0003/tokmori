@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The same on the lock screen: light on dark in both themes, over any wallpaper. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_background_lock"
+    android:theme="@style/WidgetTheme.Lock">
+
+    <include layout="@layout/usage_widget_content" />
+</FrameLayout>

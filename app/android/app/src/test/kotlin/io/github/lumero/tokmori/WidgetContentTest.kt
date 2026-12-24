@@ -24,6 +24,7 @@ class WidgetContentTest {
         "generation" to 4_000_000_000L,
         "uploadedAt" to now,
         "first" to "fiveHour",
+        "hideOnLockScreen" to false,
         "periods" to mapOf("fiveHour" to five, "weekly" to week),
     )
 
@@ -54,6 +55,19 @@ class WidgetContentTest {
         assertEquals(Period.FIVE_HOUR, Period.WEEKLY.other)
         for (p in Period.entries) assertEquals(p, Period.of(p.key))
         for (odd in listOf(null, 5, "", "monthly")) assertEquals(null, Period.of(odd))
+    }
+
+    @Test
+    fun nothingOfTheValuesOnTheLockScreenWhenHidden() {
+        val shown = of(link, model)
+        assertEquals(shown, shown.on(lockScreen = true))
+        val hidden = of(link, model + ("hideOnLockScreen" to true))
+        assertEquals(hidden, hidden.on(lockScreen = false))
+        assertEquals(WidgetContent.Hidden, hidden.on(lockScreen = true))
+        // What is no usage stays.
+        for (c in listOf(WidgetContent.Unlinked, WidgetContent.Unavailable, WidgetContent.Message("a", "b"))) {
+            assertEquals(c, c.on(lockScreen = true))
+        }
     }
 
     @Test
@@ -105,6 +119,8 @@ class WidgetContentTest {
             "uploadedAt" to 1.5,
             "first" to "monthly",
             "first" to null,
+            "hideOnLockScreen" to null,
+            "hideOnLockScreen" to 1,
             "periods" to null,
             "periods" to mapOf("fiveHour" to five),
             "periods" to mapOf("fiveHour" to five, "weekly" to 5),

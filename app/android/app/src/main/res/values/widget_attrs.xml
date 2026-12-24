@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the widgets' two themes (widget_styles.xml) differ in. -->
+<resources>
+    <attr name="widgetText" format="color" />
+    <attr name="widgetMuted" format="color" />
+    <attr name="widgetPill" format="color" />
+    <attr name="widgetShadow" format="color" />
+    <attr name="widgetDay" format="integer" />
+    <attr name="widgetNight" format="integer" />
+</resources>

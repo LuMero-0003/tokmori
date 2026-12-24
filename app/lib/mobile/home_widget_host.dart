@@ -33,6 +33,7 @@ Future<void> updateHomeWidget(PhoneSync? sync, PhoneSettings settings) async {
     link == null ? const PhoneContent() : sync!.content(link),
     period: settings.widgetPeriod,
     showRemaining: settings.showRemaining,
+    hideOnLockScreen: settings.hideOnLockScreen,
   );
   try {
     final saved = await HomeWidget.saveWidgetData<String>(
