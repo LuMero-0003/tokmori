@@ -18,6 +18,7 @@ export 'src/plan_rules.dart';
 export 'src/snapshot_cache.dart';
 export 'src/sync_payload.dart';
 export 'src/update_check.dart';
+export 'src/upload_policy.dart';
 export 'src/usage_poller.dart';
 export 'src/stats/line_reader.dart' show ScanCancelled;
 export 'src/stats/log_parsers.dart';
