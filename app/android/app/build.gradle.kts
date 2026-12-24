@@ -13,12 +13,27 @@ val key = Properties().apply {
     if (keyFile.exists()) keyFile.inputStream().use { load(it) }
 }
 
-// Never signed with another key instead: a phone takes no update signed
+// Why there is no signing with it; never says what the file holds.
+val keyProblem = if (!keyFile.exists()) {
+    "android/key.properties is missing"
+} else {
+    listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+        .firstOrNull { key.getProperty(it).isNullOrBlank() }
+        ?.let { "android/key.properties has no $it" }
+        ?: if (file(key.getProperty("storeFile")).isFile) null else "the key store of android/key.properties is not there"
+}
+
+// Every task that makes, signs or installs a release package. None goes out
+// unsigned or signed with another key: a phone takes no update signed
 // differently from the app it has.
+val releasePackaging = Regex(
+    "(assemble|install|package|bundle|sign|validateSigning)Release(Bundle|UniversalApk)?" +
+        "|(makeApkFromBundle|extractApks|extractApksFromBundle|zipApks)ForRelease",
+)
 gradle.taskGraph.whenReady {
-    val release = allTasks.any { it.project == project && it.name in setOf("assembleRelease", "bundleRelease") }
-    if (release && !keyFile.exists()) {
-        throw GradleException("A release build needs the signing key: android/key.properties is missing.")
+    val release = allTasks.any { it.project == project && releasePackaging.matches(it.name) }
+    if (release && keyProblem != null) {
+        throw GradleException("A release build needs the signing key: $keyProblem.")
     }
 }
 
@@ -47,7 +62,7 @@ android {
     }
 
     signingConfigs {
-        if (keyFile.exists()) {
+        if (keyProblem == null) {
             create("release") {
                 storeFile = file(key.getProperty("storeFile"))
                 storePassword = key.getProperty("storePassword")
