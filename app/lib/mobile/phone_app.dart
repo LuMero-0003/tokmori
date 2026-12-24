@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../shared/clock_state.dart';
 import '../shared/theme.dart';
+import 'background_job.dart';
 import 'home_widget_host.dart';
 import 'link_page.dart';
 import 'phone_dashboard.dart';
@@ -26,7 +27,14 @@ class _TokmoriPhoneAppState extends ConsumerState<TokmoriPhoneApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _refreshIfDue());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (ref.read(phoneLinkProvider).link != null) {
+        unawaited(ref.read(phoneJobProvider).start());
+      }
+      _updateWidget();
+      _refreshIfDue();
+    });
   }
 
   @override
@@ -58,6 +66,10 @@ class _TokmoriPhoneAppState extends ConsumerState<TokmoriPhoneApp>
     ref.listen(nowProvider, (_, _) => _refreshIfDue());
     ref.listen(phoneLinkProvider, (_, s) {
       if (!s.busy) _updateWidget();
+    });
+    ref.listen(phoneLinkProvider.select((s) => s.link != null), (_, linked) {
+      final job = ref.read(phoneJobProvider);
+      unawaited(linked ? job.start() : job.stop());
     });
     ref.listen(phoneSettingsProvider, (_, _) => _updateWidget());
     final linked = ref.watch(phoneLinkProvider.select((s) => s.link != null));

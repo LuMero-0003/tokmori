@@ -162,8 +162,9 @@ class PhoneLink extends Notifier<PhoneLinkState> {
   Future<void> unlink() async {
     _attempt++;
     _running = null;
-    state = const PhoneLinkState();
+    // The disk first: the widget reads it as soon as the state changes.
     await _sync.unlink();
+    if (ref.mounted) state = const PhoneLinkState();
   }
 
   /// Takes up what the background job stored, then asks when the last

@@ -13,6 +13,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tokmori/mobile/background_job.dart';
+import 'package:tokmori/mobile/home_widget_host.dart';
 import 'package:tokmori/mobile/link_page.dart';
 import 'package:tokmori/mobile/phone_app.dart';
 import 'package:tokmori/mobile/phone_copy.dart';
@@ -64,6 +66,14 @@ class FakeGitHub {
   void offline() => answer = (_) => throw http.ClientException('offline');
 }
 
+class FakeJob implements PhoneJob {
+  final calls = <String>[];
+  @override
+  Future<void> start() async => calls.add('start');
+  @override
+  Future<void> stop() async => calls.add('stop');
+}
+
 class FakeScanner implements QrScanner {
   FakeScanner(this.result);
   final String? result;
@@ -110,11 +120,15 @@ void main() {
   late FakeGitHub github;
   late SharedPreferences prefs;
   late DateTime now;
+  late FakeJob job;
+  PhoneContent? widgetShows;
   var realFonts = false;
   setUpAll(() async => realFonts = await loadFonts());
   setUp(() async {
     github = FakeGitHub();
     now = fixedNow;
+    job = FakeJob();
+    widgetShows = null;
     SharedPreferences.setMockInitialValues({});
     prefs = await SharedPreferences.getInstance();
   });
@@ -165,6 +179,12 @@ void main() {
             httpClientProvider.overrideWithValue(github.client),
             clockProvider.overrideWithValue(() => now),
             qrScannerProvider.overrideWithValue(scanner),
+            phoneJobProvider.overrideWithValue(job),
+            homeWidgetProvider.overrideWithValue(
+              (sync, settings) async => widgetShows = sync.link == null
+                  ? null
+                  : sync.content(sync.link!),
+            ),
           ],
           child: const TokmoriPhoneApp(),
         ),
@@ -489,6 +509,65 @@ void main() {
       expect(await asked({}), isNull);
       expect(await asked({'payload': '{{{'}), isNull);
       expect(await asked({'payload': payload(), 'generation': 8}), isNull);
+    });
+  });
+
+  group('background job', () {
+    testWidgets('runs while linked, and the widget follows the app', (t) async {
+      github.text(payload());
+      final c = await open(t);
+      expect(job.calls, isEmpty);
+      await c.read(phoneLinkProvider.notifier).link(gistId);
+      await t.pumpAndSettle();
+      expect(job.calls, ['start']);
+      expect(widgetShows!.payload!.encode(), payload());
+      await c.read(phoneLinkProvider.notifier).refresh();
+      await t.pumpAndSettle();
+      expect(job.calls, ['start']);
+      github.status(404);
+      await c.read(phoneLinkProvider.notifier).refresh();
+      await t.pumpAndSettle();
+      expect(widgetShows!.problem, PhoneProblem.gone);
+      await c.read(phoneLinkProvider.notifier).unlink();
+      await t.pumpAndSettle();
+      expect(job.calls, ['start', 'stop']);
+      expect(widgetShows, isNull);
+    });
+
+    testWidgets('is seen to at each start', (t) async {
+      await linked(payload());
+      github.text(payload());
+      await open(t);
+      expect(job.calls, ['start']);
+      expect(widgetShows, isNotNull);
+    });
+
+    test('one run: etag and wait are shared, the widget is told', () async {
+      var updates = 0;
+      Future<void> run() => runPhoneJob(
+        prefs: prefs,
+        client: github.client,
+        clock: () => now,
+        updateWidget: (sync, _) async {
+          updates++;
+          widgetShows = sync.content(sync.link!);
+        },
+      );
+      await run();
+      expect(github.asked, isEmpty, reason: 'not linked');
+      expect(updates, 0);
+      await linked();
+      github.text(payload());
+      await run();
+      expect(widgetShows!.payload, isNotNull);
+      await run();
+      expect(github.asked.last.headers['If-None-Match'], '"1"');
+      github.status(429, headers: {'retry-after': '600'});
+      await run();
+      await run();
+      expect(github.asked, hasLength(3));
+      expect(updates, 4);
+      expect(widgetShows!.payload, isNotNull);
     });
   });
 
