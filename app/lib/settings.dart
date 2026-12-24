@@ -87,6 +87,13 @@ class Settings {
   /// The widget shows the 5-hour or the weekly limits.
   final WidgetPeriod widgetPeriod;
 
+  /// The Gist the phone reads (see `MobileLink`); null while not linked.
+  /// Never part of the diagnostics or a log.
+  final String? mobileGistId;
+
+  /// Settings' "모바일 연결" section is unfolded.
+  final bool mobileLinkExpanded;
+
   const Settings({
     this.pollMinutes = 5,
     this.thresholds = const [80, 95],
@@ -116,6 +123,8 @@ class Settings {
     this.deepseekHintDismissed = false,
     this.diagnosticsExpanded = false,
     this.widgetPeriod = WidgetPeriod.fiveHour,
+    this.mobileGistId,
+    this.mobileLinkExpanded = false,
   });
 
   Settings copyWith({
@@ -143,6 +152,8 @@ class Settings {
     bool? deepseekHintDismissed,
     bool? diagnosticsExpanded,
     WidgetPeriod? widgetPeriod,
+    Object? mobileGistId = _unset,
+    bool? mobileLinkExpanded,
   }) => Settings(
     pollMinutes: pollMinutes ?? this.pollMinutes,
     thresholds: thresholds ?? this.thresholds,
@@ -170,6 +181,10 @@ class Settings {
     deepseekHintDismissed: deepseekHintDismissed ?? this.deepseekHintDismissed,
     diagnosticsExpanded: diagnosticsExpanded ?? this.diagnosticsExpanded,
     widgetPeriod: widgetPeriod ?? this.widgetPeriod,
+    mobileGistId: identical(mobileGistId, _unset)
+        ? this.mobileGistId
+        : mobileGistId as String?,
+    mobileLinkExpanded: mobileLinkExpanded ?? this.mobileLinkExpanded,
   );
 
   /// Providers to show, in the fixed display order.
@@ -203,6 +218,8 @@ class Settings {
     'deepseekHintDismissed': deepseekHintDismissed,
     'diagnosticsExpanded': diagnosticsExpanded,
     'widgetPeriod': widgetPeriod.name,
+    if (mobileGistId != null) 'mobileGistId': mobileGistId,
+    'mobileLinkExpanded': mobileLinkExpanded,
   };
 
   factory Settings.fromJson(Map<String, dynamic> json) {
@@ -246,6 +263,7 @@ class Settings {
       layoutBounds.remove(layoutBounds.keys.first);
     }
     final skipped = json['skippedVersion'];
+    final gist = json['mobileGistId'];
     final consent = flag(json['deepseekConsent'], d.deepseekConsent);
     // DeepSeek's key is never read without consent.
     if (!consent) enabled.remove(ProviderId.deepseek);
@@ -297,6 +315,11 @@ class Settings {
         json['widgetPeriod'],
         d.widgetPeriod,
       ),
+      mobileGistId: gist is String && isGistId(gist) ? gist : null,
+      mobileLinkExpanded: flag(
+        json['mobileLinkExpanded'],
+        d.mobileLinkExpanded,
+      ),
     );
   }
 
@@ -327,7 +350,9 @@ class Settings {
       other.deepseekConsent == deepseekConsent &&
       other.deepseekHintDismissed == deepseekHintDismissed &&
       other.diagnosticsExpanded == diagnosticsExpanded &&
-      other.widgetPeriod == widgetPeriod;
+      other.widgetPeriod == widgetPeriod &&
+      other.mobileGistId == mobileGistId &&
+      other.mobileLinkExpanded == mobileLinkExpanded;
 
   @override
   int get hashCode => Object.hash(
@@ -356,7 +381,13 @@ class Settings {
     statsEnabled,
     providersChecked,
     deepseekConsent,
-    Object.hash(deepseekHintDismissed, diagnosticsExpanded, widgetPeriod),
+    Object.hash(
+      deepseekHintDismissed,
+      diagnosticsExpanded,
+      widgetPeriod,
+      mobileGistId,
+      mobileLinkExpanded,
+    ),
   );
 }
 

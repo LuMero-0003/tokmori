@@ -10,6 +10,7 @@ import '../app_state.dart';
 import '../settings.dart';
 import 'deepseek_ui.dart';
 import 'diagnostics_section.dart';
+import 'mobile_link_section.dart';
 import 'opencode_ui.dart';
 import 'secret_store.dart';
 import '../shared/fold_section.dart';
@@ -407,7 +408,17 @@ class SettingsPage extends ConsumerWidget {
             ),
             ?extra,
           ]),
-          // Folded by default; while folded nothing of it is built.
+          // Both folded by default; while folded nothing of them is built.
+          card(
+            FoldSection(
+              title: '모바일 연결',
+              titleStyle: titleStyle,
+              expanded: s.mobileLinkExpanded,
+              onChanged: (v) =>
+                  change((s) => s.copyWith(mobileLinkExpanded: v)),
+              builder: (_) => const MobileLinkSection(),
+            ),
+          ),
           card(
             FoldSection(
               title: '진단',

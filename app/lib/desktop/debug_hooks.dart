@@ -154,6 +154,26 @@ http.Client debugSampleHttpClient() => MockClient((request) async {
   throw http.ClientException('sample data: nothing is sent', request.url);
 });
 
+/// See [debugSampleDir]: a pretend `gh` that always works and starts
+/// nothing; the address it gives is no real Gist's.
+GistClient debugSampleGistClient() => GistClient(
+  run:
+      (
+        executable,
+        args, {
+        timeout = Duration.zero,
+        environment,
+        stdin,
+        workingDirectory,
+        stopWhen,
+        keepVariable,
+      }) async => ProcessOutput(
+        exitCode: 0,
+        stdout: args.contains('POST') ? '0' * 32 : '',
+        stderr: '',
+      ),
+);
+
 /// See [debugSampleDir]: one fake per service, in [ProviderId] order.
 List<UsageCollector> debugSampleCollectors() => [
   for (final id in ProviderId.values)

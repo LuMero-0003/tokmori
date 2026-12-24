@@ -33,6 +33,8 @@ void main() {
     expect(s.statsEnabled, isTrue);
     expect(s.diagnosticsExpanded, isFalse);
     expect(s.widgetPeriod, WidgetPeriod.fiveHour);
+    // Nothing leaves the PC unless the user links a phone.
+    expect(s.mobileGistId, isNull);
   });
 
   test('round-trips through JSON', () {

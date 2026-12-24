@@ -28,6 +28,7 @@ import 'desktop/updater.dart';
 import 'desktop/widget_page.dart';
 import 'desktop/window_caption.dart';
 import 'desktop/window_controller.dart';
+import 'mobile_link_state.dart';
 import 'settings.dart';
 import 'shared/app_menu.dart';
 import 'shared/mori.dart';
@@ -69,6 +70,8 @@ Future<void> main(List<String> args) async {
           deepSeekKeysProvider.overrideWithValue(debugNoKeys),
           environmentProvider.overrideWithValue(const {}),
           httpClientProvider.overrideWithValue(debugSampleHttpClient()),
+          gistClientProvider.overrideWithValue(debugSampleGistClient()),
+          mobileLinkSavedProvider.overrideWithValue(false),
         ],
         child: TokmoriApp(desktop: true, launchArgs: args),
       ),
@@ -97,6 +100,13 @@ Future<void> main(List<String> args) async {
             final ds = debugFakeDeepSeek(real, env) ?? real;
             return debugFakeOpenCode(ds, env) ?? ds;
           }),
+        // Faked values never reach the user's Gist: no gh, no link.
+        if (fakeDeepSeek || fakeOpenCode)
+          mobileLinkSavedProvider.overrideWithValue(false)
+        else
+          gistClientProvider.overrideWithValue(
+            GistClient(run: defaultProcessRunner()),
+          ),
         // No real key place is looked at while faking.
         if (fakeDeepSeek) deepSeekKeysProvider.overrideWithValue(debugNoKeys),
         if (fakeOpenCode) environmentProvider.overrideWithValue(const {}),
@@ -488,6 +498,11 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     // No new collections start; one already running is abandoned (the
     // collectors bound their own child processes with deadlines).
     ref.read(pollerProvider).stop();
+    try {
+      await ref.read(mobileLinkProvider.notifier).stop();
+    } on Object catch (e) {
+      stderr.writeln('quit: phone uploads not stopped (${e.runtimeType})');
+    }
     try {
       // A drop queued just before (service off, OpenCode key changed) must
       // be on disk, or old values would come back at the next start.
@@ -1017,6 +1032,8 @@ class _TokmoriAppState extends ConsumerState<TokmoriApp>
     ref.listen(snapshotsProvider, (_, next) {
       final snaps = next.value;
       if (snaps == null) return;
+      // Uploads for the phone, only while linked.
+      ref.read(mobileLinkProvider.notifier).onSnapshots(snaps);
       final s = ref.read(settingsProvider);
       final basis = (_modeShown(s), s.widgetPeriod);
       final rebased = _reactionBasis != null && _reactionBasis != basis;

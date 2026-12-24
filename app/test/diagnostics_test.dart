@@ -295,6 +295,7 @@ void main() {
     }
 
     Finder header() => find.bySemanticsLabel('진단');
+    Finder section() => find.widgetWithText(FoldSection, '진단');
 
     testWidgets('a header with a chevron, folded by default; unfolding is '
         'remembered and animated', (t) async {
@@ -303,15 +304,21 @@ void main() {
         t.getSemantics(header()),
         isSemantics(isButton: true, hasExpandedState: true, isExpanded: false),
       );
-      expect(find.byIcon(Icons.expand_more_rounded), findsOneWidget);
+      expect(
+        find.descendant(
+          of: section(),
+          matching: find.byIcon(Icons.expand_more_rounded),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('진단 정보 복사'), findsNothing);
       await t.tap(find.text('진단'));
       await t.pump();
       await t.pump(const Duration(milliseconds: 90));
       // Half way: built, but not yet at its full height.
-      final mid = t.getSize(find.byType(FoldSection)).height;
+      final mid = t.getSize(section()).height;
       await t.pumpAndSettle();
-      final full = t.getSize(find.byType(FoldSection)).height;
+      final full = t.getSize(section()).height;
       expect(mid, lessThan(full));
       expect(find.text('진단 정보 복사'), findsOneWidget);
       expect(t.getSemantics(header()), isSemantics(isExpanded: true));
