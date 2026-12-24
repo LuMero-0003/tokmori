@@ -49,10 +49,12 @@ open class UsageWidget : HomeWidgetProvider() {
         val app = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
         val content = WidgetContent.of(app.all[LINK_KEY], widgetData.all["model"], ::parse)
         if (content == WidgetContent.Unavailable) Log.w("tokenmori", "widget: unreadable model")
+        val hides = WidgetContent.hides(app.all[SETTINGS_KEY], ::parse)
         val chosen = chosen(context).all
         for (id in appWidgetIds) {
             val widget = Widget(id, Period.of(chosen["$id"]), appWidgetManager.getAppWidgetOptions(id))
-            appWidgetManager.updateAppWidget(id, build(context, content, now, widget))
+            val shown = if (widget.lock) content.onLockScreen(hides) else content
+            appWidgetManager.updateAppWidget(id, build(context, shown, now, widget))
         }
         drawAgainLater(context)
     }
@@ -106,7 +108,11 @@ open class UsageWidget : HomeWidgetProvider() {
     }
 
     /** [chosen]: null until its label is tapped. */
-    private class Widget(val id: Int, val chosen: Period?, val options: Bundle)
+    private class Widget(val id: Int, val chosen: Period?, val options: Bundle) {
+        /** On the lock screen, as far as its host tells. */
+        val lock = options.getInt(AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY) ==
+            AppWidgetProviderInfo.WIDGET_CATEGORY_KEYGUARD
+    }
 
     /** Resized: another size of Mori may fit. */
     override fun onAppWidgetOptionsChanged(
@@ -158,9 +164,6 @@ open class UsageWidget : HomeWidgetProvider() {
         widget: Widget,
     ): RemoteViews {
         val options = widget.options
-        val lock = options.getInt(AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY) ==
-            AppWidgetProviderInfo.WIDGET_CATEGORY_KEYGUARD
-        val shown = content.on(lock)
         val smallest = if (small) SMALLEST_SMALL else SMALLEST
         fun size(width: String, height: String) = Size(
             options.getInt(width).takeIf { it > 0 } ?: smallest.width,
@@ -175,8 +178,8 @@ open class UsageWidget : HomeWidgetProvider() {
             AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,
         )
         return RemoteViews(
-            build(context, shown, now, widget, lock, landscape),
-            build(context, shown, now, widget, lock, portrait),
+            build(context, content, now, widget, landscape),
+            build(context, content, now, widget, portrait),
         )
     }
 
@@ -185,15 +188,14 @@ open class UsageWidget : HomeWidgetProvider() {
         content: WidgetContent,
         now: Long,
         widget: Widget,
-        lock: Boolean,
         size: Size,
     ): RemoteViews {
         val density = context.resources.displayMetrics.density
         val views = RemoteViews(
             context.packageName,
             when {
-                lock && small -> R.layout.usage_widget_small_lock
-                lock -> R.layout.usage_widget_lock
+                widget.lock && small -> R.layout.usage_widget_small_lock
+                widget.lock -> R.layout.usage_widget_lock
                 small -> R.layout.usage_widget_small
                 else -> R.layout.usage_widget
             },
@@ -458,6 +460,9 @@ open class UsageWidget : HomeWidgetProvider() {
     private companion object {
         /** `phoneLinkKey` in phone_sync.dart, as shared_preferences names it. */
         const val LINK_KEY = "flutter.phone.link"
+
+        /** `phoneSettingsKey` in phone_state.dart. */
+        const val SETTINGS_KEY = "flutter.phone.settings"
         const val ACTION_OTHER_PERIOD = "io.github.lumero.tokmori.OTHER_PERIOD"
         const val EXTRA_PERIOD = "period"
         const val REDRAW_MS = 5 * 60_000L

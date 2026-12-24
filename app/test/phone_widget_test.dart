@@ -24,13 +24,11 @@ void main() {
     PhoneContent content, {
     WidgetPeriod period = WidgetPeriod.fiveHour,
     bool showRemaining = false,
-    bool hideOnLockScreen = false,
   }) => homeWidgetModel(
     const PhoneLinkRecord('0', 7),
     content,
     period: period,
     showRemaining: showRemaining,
-    hideOnLockScreen: hideOnLockScreen,
   );
 
   test('what there is to say without values', () {
@@ -69,7 +67,6 @@ void main() {
         PhoneContent(payload: payload([claudeSnap()])),
         period: WidgetPeriod.fiveHour,
         showRemaining: false,
-        hideOnLockScreen: true,
       ),
       isEmpty,
     );
@@ -78,7 +75,10 @@ void main() {
       File(
         'android/app/src/main/kotlin/io/github/lumero/tokmori/UsageWidget.kt',
       ).readAsStringSync(),
-      contains('"flutter.$phoneLinkKey"'),
+      allOf(
+        contains('"flutter.$phoneLinkKey"'),
+        contains('"flutter.$phoneSettingsKey"'),
+      ),
     );
   });
 
@@ -105,8 +105,8 @@ void main() {
       both['periods'],
       reason: 'the widget has both, whichever it shows',
     );
-    expect(both['hideOnLockScreen'], isFalse);
-    expect(model(c, hideOnLockScreen: true)['hideOnLockScreen'], isTrue);
+    // The widget reads that from the settings: a model may be older.
+    expect(both, isNot(contains('hideOnLockScreen')));
     expect(both['uploadedAt'], fixedNow.millisecondsSinceEpoch);
     final five = view(both, WidgetPeriod.fiveHour);
     expect(five['period'], '5시간');
@@ -142,9 +142,9 @@ void main() {
   test('every widget there is gets drawn again', () {
     final manifest = File('android/app/src/main/AndroidManifest.xml')
         .readAsStringSync();
-    final receivers = RegExp(r'<receiver\s+android:name="\.(\w+)"')
-        .allMatches(manifest)
-        .map((m) => m[1]);
+    final receivers = RegExp(
+      r'<receiver\s+android:name="\.(\w+)"[^/>]*android:label',
+    ).allMatches(manifest).map((m) => m[1]);
     expect(homeWidgets, unorderedEquals(receivers));
     expect(homeWidgets, hasLength(2));
   });

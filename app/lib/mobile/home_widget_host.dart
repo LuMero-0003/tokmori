@@ -33,7 +33,6 @@ Future<void> updateHomeWidget(PhoneSync? sync, PhoneSettings settings) async {
     link == null ? const PhoneContent() : sync!.content(link),
     period: settings.widgetPeriod,
     showRemaining: settings.showRemaining,
-    hideOnLockScreen: settings.hideOnLockScreen,
   );
   try {
     final saved = await HomeWidget.saveWidgetData<String>(
@@ -41,13 +40,18 @@ Future<void> updateHomeWidget(PhoneSync? sync, PhoneSettings settings) async {
       jsonEncode(model),
     );
     if (saved != true) debugPrint('phone: the widget model was not saved');
+  } on PlatformException catch (e) {
+    debugPrint('phone: the widget model was not saved (${e.code})');
+  }
+  // Also with the model of before: the widget reads the link and whether
+  // the lock screen hides the usage from the app's own preferences.
+  try {
     for (final widget in homeWidgets) {
       await HomeWidget.updateWidget(
         qualifiedAndroidName: 'io.github.lumero.tokmori.$widget',
       );
     }
   } on PlatformException catch (e) {
-    // The widget checks the link itself: it never shows another one's.
     debugPrint('phone: the widget was not updated (${e.code})');
   }
 }

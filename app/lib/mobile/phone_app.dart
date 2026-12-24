@@ -73,7 +73,11 @@ class _TokmoriPhoneAppState extends ConsumerState<TokmoriPhoneApp>
       final job = ref.read(phoneJobProvider);
       unawaited(linked ? job.start() : job.stop());
     });
-    ref.listen(phoneSettingsProvider, (_, _) => _updateWidget());
+    // Not before they are saved: the widget reads one of them itself.
+    ref.listen(phoneSettingsProvider, (_, _) async {
+      await ref.read(phoneSettingsProvider.notifier).saved;
+      if (mounted) _updateWidget();
+    });
     final linked = ref.watch(phoneLinkProvider.select((s) => s.link != null));
     return MaterialApp(
       title: '토큰모리',

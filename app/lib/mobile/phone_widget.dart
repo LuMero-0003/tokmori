@@ -23,16 +23,10 @@ Map<String, Object> homeWidgetModel(
   PhoneContent content, {
   required WidgetPeriod period,
   required bool showRemaining,
-  required bool hideOnLockScreen,
 }) => {
   if (link != null) ...{
     'generation': link.generation,
-    ..._shown(
-      content,
-      period: period,
-      showRemaining: showRemaining,
-      hideOnLockScreen: hideOnLockScreen,
-    ),
+    ..._shown(content, period: period, showRemaining: showRemaining),
   },
 };
 
@@ -40,7 +34,6 @@ Map<String, Object> _shown(
   PhoneContent content, {
   required WidgetPeriod period,
   required bool showRemaining,
-  required bool hideOnLockScreen,
 }) {
   Map<String, Object> message(String title, String detail) => {
     'message': {'title': title, 'detail': detail},
@@ -60,7 +53,6 @@ Map<String, Object> _shown(
   return {
     'uploadedAt': payload.uploadedAt.millisecondsSinceEpoch,
     'first': period.name,
-    'hideOnLockScreen': hideOnLockScreen,
     'periods': {
       for (final p in WidgetPeriod.values)
         p.name: _view(payload, p, showRemaining: showRemaining),

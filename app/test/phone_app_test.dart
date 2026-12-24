@@ -237,6 +237,7 @@ void main() {
     double dpr = 1,
     double textScale = 1,
     QrScanner scanner = const NoQrScanner(),
+    SharedPreferences? store,
   }) async {
     t.view.physicalSize = size * dpr;
     t.view.devicePixelRatio = dpr;
@@ -248,7 +249,7 @@ void main() {
         key: shot,
         child: ProviderScope(
           overrides: [
-            sharedPrefsProvider.overrideWithValue(prefs),
+            sharedPrefsProvider.overrideWithValue(store ?? prefs),
             httpClientProvider.overrideWithValue(github.client),
             clockProvider.overrideWithValue(() => now),
             qrScannerProvider.overrideWithValue(scanner),
@@ -1738,6 +1739,29 @@ void main() {
       await t.tap(find.byType(Switch));
       await t.pumpAndSettle();
       expect(PhoneSettings.read(prefs).hideOnLockScreen, isFalse);
+    });
+
+    testWidgets('review 0.4.1 #4: the widget is drawn once hiding is saved, '
+        'and what is not saved is taken back', (t) async {
+      final slow = _SlowPrefs(prefs);
+      final c = await open(t, store: slow);
+      final settings = c.read(phoneSettingsProvider.notifier);
+      final seen = <bool>[];
+      onWidget = () => seen.add(PhoneSettings.read(prefs).hideOnLockScreen);
+      final written = Completer<void>();
+      slow.beforeWrite = () => written.future;
+      unawaited(settings.update((s) => s.copyWith(hideOnLockScreen: true)));
+      await t.pumpAndSettle();
+      expect(c.read(phoneSettingsProvider).hideOnLockScreen, isTrue);
+      expect(seen, isEmpty);
+      written.complete();
+      await t.pumpAndSettle();
+      expect(seen, [true]);
+      slow.full = true;
+      await settings.update((s) => s.copyWith(hideOnLockScreen: false));
+      await t.pumpAndSettle();
+      expect(c.read(phoneSettingsProvider).hideOnLockScreen, isTrue);
+      expect(seen, everyElement(isTrue));
     });
 
     test('unreadable settings are the defaults', () async {

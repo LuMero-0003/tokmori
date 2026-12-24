@@ -27,9 +27,8 @@ sealed interface WidgetContent {
     /** On the lock screen, where the app's setting hides the values. */
     data object Hidden : WidgetContent
 
-    /** What of it a widget there shows; [lockScreen]: its host is that. */
-    fun on(lockScreen: Boolean): WidgetContent =
-        if (lockScreen && this is Values && hideOnLockScreen) Hidden else this
+    /** What of it a widget on the lock screen shows, where the user [hides] the values. */
+    fun onLockScreen(hides: Boolean): WidgetContent = if (hides && this is Values) Hidden else this
 
     data class Message(val title: String, val detail: String) : WidgetContent
 
@@ -61,7 +60,6 @@ sealed interface WidgetContent {
     class Values(
         val uploadedAt: Long,
         val first: Period,
-        val hideOnLockScreen: Boolean,
         private val views: Map<Period, View>,
     ) : WidgetContent {
         fun view(chosen: Period?): View = views.getValue(chosen ?: first)
@@ -81,6 +79,18 @@ sealed interface WidgetContent {
             val json = read(model, parse) ?: return Unavailable
             if (json["generation"].whole() != generation) return Unlinked
             return message(json) ?: values(json) ?: Unavailable
+        }
+
+        /**
+         * Whether the user hides the values on the lock screen, by the
+         * app's saved [settings] (`phone.settings`) as they are now: a model
+         * may be older than them. Without settings that is off; settings that
+         * cannot be read hide.
+         */
+        fun hides(settings: Any?, parse: (String) -> Map<*, *>?): Boolean {
+            if (settings == null) return false
+            val json = read(settings, parse) ?: return true
+            return "hideOnLockScreen" in json && json["hideOnLockScreen"] != false
         }
 
         private fun read(saved: Any?, parse: (String) -> Map<*, *>?): Map<*, *>? =
@@ -109,7 +119,6 @@ sealed interface WidgetContent {
             return Values(
                 uploadedAt = json["uploadedAt"].time() ?: return null,
                 first = Period.of(json["first"]) ?: return null,
-                hideOnLockScreen = json["hideOnLockScreen"] as? Boolean ?: return null,
                 views = Period.entries.associateWith {
                     (periods[it.key] as? Map<*, *>)?.let(::view) ?: return null
                 },

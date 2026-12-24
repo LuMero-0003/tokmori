@@ -66,7 +66,7 @@ class PhoneSettings {
     );
   }
 
-  Future<void> write(SharedPreferences prefs) => prefs.setString(
+  Future<bool> write(SharedPreferences prefs) => prefs.setString(
     phoneSettingsKey,
     jsonEncode({
       'themeMode': themeMode.name,
@@ -81,11 +81,23 @@ class PhoneSettingsNotifier extends Notifier<PhoneSettings> {
   @override
   PhoneSettings build() => PhoneSettings.read(ref.watch(sharedPrefsProvider));
 
+  /// Done once what [state] holds is saved, where the widget reads it.
+  Future<void> saved = Future.value();
+
   /// [change] gets the settings as they are now, not as a page last drew
-  /// them.
+  /// them. What cannot be saved is taken back.
   Future<void> update(PhoneSettings Function(PhoneSettings s) change) {
-    state = change(state);
-    return state.write(ref.read(sharedPrefsProvider));
+    final before = state;
+    final after = change(before);
+    saved = _save(after, before);
+    state = after;
+    return saved;
+  }
+
+  Future<void> _save(PhoneSettings after, PhoneSettings before) async {
+    if (await after.write(ref.read(sharedPrefsProvider))) return;
+    debugPrint('phone: the settings could not be saved');
+    if (ref.mounted && identical(state, after)) state = before;
   }
 }
 

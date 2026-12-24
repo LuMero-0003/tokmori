@@ -24,7 +24,6 @@ class WidgetContentTest {
         "generation" to 4_000_000_000L,
         "uploadedAt" to now,
         "first" to "fiveHour",
-        "hideOnLockScreen" to false,
         "periods" to mapOf("fiveHour" to five, "weekly" to week),
     )
 
@@ -60,14 +59,32 @@ class WidgetContentTest {
     @Test
     fun nothingOfTheValuesOnTheLockScreenWhenHidden() {
         val shown = of(link, model)
-        assertEquals(shown, shown.on(lockScreen = true))
-        val hidden = of(link, model + ("hideOnLockScreen" to true))
-        assertEquals(hidden, hidden.on(lockScreen = false))
-        assertEquals(WidgetContent.Hidden, hidden.on(lockScreen = true))
+        assertEquals(shown, shown.onLockScreen(hides = false))
+        assertEquals(WidgetContent.Hidden, shown.onLockScreen(hides = true))
         // What is no usage stays.
         for (c in listOf(WidgetContent.Unlinked, WidgetContent.Unavailable, WidgetContent.Message("a", "b"))) {
-            assertEquals(c, c.on(lockScreen = true))
+            assertEquals(c, c.onLockScreen(hides = true))
         }
+    }
+
+    /** Review 0.4.1 #4: a background job may leave a model of before the switch. */
+    @Test
+    fun theSavedSettingDecidesNotTheModel() {
+        fun hides(settings: Any?, json: Map<*, *>? = null) = WidgetContent.hides(settings) { json }
+        val stale = of(link, model + ("hideOnLockScreen" to false))
+        assertEquals(
+            WidgetContent.Hidden,
+            stale.onLockScreen(hides("{s}", mapOf("hideOnLockScreen" to true))),
+        )
+        assertFalse(hides("{s}", mapOf("hideOnLockScreen" to false)))
+        // Never set.
+        assertFalse(hides(null))
+        assertFalse(hides("{s}", mapOf("themeMode" to "dark")))
+        // Not to be read.
+        assertTrue(hides("{{{"))
+        assertTrue(hides(5))
+        assertTrue(hides("[".repeat(6), mapOf("hideOnLockScreen" to false)))
+        for (odd in listOf(null, 0, "false")) assertTrue(hides("{s}", mapOf("hideOnLockScreen" to odd)))
     }
 
     @Test
@@ -119,8 +136,6 @@ class WidgetContentTest {
             "uploadedAt" to 1.5,
             "first" to "monthly",
             "first" to null,
-            "hideOnLockScreen" to null,
-            "hideOnLockScreen" to 1,
             "periods" to null,
             "periods" to mapOf("fiveHour" to five),
             "periods" to mapOf("fiveHour" to five, "weekly" to 5),
