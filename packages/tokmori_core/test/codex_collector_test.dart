@@ -219,6 +219,7 @@ void main() {
         String? stdin,
         String? workingDirectory,
         bool Function(String line)? stopWhen,
+        bool Function(String name)? keepVariable,
       }) async {
         calls.add(
           RunCall(
@@ -277,6 +278,7 @@ void main() {
         String? stdin,
         String? workingDirectory,
         bool Function(String line)? stopWhen,
+        bool Function(String name)? keepVariable,
       }) async {
         final seen = <String>[];
         for (final l in lines) {

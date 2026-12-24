@@ -12,18 +12,20 @@ enum HttpFailure { network, timeout }
 /// Status and body of a finished GET. [statusCode] is null when the
 /// request failed or timed out ([failure] says which); [body] is only set
 /// for a 200 whose body decodes. [retryAfter] is the answer's positive
-/// Retry-After (seconds or an HTTP date), at most an hour; nothing else of
-/// the headers is kept.
+/// Retry-After (seconds or an HTTP date), at most an hour; of the other
+/// headers only those the caller named ([headers], lower case names).
 class HttpGetResult {
   final int? statusCode;
   final String? body;
   final HttpFailure? failure;
   final Duration? retryAfter;
+  final Map<String, String> headers;
   const HttpGetResult(
     this.statusCode,
     this.body, {
     this.failure,
     this.retryAfter,
+    this.headers = const {},
   });
 
   static const failed = HttpGetResult(null, null, failure: HttpFailure.network);
@@ -99,6 +101,8 @@ void _discardBody(Stream<List<int>> body) {
 /// Content-Length says): past the cap the body is cancelled and none is
 /// returned. The body of an answer other than 200 is not read: its
 /// status and Retry-After are returned as soon as the headers arrive.
+///
+/// [keepHeaders]: lower case names of answer headers to return.
 Future<HttpGetResult> boundedGet(
   http.Client client,
   Uri url,
@@ -107,6 +111,7 @@ Future<HttpGetResult> boundedGet(
   Future<void>? cancel,
   int? maxBytes,
   DateTime? now,
+  Set<String> keepHeaders = const {},
 }) async {
   final abort = Completer<void>();
   void abortNow() {
@@ -126,6 +131,9 @@ Future<HttpGetResult> boundedGet(
     // The outer timeout also covers clients that ignore abortTrigger.
     return await () async {
       final streamed = await client.send(request);
+      final kept = {
+        for (final name in keepHeaders) name: ?streamed.headers[name],
+      };
       if (streamed.statusCode != 200) {
         // Status and Retry-After are known from the headers; the body is
         // never kept, so it is not read either: a body that stalls or
@@ -135,7 +143,12 @@ Future<HttpGetResult> boundedGet(
           now ?? DateTime.now(),
         );
         _discardBody(streamed.stream);
-        return HttpGetResult(streamed.statusCode, null, retryAfter: retryAfter);
+        return HttpGetResult(
+          streamed.statusCode,
+          null,
+          retryAfter: retryAfter,
+          headers: kept,
+        );
       }
       final bytes = BytesBuilder(copy: false);
       var received = 0;
@@ -154,7 +167,7 @@ Future<HttpGetResult> boundedGet(
         request: streamed.request,
       );
       try {
-        return HttpGetResult(res.statusCode, res.body);
+        return HttpGetResult(res.statusCode, res.body, headers: kept);
       } on FormatException {
         // Bytes that are not text in the declared charset: no usable body.
         return HttpGetResult(res.statusCode, null);

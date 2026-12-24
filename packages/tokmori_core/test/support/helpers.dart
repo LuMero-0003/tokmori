@@ -17,14 +17,16 @@ class RunCall {
   final Map<String, String>? environment;
   final String? workingDirectory;
   final Duration timeout;
+  final bool Function(String name)? keepVariable;
   RunCall(
     this.executable,
     this.args,
     this.stdin,
     this.environment,
     this.workingDirectory,
-    this.timeout,
-  );
+    this.timeout, [
+    this.keepVariable,
+  ]);
 }
 
 /// Builds a fake [ProcessRunner] that records calls and answers with
@@ -41,6 +43,7 @@ ProcessRunner fakeRunner(
     String? stdin,
     String? workingDirectory,
     bool Function(String line)? stopWhen,
+    bool Function(String name)? keepVariable,
   }) {
     final call = RunCall(
       executable,
@@ -49,6 +52,7 @@ ProcessRunner fakeRunner(
       environment,
       workingDirectory,
       timeout,
+      keepVariable,
     );
     calls.add(call);
     return respond(call);
@@ -79,6 +83,7 @@ Future<ProcessOutput> neverRun(
   String? stdin,
   String? workingDirectory,
   bool Function(String line)? stopWhen,
+  bool Function(String name)? keepVariable,
 }) {
   neverRunCalls++;
   throw StateError('runner must not be called');

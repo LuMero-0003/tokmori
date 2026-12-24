@@ -265,6 +265,30 @@ Future<void> main() async {
       expect(env, {'Path': r'C:\x', 'A': '1', 'B': '2'});
     });
 
+    test('keep: only the named variables of the parent, and overrides', () {
+      final env = childEnvironment(
+        {'Path': r'C:\x', 'A': '1', 'tokenmori_opencode_go_key': marker},
+        {'B': '2'},
+        keep: (n) => n.toUpperCase() != 'A',
+      );
+      expect(env, {'Path': r'C:\x', 'B': '2'});
+    });
+
+    test('a real child gets only what keepVariable accepts', () async {
+      final out = await run(
+        'cmd',
+        ['/d', '/c', 'set'],
+        environment: {'TM_SEEN': 'yes'},
+        workingDirectory: tmp.path,
+        keepVariable: (n) => n.toUpperCase() == 'SYSTEMROOT',
+      );
+      final text = out.stdout.toUpperCase();
+      expect(out.exitCode, 0);
+      expect(text.contains('SYSTEMROOT='), isTrue);
+      expect(text.contains('TM_SEEN=YES'), isTrue);
+      expect(text.contains('USERPROFILE='), isFalse);
+    });
+
     test('a real child does not see it', () async {
       final out = await run(
         'cmd',

@@ -19,6 +19,25 @@ void main() {
         return http.StreamedResponse(body(), status);
       });
 
+  test('only the named headers are kept, for any status', () async {
+    for (final status in [200, 304, 403]) {
+      final r = await boundedGet(
+        MockClient(
+          (_) async =>
+              http.Response('', status, headers: {'etag': '"a"', 'x-b': 'b'}),
+        ),
+        url,
+        const {},
+        timeout,
+        keepHeaders: const {'etag', 'x-none'},
+      );
+      expect(r.statusCode, status);
+      expect(r.headers, {'etag': '"a"'});
+    }
+    final r = await boundedGet(serving(200, 1, () {}), url, const {}, timeout);
+    expect(r.headers, isEmpty);
+  });
+
   group('boundedGet maxBytes (review 0.3.1 I-5)', () {
     test('a body within the cap is read whole', () async {
       final r = await boundedGet(

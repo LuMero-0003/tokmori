@@ -27,6 +27,9 @@ class ProcessOutput {
 /// [stdin] is written and then stdin is closed. When [stopWhen] returns true
 /// for a complete stdout line, reading stops, the process tree is terminated
 /// and the output so far (including that line) is returned with exit code 0.
+///
+/// With [keepVariable] the child gets only the parent's variables whose
+/// name it returns true for (and [environment]).
 typedef ProcessRunner = Future<ProcessOutput> Function(
   String executable,
   List<String> args, {
@@ -35,6 +38,7 @@ typedef ProcessRunner = Future<ProcessOutput> Function(
   String? stdin,
   String? workingDirectory,
   bool Function(String line)? stopWhen,
+  bool Function(String name)? keepVariable,
 });
 
 class ExecutableNotFound implements Exception {
@@ -58,15 +62,19 @@ ProcessRunner defaultProcessRunner() => _run;
 /// may name it.)
 const _childSecretVariables = {openCodeGoKeyVariable};
 
-/// The environment of a child: [parent] with [overrides], minus
-/// [_childSecretVariables] (names compared ignoring case, as Windows
-/// does).
+/// The environment of a child: [parent] (only the names [keep] accepts,
+/// when given) with [overrides], minus [_childSecretVariables] (names
+/// compared ignoring case, as Windows does).
 Map<String, String> childEnvironment(
   Map<String, String> parent,
-  Map<String, String>? overrides,
-) {
+  Map<String, String>? overrides, {
+  bool Function(String name)? keep,
+}) {
   final env = <String, String>{};
-  for (final e in [...parent.entries, ...?overrides?.entries]) {
+  for (final e in [
+    ...parent.entries.where((e) => keep == null || keep(e.key)),
+    ...?overrides?.entries,
+  ]) {
     final name = e.key.toUpperCase();
     if (_childSecretVariables.contains(name)) continue;
     // An override replaces the parent's value whatever its case.
@@ -94,6 +102,7 @@ Future<ProcessOutput> _run(
   String? stdin,
   String? workingDirectory,
   bool Function(String line)? stopWhen,
+  bool Function(String name)? keepVariable,
 }) async {
   final resolved = resolveExecutable(executable);
   if (resolved == null) throw ExecutableNotFound(executable);
@@ -111,7 +120,11 @@ Future<ProcessOutput> _run(
     process = await Process.start(
       resolved,
       args,
-      environment: childEnvironment(Platform.environment, environment),
+      environment: childEnvironment(
+        Platform.environment,
+        environment,
+        keep: keepVariable,
+      ),
       includeParentEnvironment: false,
       workingDirectory: workingDirectory,
       runInShell: viaShell,

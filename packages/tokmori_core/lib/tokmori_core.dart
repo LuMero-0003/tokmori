@@ -13,6 +13,7 @@ export 'src/collectors/opencode_go_collector.dart';
 export 'src/collectors/process_runner.dart'
     hide killProcessTree, maxCapturedBytes;
 export 'src/display_rules.dart';
+export 'src/gist_sync.dart';
 export 'src/models.dart';
 export 'src/plan_rules.dart';
 export 'src/snapshot_cache.dart';
