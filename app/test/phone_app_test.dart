@@ -20,6 +20,7 @@ import 'package:tokmori/mobile/phone_app.dart';
 import 'package:tokmori/mobile/phone_copy.dart';
 import 'package:tokmori/mobile/phone_dashboard.dart';
 import 'package:tokmori/mobile/phone_state.dart';
+import 'package:tokmori/mobile/phone_update.dart';
 import 'package:tokmori/mobile/qr_scanner.dart';
 import 'package:tokmori/settings.dart' show sharedPrefsProvider;
 import 'package:tokmori/shared/clock_state.dart';
@@ -34,11 +35,17 @@ const gistId = '0123456789abcdef0123456789abcdef';
 /// A pretend api.github.com.
 class FakeGitHub {
   final asked = <http.BaseRequest>[];
+
+  /// The answer to the question for the latest release.
+  http.Response? release;
   FutureOr<http.Response> Function(http.Request r) answer = (_) =>
       http.Response('', 404);
 
   late final client = MockClient((r) async {
     asked.add(r);
+    if (r.url.path.startsWith('/repos/')) {
+      return release ?? http.Response('', 500);
+    }
     return answer(r);
   });
 
@@ -121,6 +128,7 @@ void main() {
   late SharedPreferences prefs;
   late DateTime now;
   late FakeJob job;
+  var version = '0.4.0';
   PhoneContent? widgetShows;
   var realFonts = false;
   setUpAll(() async => realFonts = await loadFonts());
@@ -128,8 +136,15 @@ void main() {
     github = FakeGitHub();
     now = fixedNow;
     job = FakeJob();
+    version = '0.4.0';
     widgetShows = null;
-    SharedPreferences.setMockInitialValues({});
+    // Asked for the latest release just now, except in its own tests.
+    SharedPreferences.setMockInitialValues({
+      phoneUpdateKey: jsonEncode({
+        'checkedAt': now.toIso8601String(),
+        'latest': null,
+      }),
+    });
     prefs = await SharedPreferences.getInstance();
   });
 
@@ -179,6 +194,7 @@ void main() {
             httpClientProvider.overrideWithValue(github.client),
             clockProvider.overrideWithValue(() => now),
             qrScannerProvider.overrideWithValue(scanner),
+            phoneVersionProvider.overrideWith((ref) async => version),
             phoneJobProvider.overrideWithValue(job),
             homeWidgetProvider.overrideWithValue(
               (sync, settings) async => widgetShows = sync.link == null
@@ -214,6 +230,7 @@ void main() {
         phoneLinkKey,
         phonePayloadKey,
         phoneRequestsKey,
+        phoneUpdateKey,
       });
     });
 
@@ -236,7 +253,7 @@ void main() {
       await t.tap(find.text('연결'));
       await t.pumpAndSettle();
       expect(find.textContaining('인터넷'), findsOneWidget);
-      expect(prefs.getKeys(), {phoneRequestsKey});
+      expect(prefs.getKeys(), {phoneRequestsKey, phoneUpdateKey});
     });
 
     testWidgets('a scanner, when there is one, links by itself', (t) async {
@@ -340,7 +357,7 @@ void main() {
       await t.tap(find.text('다시 연결하기'));
       await t.pumpAndSettle();
       expect(find.byType(PhoneLinkPage), findsOneWidget);
-      expect(prefs.getKeys(), {phoneRequestsKey});
+      expect(prefs.getKeys(), {phoneRequestsKey, phoneUpdateKey});
     });
 
     testWidgets('a newer format asks for an update, also after a 304', (
@@ -380,7 +397,7 @@ void main() {
       await t.pumpAndSettle();
       expect(c.read(phoneLinkProvider).link, isNull);
       expect(c.read(phoneLinkProvider).problem, isNull);
-      expect(prefs.getKeys(), {phoneRequestsKey});
+      expect(prefs.getKeys(), {phoneRequestsKey, phoneUpdateKey});
     });
 
     testWidgets('an answer to the link before is not taken for the new one, '
@@ -509,6 +526,90 @@ void main() {
       expect(await asked({}), isNull);
       expect(await asked({'payload': '{{{'}), isNull);
       expect(await asked({'payload': payload(), 'generation': 8}), isNull);
+    });
+  });
+
+  group('a newer app', () {
+    void release(String tag, {String? apk}) => github.release = http.Response(
+      jsonEncode({
+        'tag_name': tag,
+        'assets': [
+          for (final name in ['tokenmori-0.5.0-windows-x64.zip', ?apk])
+            {
+              'name': name,
+              'browser_download_url':
+                  'https://github.com/LuMero-0003/tokmori/releases/download/'
+                  '$tag/$name',
+              'size': 5,
+            },
+        ],
+      }),
+      200,
+    );
+    Iterable<http.BaseRequest> checks() =>
+        github.asked.where((r) => r.url.path.startsWith('/repos/'));
+
+    setUp(() async {
+      await prefs.remove(phoneUpdateKey);
+      await linked(payload());
+      github.text(payload());
+    });
+
+    testWidgets('is told of, once a day asked for, and opens the page', (
+      t,
+    ) async {
+      final native = <String>[];
+      const channel = MethodChannel('tokmori/phone');
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+        c,
+      ) async {
+        native.add('${c.method} ${c.arguments}');
+        return null;
+      });
+      addTearDown(
+        () => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          channel,
+          null,
+        ),
+      );
+      release('v0.5.0', apk: 'tokenmori-0.5.0-android.apk');
+      await open(t);
+      expect(
+        checks().single.url.toString(),
+        'https://api.github.com/repos/LuMero-0003/tokmori/releases/latest',
+      );
+      expect(find.text('새 버전 0.5.0이 있어요'), findsOneWidget);
+      await t.tap(find.text('새 버전 0.5.0이 있어요'));
+      expect(native, ['openReleasePage null']);
+      // The next start of the day knows it without asking.
+      await t.pumpWidget(const SizedBox());
+      now = now.add(const Duration(hours: 23));
+      await open(t);
+      expect(find.text('새 버전 0.5.0이 있어요'), findsOneWidget);
+      expect(checks(), hasLength(1));
+      // Installed.
+      await t.pumpWidget(const SizedBox());
+      version = '0.5.0';
+      now = now.add(const Duration(hours: 1));
+      await open(t);
+      expect(find.textContaining('새 버전'), findsNothing);
+      expect(checks(), hasLength(2));
+    });
+
+    testWidgets('a release without the phone app is none', (t) async {
+      release('v0.5.0');
+      await open(t);
+      expect(checks(), hasLength(1));
+      expect(find.textContaining('새 버전'), findsNothing);
+    });
+
+    testWidgets('a failed check is quiet and waits a day', (t) async {
+      await open(t);
+      expect(checks(), hasLength(1));
+      expect(find.textContaining('새 버전'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+      await open(t);
+      expect(checks(), hasLength(1));
     });
   });
 

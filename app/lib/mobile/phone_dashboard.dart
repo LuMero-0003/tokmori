@@ -1,18 +1,22 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
+import '../app_config.dart';
 import '../shared/clock_state.dart';
 import '../shared/motion.dart';
 import '../shared/provider_card.dart';
 import '../shared/provider_meta.dart';
 import '../shared/refresh_glyph.dart';
 import '../shared/theme.dart';
+import 'native.dart';
 import 'phone_copy.dart';
 import 'phone_settings_page.dart';
 import 'phone_state.dart';
+import 'phone_update.dart';
 
 /// The services' cards in one column, as the PC last uploaded them.
 class PhoneDashboard extends ConsumerWidget {
@@ -32,7 +36,10 @@ class PhoneDashboard extends ConsumerWidget {
     final problem = link.problem;
     final gone = problem == PhoneProblem.gone;
 
+    final update = ref.watch(phoneUpdateProvider);
+
     final children = <Widget>[
+      if (update != null) _UpdateNotice(update),
       if (gone)
         _Message(
           phoneProblemCopy(PhoneProblem.gone),
@@ -232,6 +239,43 @@ class _Updated extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// A newer app is on GitHub; the user downloads and installs it there.
+class _UpdateNotice extends StatelessWidget {
+  const _UpdateNotice(this.version);
+
+  final String version;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    child: InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => _open(context),
+      child: _Banner(
+        StatusCopy(
+          '새 버전 $version이 있어요',
+          '눌러서 GitHub에서 받아 주세요',
+          Icons.system_update_rounded,
+        ),
+      ),
+    ),
+  );
+
+  Future<void> _open(BuildContext context) async {
+    try {
+      await openReleasePage();
+    } on PlatformException {
+      // No browser on the phone.
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('브라우저를 열지 못했어요. github.com/$githubOwner/$githubRepo'),
+        ),
+      );
+    }
   }
 }
 

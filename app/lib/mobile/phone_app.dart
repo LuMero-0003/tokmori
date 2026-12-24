@@ -11,6 +11,7 @@ import 'home_widget_host.dart';
 import 'link_page.dart';
 import 'phone_dashboard.dart';
 import 'phone_state.dart';
+import 'phone_update.dart';
 
 /// Root of the phone app: the link page until it is linked, then the
 /// dashboard. It only reads what the PC uploaded.
@@ -56,6 +57,7 @@ class _TokmoriPhoneAppState extends ConsumerState<TokmoriPhoneApp>
 
   void _refreshIfDue() {
     if (!mounted || !ref.read(appVisibleProvider)) return;
+    unawaited(ref.read(phoneUpdateProvider.notifier).checkIfDue());
     unawaited(ref.read(phoneLinkProvider.notifier).refreshIfDue());
   }
 
