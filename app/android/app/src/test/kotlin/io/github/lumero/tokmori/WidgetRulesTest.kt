@@ -49,14 +49,6 @@ class WidgetRulesTest {
     }
 
     @Test
-    fun theUpdateTimeIsNeverCutShort() {
-        assertEquals("53분 전 갱신", WidgetRules.updatedFor(361, "53분 전 갱신"))
-        assertEquals("53분 전", WidgetRules.updatedFor(320, "53분 전 갱신"))
-        assertEquals("방금", WidgetRules.updatedFor(320, "방금 갱신"))
-        assertEquals("", WidgetRules.updatedFor(250, "53분 전 갱신"))
-    }
-
-    @Test
     fun theSmallWidget() {
         fun small(width: Int, height: Int, rings: Int, density: Float) =
             WidgetRules.small(width, height, rings, density).let { listOf(it.rows, it.moriScale, it.lines) }

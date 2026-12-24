@@ -33,8 +33,7 @@
                 android:id="@+id/period"
                 style="@style/WidgetText.Period"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="6dp" />
+                android:layout_height="wrap_content" />
         </LinearLayout>
 
         <LinearLayout
@@ -47,6 +46,7 @@
             android:paddingVertical="1dp">
 
             <FrameLayout
+                android:id="@+id/row1_ring"
                 android:layout_width="24dp"
                 android:layout_height="match_parent"
                 android:layout_marginEnd="7dp">
@@ -75,9 +75,6 @@
                 android:layout_height="match_parent"
                 android:layout_marginEnd="4dp"
                 android:layout_weight="1"
-                android:autoSizeMaxTextSize="13sp"
-                android:autoSizeMinTextSize="9sp"
-                android:autoSizeTextType="uniform"
                 android:gravity="center_vertical" />
 
             <!-- One of the two is there. -->
@@ -107,6 +104,7 @@
             android:paddingVertical="1dp">
 
             <FrameLayout
+                android:id="@+id/row2_ring"
                 android:layout_width="24dp"
                 android:layout_height="match_parent"
                 android:layout_marginEnd="7dp">
@@ -135,9 +133,6 @@
                 android:layout_height="match_parent"
                 android:layout_marginEnd="4dp"
                 android:layout_weight="1"
-                android:autoSizeMaxTextSize="13sp"
-                android:autoSizeMinTextSize="9sp"
-                android:autoSizeTextType="uniform"
                 android:gravity="center_vertical" />
 
             <!-- One of the two is there. -->
@@ -167,6 +162,7 @@
             android:paddingVertical="1dp">
 
             <FrameLayout
+                android:id="@+id/row3_ring"
                 android:layout_width="24dp"
                 android:layout_height="match_parent"
                 android:layout_marginEnd="7dp">
@@ -195,9 +191,6 @@
                 android:layout_height="match_parent"
                 android:layout_marginEnd="4dp"
                 android:layout_weight="1"
-                android:autoSizeMaxTextSize="13sp"
-                android:autoSizeMinTextSize="9sp"
-                android:autoSizeTextType="uniform"
                 android:gravity="center_vertical" />
 
             <!-- One of the two is there. -->
@@ -222,9 +215,6 @@
             style="@style/WidgetText"
             android:layout_width="match_parent"
             android:layout_height="14dp"
-            android:autoSizeMaxTextSize="11sp"
-            android:autoSizeMinTextSize="8sp"
-            android:autoSizeTextType="uniform"
             android:gravity="center_vertical" />
 
         <TextView
@@ -232,9 +222,6 @@
             style="@style/WidgetText.Muted"
             android:layout_width="match_parent"
             android:layout_height="14dp"
-            android:autoSizeMaxTextSize="11sp"
-            android:autoSizeMinTextSize="8sp"
-            android:autoSizeTextType="uniform"
             android:gravity="center_vertical" />
     </LinearLayout>
 

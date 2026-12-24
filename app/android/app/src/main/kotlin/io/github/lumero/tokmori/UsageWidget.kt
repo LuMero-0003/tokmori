@@ -20,6 +20,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
 import android.util.Size
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import es.antonborri.home_widget.HomeWidgetLaunchIntent
@@ -228,11 +229,25 @@ open class UsageWidget : HomeWidgetProvider() {
             views.setViewVisibility(R.id.message, View.VISIBLE)
             views.setTextViewText(R.id.message_title, message.title)
             views.setTextViewText(R.id.message_detail, message.detail)
+            val (paddingX, paddingY) = padding()
+            val title = message.title to sp(context, if (small) 14f else 16f)
+            val detail = message.detail to sp(context, if (small) 12f else 13f)
+            val left = WidgetText.message(
+                size.width - 2f * paddingX,
+                size.height - 2f * paddingY,
+                title,
+                detail,
+                measure,
+            )
+            size(views, R.id.message_title, title.second * left)
+            size(views, R.id.message_detail, detail.second * left)
             views.setViewVisibility(
                 R.id.message_detail,
                 if (message.detail.isEmpty()) View.GONE else View.VISIBLE,
             )
-            val scale = WidgetRules.messageMoriScale(size.height, density, small)
+            // The room it needs is that of the usual font.
+            val larger = context.resources.configuration.fontScale > 1.1f
+            val scale = if (larger) 0 else WidgetRules.messageMoriScale(size.height, density, small)
             views.setViewVisibility(R.id.message_mori, if (scale > 0) View.VISIBLE else View.GONE)
             if (scale > 0) {
                 val mori = mori(context, WidgetRules.Mood.CALM, scale, old = false)
@@ -256,8 +271,7 @@ open class UsageWidget : HomeWidgetProvider() {
         }
         val mood = WidgetRules.mood(view.limits, uploadedAt, now)
         views.setImageViewBitmap(R.id.mori, mori(context, mood, scale, old))
-        val paddingX = if (small) WidgetRules.SMALL_PADDING_X_DP else WidgetRules.PADDING_X_DP
-        val paddingY = if (small) WidgetRules.SMALL_PADDING_Y_DP else WidgetRules.PADDING_Y_DP
+        val (paddingX, paddingY) = padding()
         val moriDp = WidgetRules.MORI_ART * scale / density
         views.setViewPadding(
             R.id.period_row,
@@ -285,10 +299,27 @@ open class UsageWidget : HomeWidgetProvider() {
         size: Size,
     ): Int {
         val old = WidgetRules.isOld(uploadedAt, now)
-        val updated = WidgetRules.updated(uploadedAt, now)
-        views.setTextViewText(R.id.updated, WidgetRules.updatedFor(size.width, updated))
-        views.setTextViewText(R.id.reset, WidgetRules.nextText(view.resets, now))
         val rings = view.rings
+        val density = context.resources.displayMetrics.density
+        val scale = WidgetRules.moriScale(size.width, size.height, rings.size, density)
+        val mori = WidgetRules.MORI_ART * scale / density
+        val reset = WidgetRules.nextText(view.resets, now)
+        val header = WidgetText.header(
+            size.width - 2f * WidgetRules.PADDING_X_DP,
+            mori,
+            maxOf(mori, WidgetRules.HEADER_MIN_DP),
+            sp(context, 12f),
+            12f,
+            view.label,
+            reset,
+            WidgetRules.updated(uploadedAt, now),
+            measure,
+        )
+        views.setTextViewText(R.id.updated, header.updated)
+        views.setTextViewText(R.id.reset, reset)
+        for (id in listOf(R.id.period, R.id.period_touch, R.id.updated, R.id.reset)) size(views, id, header.size)
+        val place = (size.width - 2f * WidgetRules.PADDING_X_DP) / rings.size.coerceIn(1, SLOTS.size) -
+            WidgetRules.RING_GAP_DP
         for ((i, slot) in SLOTS.withIndex()) {
             if (i >= rings.size) {
                 views.setViewVisibility(slot.root, View.GONE)
@@ -298,12 +329,16 @@ open class UsageWidget : HomeWidgetProvider() {
             val passed = ring.resetAt != null && WidgetRules.passed(ring.resetAt, now)
             views.setViewVisibility(slot.root, View.VISIBLE)
             views.setTextViewText(slot.label, ring.name)
+            size(
+                views,
+                slot.label,
+                WidgetText.line(ring.name, place, WidgetRules.LABEL_DP - 2f, sp(context, 12f), measure),
+            )
             views.setContentDescription(slot.root, spoken(ring, passed))
             views.setImageViewBitmap(slot.day, draw(context, ring, DAY, old, passed))
             views.setImageViewBitmap(slot.night, draw(context, ring, NIGHT, old, passed))
         }
-        val density = context.resources.displayMetrics.density
-        return WidgetRules.moriScale(size.width, size.height, rings.size, density)
+        return scale
     }
 
     /** The 2x2 widget's rows and the lines below them. Returns Mori's scale. */
@@ -319,18 +354,29 @@ open class UsageWidget : HomeWidgetProvider() {
         val density = context.resources.displayMetrics.density
         val fits = WidgetRules.small(size.width, size.height, view.rings.size, density)
         val rings = view.fullest(fits.rows)
+        val waits = rings.map { it.resetAt != null && WidgetRules.passed(it.resetAt, now) }
+        // The number is of before the reset: what counts is that it waits.
+        val values = rings.mapIndexed { i, r -> if (waits[i]) WidgetRules.RESET_PASSED_SHORT else r.text ?: "—" }
+        val width = size.width - 2f * WidgetRules.SMALL_PADDING_X_DP
+        val mori = WidgetRules.MORI_ART * fits.moriScale / density
+        val header = maxOf(mori, WidgetRules.HEADER_MIN_DP)
+        val label = WidgetText.period(view.label, width, mori, header, sp(context, 12f), measure)
+        size(views, R.id.period, label)
+        size(views, R.id.period_touch, label)
+        val look = WidgetText.rows(width, fits.rowDp - 2, sp(context, 13f), rings.map { it.name }, values, measure)
         for ((i, row) in ROWS.withIndex()) {
             if (i >= rings.size) {
                 views.setViewVisibility(row.root, View.GONE)
                 continue
             }
             val ring = rings[i]
-            val passed = ring.resetAt != null && WidgetRules.passed(ring.resetAt, now)
+            val passed = waits[i]
             views.setViewVisibility(row.root, View.VISIBLE)
+            views.setViewVisibility(row.ring, if (look.ring) View.VISIBLE else View.GONE)
+            for (id in listOf(row.name, row.value, row.mutedValue)) size(views, id, look.size)
             views.setContentDescription(row.root, spoken(ring, passed))
             views.setTextViewText(row.name, ring.name)
-            // The number is of before the reset: what counts is that it waits.
-            val value = if (passed) WidgetRules.RESET_PASSED_SHORT else ring.text ?: "—"
+            val value = values[i]
             val muted = old || passed || ring.text == null || ring.level == "stale"
             views.setTextViewText(row.value, value)
             views.setTextViewText(row.mutedValue, value)
@@ -346,9 +392,36 @@ open class UsageWidget : HomeWidgetProvider() {
         val showReset = reset.isNotEmpty() && (both || !old)
         views.setTextViewText(R.id.reset, reset)
         views.setTextViewText(R.id.updated, updated)
+        for ((id, text) in listOf(R.id.reset to reset, R.id.updated to updated)) {
+            size(views, id, WidgetText.line(text, width, WidgetRules.LINE_DP.toFloat(), sp(context, 11f), measure))
+        }
         views.setViewVisibility(R.id.reset, if (showReset) View.VISIBLE else View.GONE)
         views.setViewVisibility(R.id.updated, if (both || !showReset) View.VISIBLE else View.GONE)
         return fits.moriScale
+    }
+
+    private fun padding() = if (small) {
+        WidgetRules.SMALL_PADDING_X_DP to WidgetRules.SMALL_PADDING_Y_DP
+    } else {
+        WidgetRules.PADDING_X_DP to WidgetRules.PADDING_Y_DP
+    }
+
+    /** [size] as the phone's font scale has it, in dp. */
+    private fun sp(context: Context, size: Float): Float {
+        val metrics = context.resources.displayMetrics
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size, metrics) / metrics.density
+    }
+
+    private fun size(views: RemoteViews, id: Int, dp: Float) =
+        views.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_DIP, dp)
+
+    /** With a little to spare: the launcher rounds. */
+    private val measure: Measure = { text, size ->
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = 100f
+        }
+        paint.measureText(text) / 100 * size * 1.03f
     }
 
     private fun spoken(ring: WidgetContent.Ring, passed: Boolean) =
@@ -377,6 +450,7 @@ open class UsageWidget : HomeWidgetProvider() {
 
     private class Row(
         val root: Int,
+        val ring: Int,
         val day: Int,
         val night: Int,
         val name: Int,
@@ -496,9 +570,9 @@ open class UsageWidget : HomeWidgetProvider() {
             Slot(R.id.ring4, R.id.ring4_day, R.id.ring4_night, R.id.ring4_label),
         )
         val ROWS = listOf(
-            Row(R.id.row1, R.id.row1_day, R.id.row1_night, R.id.row1_name, R.id.row1_value, R.id.row1_muted),
-            Row(R.id.row2, R.id.row2_day, R.id.row2_night, R.id.row2_name, R.id.row2_value, R.id.row2_muted),
-            Row(R.id.row3, R.id.row3_day, R.id.row3_night, R.id.row3_name, R.id.row3_value, R.id.row3_muted),
+            Row(R.id.row1, R.id.row1_ring, R.id.row1_day, R.id.row1_night, R.id.row1_name, R.id.row1_value, R.id.row1_muted),
+            Row(R.id.row2, R.id.row2_ring, R.id.row2_day, R.id.row2_night, R.id.row2_name, R.id.row2_value, R.id.row2_muted),
+            Row(R.id.row3, R.id.row3_ring, R.id.row3_day, R.id.row3_night, R.id.row3_name, R.id.row3_value, R.id.row3_muted),
         )
     }
 }

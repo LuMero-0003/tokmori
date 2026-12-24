@@ -63,8 +63,8 @@ object WidgetRules {
         return maxOf(fits, if (roomForClear) clear else 1)
     }
 
-    /** What there is room for in a small widget; see [small]. */
-    class Small(val rows: Int, val moriScale: Int, val lines: Int)
+    /** What there is room for in a small widget; see [small]. [rowDp]: each row's height. */
+    class Small(val rows: Int, val moriScale: Int, val lines: Int, val rowDp: Float)
 
     /**
      * The 2x2 widget at [width] x [height] dp: a row for each of [rings] up
@@ -85,7 +85,8 @@ object WidgetRules {
         )
         val scale = maxOf(scaleFor(room, density), if (rows(clear) == rows) clear else 1)
         val left = body - header(scale) - rows * (ROW_DP + 2)
-        return Small(rows, scale, if (left >= 2 * LINE_DP) 2 else 1)
+        val lines = if (left >= 2 * LINE_DP) 2 else 1
+        return Small(rows, scale, lines, (body - header(scale) - lines * LINE_DP) / rows)
     }
 
     /** The same above a message; 0 when there is no room for a Mori to make out. */
@@ -115,10 +116,10 @@ object WidgetRules {
     // usage_widget.xml
     const val PADDING_X_DP = 14
     const val PADDING_Y_DP = 10
-    private const val RING_GAP_DP = 10
-    private const val HEADER_MIN_DP = 22f
+    const val RING_GAP_DP = 10
+    const val HEADER_MIN_DP = 22f
     private const val TOUCH_DP = 48f
-    private const val LABEL_DP = 18
+    const val LABEL_DP = 18
     private const val MESSAGE_DP = 62
     private const val MESSAGE_MORI_MIN_DP = 16
 
@@ -128,7 +129,7 @@ object WidgetRules {
     const val SMALL_ROWS = 3
     private const val ROW_DP = 18
     private const val EASY_ROW_DP = 24
-    private const val LINE_DP = 14
+    const val LINE_DP = 14
 
     /** The label with its arrows and the gap before it. */
     private const val PERIOD_DP = 64
@@ -146,13 +147,6 @@ object WidgetRules {
             ago < DAY -> "${ago / HOUR}시간 전 갱신"
             else -> "${ago / DAY}일 전 갱신"
         }
-    }
-
-    /** [updated] as it fits beside the period and the reset, [width] dp wide. */
-    fun updatedFor(width: Int, updated: String): String = when {
-        width >= 345 -> updated
-        width >= 300 -> updated.removeSuffix(" 갱신")
-        else -> ""
     }
 
     fun isOld(uploadedAt: Long, now: Long): Boolean {
