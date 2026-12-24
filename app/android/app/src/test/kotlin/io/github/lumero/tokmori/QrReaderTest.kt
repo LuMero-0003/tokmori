@@ -18,11 +18,15 @@ class QrReaderTest {
     private val width = 1280
     private val height = 720
 
-    /** [size]: the code's side in pixels; [stride]: bytes of a row. */
+    /**
+     * [size]: the code's side in pixels; [slant]: the phone held to its side,
+     * three sides away, in degrees; [stride]: bytes of a row.
+     */
     private fun frame(
         text: String = link,
         size: Double = 300.0,
         degrees: Double = 0.0,
+        slant: Double = 0.0,
         stride: Int = width,
         dark: Int = 40,
         light: Int = 220,
@@ -40,8 +44,11 @@ class QrReaderTest {
         val a = Math.toRadians(degrees)
         val pixels = ByteArray(stride * height) { 0x55 }
         for (y in 0 until height) for (x in 0 until width) {
-            val dx = x - width / 2.0
-            val dy = y - height / 2.0
+            val away = 3 * size
+            val s = Math.toRadians(slant)
+            val px = x - width / 2.0
+            val dx = px * away / (away * cos(s) - px * sin(s))
+            val dy = (y - height / 2.0) * (away + dx * sin(s)) / away
             val u = floor(((dx * cos(a) + dy * sin(a)) / size + 0.5) * code.width).toInt()
             val v = floor(((-dx * sin(a) + dy * cos(a)) / size + 0.5) * code.height).toInt()
             val inside = u in 0 until code.width && v in 0 until code.height
@@ -63,6 +70,13 @@ class QrReaderTest {
     fun `turned any way`() {
         for (degrees in listOf(15.0, 45.0, 90.0, 180.0, 270.0, 333.0)) {
             assertEquals("$degrees", link, read(frame(degrees = degrees)))
+        }
+    }
+
+    @Test
+    fun `held at a slant`() {
+        for (slant in listOf(20.0, 40.0)) {
+            assertEquals("$slant", link, read(frame(slant = slant)))
         }
     }
 
