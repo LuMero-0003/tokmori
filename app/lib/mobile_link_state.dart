@@ -32,6 +32,11 @@ Future<ProcessOutput> _noGh(
 /// which neither shows nor changes the user's own link.
 final mobileLinkSavedProvider = Provider<bool>((ref) => true);
 
+/// Under which key: a debug run with the real `gh` has its own.
+final mobileLinkKeyProvider = Provider<String>(
+  (ref) => MobileLinkRecord.prefsKey,
+);
+
 /// Makes the upload policy of a link that uploaded `last`. Tests give
 /// theirs a fake time.
 final uploadPolicyProvider =
@@ -80,10 +85,14 @@ class MobileLinkRecord {
   };
 
   /// Null when there is no (readable) link.
-  static MobileLinkRecord? read(SharedPreferences prefs, DateTime now) {
+  static MobileLinkRecord? read(
+    SharedPreferences prefs,
+    DateTime now, {
+    String key = prefsKey,
+  }) {
     final Object? json;
     try {
-      json = jsonDecode(readStringPref(prefs, prefsKey) ?? 'null');
+      json = jsonDecode(readStringPref(prefs, key) ?? 'null');
     } on FormatException {
       return null;
     }
@@ -171,7 +180,11 @@ class MobileLink extends Notifier<MobileLinkState> {
     ref.listen(settingsProvider.select((s) => s.enabled), (_, _) => _observe());
     final now = _now();
     _record = ref.read(mobileLinkSavedProvider)
-        ? MobileLinkRecord.read(ref.read(sharedPrefsProvider), now)
+        ? MobileLinkRecord.read(
+            ref.read(sharedPrefsProvider),
+            now,
+            key: ref.read(mobileLinkKeyProvider),
+          )
         : null;
     _policy = _newPolicy(_record?.uploads ?? const UploadRecord());
     return _view();
@@ -495,8 +508,9 @@ class MobileLink extends Notifier<MobileLinkState> {
     if (record == null) _halted = false;
     if (!ref.read(mobileLinkSavedProvider)) return true;
     final prefs = ref.read(sharedPrefsProvider);
+    final key = ref.read(mobileLinkKeyProvider);
     final before = _saving;
-    final ok = await (_saving = before.then((_) => _put(prefs, record)));
+    final ok = await (_saving = before.then((_) => _put(prefs, key, record)));
     _unsaved = !ok;
     if (!ok) stderr.writeln('mobile link: could not be saved');
     return ok;
@@ -504,15 +518,13 @@ class MobileLink extends Notifier<MobileLinkState> {
 
   static Future<bool> _put(
     SharedPreferences prefs,
+    String key,
     MobileLinkRecord? record,
   ) async {
     try {
       return record == null
-          ? await prefs.remove(MobileLinkRecord.prefsKey)
-          : await prefs.setString(
-              MobileLinkRecord.prefsKey,
-              jsonEncode(record.toJson()),
-            );
+          ? await prefs.remove(key)
+          : await prefs.setString(key, jsonEncode(record.toJson()));
     } on PlatformException {
       return false;
     }

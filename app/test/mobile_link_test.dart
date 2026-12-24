@@ -874,6 +874,15 @@ void main() {
         );
         addTearDown(c.dispose);
         final link = c.read(mobileLinkProvider.notifier);
+        if (usesReal && debug) {
+          // Only its own link, never the user's.
+          expect(c.read(mobileLinkProvider).phase, isNull);
+          await link.link();
+          expect(ran, 1);
+          expect(prefs.getString(MobileLinkRecord.prefsKey), before);
+          expect(prefs.getString(debugMobileLinkKey), isNotNull);
+          return;
+        }
         if (usesReal) {
           expect(c.read(mobileLinkProvider).gistId, gistId);
           await link.unlink();

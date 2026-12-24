@@ -158,10 +158,18 @@ http.Client debugSampleHttpClient() => MockClient((request) async {
   throw http.ClientException('sample data: nothing is sent', request.url);
 });
 
+/// Where a debug run with the real `gh` keeps its link.
+const debugMobileLinkKey = 'mobile_link_debug_v1';
+
 /// How the link to the phone reaches GitHub in this run: with [realRunner]
-/// only in a release build, or in a debug build that asks for it with
-/// `TOKMORI_DEBUG_REAL_GH=1`. Sample data gets a pretend `gh`. In every run
-/// without the real one the user's own link is neither read nor changed.
+/// only in a release build. Sample data gets a pretend `gh`.
+///
+/// The one exception is a debug build started with
+/// `TOKMORI_DEBUG_REAL_GH=1`: "연결" there creates a real Gist in the account
+/// `gh` is signed in with. It is for trying the whole way to GitHub by hand,
+/// watched, and never set for tests or by a script; unlink before closing,
+/// or the Gist stays. Its link has a key of its own ([debugMobileLinkKey]),
+/// so in no debug run is the user's own link read or changed.
 List<Override> mobileLinkOverrides(
   Map<String, String> env, {
   required bool sample,
@@ -178,7 +186,10 @@ List<Override> mobileLinkOverrides(
   if (fakeServices || debug && env['TOKMORI_DEBUG_REAL_GH'] != '1') {
     return [mobileLinkSavedProvider.overrideWithValue(false)];
   }
-  return [gistClientProvider.overrideWithValue(GistClient(run: realRunner))];
+  return [
+    gistClientProvider.overrideWithValue(GistClient(run: realRunner)),
+    if (debug) mobileLinkKeyProvider.overrideWithValue(debugMobileLinkKey),
+  ];
 }
 
 /// A pretend `gh` that keeps one Gist in memory and starts nothing; the
