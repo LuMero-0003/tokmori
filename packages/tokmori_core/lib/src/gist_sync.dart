@@ -78,26 +78,26 @@ String newGistMarker() {
   ].join();
 }
 
-/// A Gist that [GistClient] has just seen to be the app's own. Only such a
-/// one can be written or deleted.
-class OwnGist {
-  const OwnGist._(this.id);
-  final String id;
-}
-
 sealed class GistResult {
   const GistResult();
 }
 
-/// The Gist asked for, checked.
+/// The app's own Gist, as just seen. It may be changed right after, so
+/// this allows nothing: [GistClient.update] and [GistClient.delete] look
+/// again.
 class GistOwn extends GistResult {
-  const GistOwn(this.gist);
-  final OwnGist gist;
+  const GistOwn(this.id);
+  final String id;
 }
 
 /// Written or deleted.
 class GistDone extends GistResult {
   const GistDone();
+}
+
+/// Not written: the caller did not want it any more.
+class GistUnwanted extends GistResult {
+  const GistUnwanted();
 }
 
 class GistFailed extends GistResult {
@@ -119,7 +119,9 @@ class GistFailed extends GistResult {
 ///
 /// A Gist counts as the app's own only when it has the id asked for, is
 /// secret, has the fixed description and holds nothing but the sync file
-/// with the link's marker ([verify]).
+/// with the link's marker ([verify]). That is looked at right before every
+/// change. Whose Gist it is needs no check: `gh` can change only those of
+/// the account it is signed in with.
 class GistClient {
   const GistClient({
     required this.run,
@@ -155,9 +157,7 @@ class GistClient {
     );
     if (failure != null) return GistFailed(failure);
     final id = _ownId(out!, marker);
-    return id == null
-        ? const GistFailed(GistFailure.unknown)
-        : GistOwn(OwnGist._(id));
+    return id == null ? const GistFailed(GistFailure.unknown) : GistOwn(id);
   }
 
   /// Asks GitHub whether [id] is the Gist created with [marker].
@@ -169,7 +169,7 @@ class GistClient {
     );
     if (failure != null) return GistFailed(failure);
     return _ownId(out!, marker) == id
-        ? GistOwn(OwnGist._(id))
+        ? GistOwn(id)
         : const GistFailed(GistFailure.notOurs);
   }
 
@@ -208,21 +208,29 @@ class GistClient {
     return const GistFailed(GistFailure.gone);
   }
 
-  Future<GistResult> update(OwnGist gist, String payload) =>
-      _change('PATCH', gist, body: _files(payload));
+  /// Writes [payload] into the Gist [id] created with [marker]. [wanted]
+  /// is asked once the Gist has been looked at, right before writing.
+  Future<GistResult> update(
+    String id, {
+    required String marker,
+    required String payload,
+    required bool Function() wanted,
+  }) => _change('PATCH', id, marker, wanted: wanted, body: _files(payload));
 
-  Future<GistResult> delete(OwnGist gist) => _change('DELETE', gist);
+  Future<GistResult> delete(String id, {required String marker}) =>
+      _change('DELETE', id, marker);
 
   Future<GistResult> _change(
     String method,
-    OwnGist gist, {
+    String id,
+    String marker, {
+    bool Function()? wanted,
     Map<String, Object>? body,
   }) async {
-    final (_, failure) = await _call(
-      method,
-      'gists/${_checked(gist.id)}',
-      body: body,
-    );
+    final seen = await verify(id, marker);
+    if (seen is! GistOwn) return seen;
+    if (!(wanted?.call() ?? true)) return const GistUnwanted();
+    final (_, failure) = await _call(method, 'gists/$id', body: body);
     return failure == null ? const GistDone() : GistFailed(failure);
   }
 

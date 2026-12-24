@@ -104,7 +104,7 @@ void main() {
           ),
         ),
       ).create(text, marker: marker);
-      expect((r as GistOwn).gist.id, id);
+      expect((r as GistOwn).id, id);
       final c = calls.single;
       expect(c.executable, 'gh');
       expect(c.args.take(3), ['api', '--hostname', 'github.com']);
@@ -141,33 +141,61 @@ void main() {
       }
     });
 
-    test('only a verified gist is updated or deleted', () async {
-      final own = await client(out(gist())).verify(id, marker) as GistOwn;
-      expect(own.gist.id, id);
+    test('each update and deletion looks at the gist first', () async {
+      final ok = client(out(gist()));
+      for (var i = 0; i < 2; i++) {
+        expect(
+          await ok.update(
+            id,
+            marker: marker,
+            payload: payload(marker),
+            wanted: () => true,
+          ),
+          isA<GistDone>(),
+        );
+      }
+      expect(await ok.delete(id, marker: marker), isA<GistDone>());
+      expect(calls, hasLength(6));
+      for (final i in [0, 2, 4]) {
+        expect(
+          calls[i].args,
+          containsAllInOrder(['--method', 'GET', 'gists/$id']),
+        );
+      }
       expect(
-        calls.single.args,
-        containsAllInOrder(['--method', 'GET', 'gists/$id']),
-      );
-      calls.clear();
-      final ok = client(out(''));
-      expect(await ok.update(own.gist, payload(marker)), isA<GistDone>());
-      expect(await ok.delete(own.gist), isA<GistDone>());
-      expect(
-        calls[0].args,
+        calls[1].args,
         containsAllInOrder(['--method', 'PATCH', 'gists/$id', '--silent']),
       );
-      expect(jsonDecode(calls[0].stdin!), {
+      expect(jsonDecode(calls[1].stdin!), {
         'files': {
           'tokenmori.json': {'content': payload(marker)},
         },
       });
+      expect(calls[3].args, contains('PATCH'));
       expect(
-        calls[1].args,
+        calls[5].args,
         containsAllInOrder(['--method', 'DELETE', 'gists/$id', '--silent']),
       );
-      expect(calls[1].stdin, isNull);
-      expect(calls[1].args, isNot(contains('--input')));
+      expect(calls[5].stdin, isNull);
+      expect(calls[5].args, isNot(contains('--input')));
     });
+
+    test(
+      'an update not wanted any more after the look writes nothing',
+      () async {
+        final r = await client(out(gist())).update(
+          id,
+          marker: marker,
+          payload: payload(marker),
+          wanted: () {
+            expect(calls, hasLength(1));
+            return false;
+          },
+        );
+        expect(r, isA<GistUnwanted>());
+        expect(calls.single.args, contains('GET'));
+      },
+    );
 
     test('another gist, even the user\'s own, is refused', () async {
       final file = {
@@ -226,8 +254,20 @@ void main() {
         ('output cut off', '${gist().substring(0, 60)}\n[tokmori] output'),
         ('nothing', ''),
       ]) {
-        final r = await client(out(answer)).verify(id, marker);
-        expect((r as GistFailed).reason, GistFailure.notOurs, reason: why);
+        final c = client(out(answer));
+        for (final r in [
+          await c.verify(id, marker),
+          await c.update(
+            id,
+            marker: marker,
+            payload: payload(marker),
+            wanted: () => true,
+          ),
+          await c.delete(id, marker: marker),
+        ]) {
+          expect((r as GistFailed).reason, GistFailure.notOurs, reason: why);
+        }
+        expect(calls.every((c) => c.args.contains('GET')), isTrue);
       }
     });
 
@@ -263,7 +303,7 @@ void main() {
         'gists/$other': gist(gid: other, mark: 'e' * 32),
         'gists/$id': gist(),
       }).find(marker);
-      expect((found as GistOwn).gist.id, id);
+      expect((found as GistOwn).id, id);
       expect(calls.every((c) => c.args.contains('GET')), isTrue);
 
       expect(
@@ -284,6 +324,7 @@ void main() {
       final c = GistClient(run: neverRun);
       expect(() => c.verify('../user', marker), throwsArgumentError);
       expect(() => c.verify('--help', marker), throwsArgumentError);
+      expect(() => c.delete('--help', marker: marker), throwsArgumentError);
       expect(neverRunCalls, 0);
     });
 

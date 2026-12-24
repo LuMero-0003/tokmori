@@ -249,7 +249,7 @@ void main() {
       await t.pump(const Duration(minutes: 14));
       expect(gh.methods, ['POST']);
       await t.pump(const Duration(minutes: 1));
-      expect(gh.methods, ['POST', 'PATCH']);
+      expect(gh.methods, ['POST', 'GET', 'PATCH']);
     });
 
     testWidgets('a failure that made nothing keeps nothing and says why', (
@@ -314,7 +314,7 @@ void main() {
       expect(state(c).unsaved, isTrue);
     });
 
-    testWidgets('linked: a change goes up, checked first once a run', (
+    testWidgets('linked: a change goes up, the Gist checked before each', (
       t,
     ) async {
       await gh.linked(prefs);
@@ -328,7 +328,7 @@ void main() {
       await t.pump(const Duration(seconds: 49));
       expect(gh.methods, hasLength(2));
       await t.pump(const Duration(seconds: 11));
-      expect(gh.methods, ['GET', 'PATCH', 'PATCH']);
+      expect(gh.methods, ['GET', 'PATCH', 'GET', 'PATCH']);
       final w = gh.payload.providers[ProviderId.claude]!.windows;
       expect(w.first.usedPercent, 50);
       expect(
@@ -342,6 +342,31 @@ void main() {
         50,
       );
     });
+
+    for (final (what, change) in <(String, void Function(Map))>[
+      ('made public', (g) => g['public'] = true),
+      ('described otherwise', (g) => g['description'] = 'my notes'),
+      (
+        'given a second file',
+        (g) => (g['files'] as List).add(<String, dynamic>{}),
+      ),
+      ('given another content', (g) => g['files'][0]['content'] = '{}'),
+    ]) {
+      testWidgets('$what between two uploads: not written again', (t) async {
+        await gh.linked(prefs);
+        final c = await container(t);
+        link(c).onSnapshots({ProviderId.claude: claudeSnap()});
+        await t.pump(UploadPolicy.settle);
+        expect(state(c).failure, isNull);
+        change(gh.gist!);
+        final before = jsonEncode(gh.gist);
+        link(c).onSnapshots({ProviderId.claude: claudeSnap(fiveHour: 50)});
+        await t.pump(const Duration(minutes: 1));
+        expect(gh.methods, ['GET', 'PATCH', 'GET']);
+        expect(state(c).failure, GistFailure.notOurs);
+        expect(jsonEncode(gh.gist), before);
+      });
+    }
 
     testWidgets('a Gist that is not ours is neither written nor deleted', (
       t,
@@ -439,6 +464,44 @@ void main() {
       link(c).onSnapshots({ProviderId.claude: claudeSnap(fiveHour: 9)});
       await t.pump(const Duration(hours: 1));
       expect(gh.methods, hasLength(4));
+    });
+
+    testWidgets('unlinking while the Gist is looked at: nothing goes up', (
+      t,
+    ) async {
+      await gh.linked(prefs);
+      final before = jsonEncode(gh.gist);
+      final c = await container(t);
+      final slow = Completer<void>();
+      gh.delay = (_) => slow.future;
+      link(c).onSnapshots({ProviderId.claude: claudeSnap()});
+      await t.pump(UploadPolicy.settle);
+      expect(gh.methods, ['GET']);
+      final done = link(c).unlink();
+      await t.pump();
+      // The deletion fails, so what is up there stays readable.
+      gh.fail('error connecting to api.github.com');
+      slow.complete();
+      expect(await done, isFalse);
+      expect(gh.methods, ['GET', 'GET']);
+      expect(jsonEncode(gh.gist), before);
+      expect(state(c).phase, LinkPhase.unlinking);
+      expect(state(c).busy, isFalse);
+    });
+
+    testWidgets('quitting while the Gist is looked at: nothing goes up', (
+      t,
+    ) async {
+      await gh.linked(prefs);
+      final c = await container(t);
+      final slow = Completer<void>();
+      gh.delay = (_) => slow.future;
+      link(c).onSnapshots({ProviderId.claude: claudeSnap()});
+      await t.pump(UploadPolicy.settle);
+      unawaited(link(c).stop());
+      slow.complete();
+      await t.pump();
+      expect(gh.methods, ['GET']);
     });
 
     testWidgets('a Gist that cannot be deleted: no upload any more, deleting '

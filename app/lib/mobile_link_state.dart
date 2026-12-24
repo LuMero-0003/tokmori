@@ -146,8 +146,6 @@ class MobileLink extends Notifier<MobileLinkState> {
   late UploadPolicy _policy;
   Map<ProviderId, ProviderSnapshot> _snaps = const {};
 
-  /// Checked in this run; only this is written to.
-  OwnGist? _gist;
   Timer? _timer;
   bool _stopped = false;
 
@@ -237,25 +235,27 @@ class MobileLink extends Notifier<MobileLinkState> {
   Future<void> _upload() async {
     final record = _record;
     if (record == null || record.phase != LinkPhase.linked) return;
-    final client = ref.read(gistClientProvider);
-    final text = _policy.start(_now()).encode(marker: record.marker);
-    GistResult r = switch (_gist) {
-      null => await client.verify(record.gistId!, record.marker),
-      final gist => GistOwn(gist),
-    };
-    // The link may have been dropped meanwhile.
-    if (!ref.mounted || _record?.marker != record.marker) return;
-    if (r case GistOwn(:final gist)) {
-      _gist = gist;
-      r = await client.update(gist, text);
-      if (!ref.mounted || _record?.marker != record.marker) return;
-    }
+    if (_stopped) return;
+    bool same() => ref.mounted && _record?.marker == record.marker;
+    final r = await ref
+        .read(gistClientProvider)
+        .update(
+          record.gistId!,
+          marker: record.marker,
+          payload: _policy.start(_now()).encode(marker: record.marker),
+          // Unlinked, dropped or quitting since the Gist was looked at.
+          wanted: () =>
+              same() &&
+              !_stopped &&
+              _record?.phase == LinkPhase.linked &&
+              _record?.gistId == record.gistId,
+        );
+    if (r is GistUnwanted || !same()) return;
     final failure = r is GistFailed ? r.reason : null;
     if (failure == null) {
       _policy.succeeded();
     } else {
       _policy.failed();
-      _gist = null;
       _halted = failure == GistFailure.notOurs;
     }
     final saved = await _save(uploads: _policy.record);
@@ -299,7 +299,7 @@ class MobileLink extends Notifier<MobileLinkState> {
     if (find) {
       final found = await client.find(record.marker);
       if (!ref.mounted) return;
-      if (found case GistOwn(:final gist)) return _linked(gist);
+      if (found case GistOwn(:final id)) return _linked(id);
       final reason = found is GistFailed ? found.reason : GistFailure.unknown;
       if (reason != GistFailure.gone) {
         state = _view(failure: reason);
@@ -310,9 +310,9 @@ class MobileLink extends Notifier<MobileLinkState> {
     final r = await client.create(text, marker: record.marker);
     if (!ref.mounted) return;
     switch (r) {
-      case GistOwn(:final gist):
+      case GistOwn(:final id):
         _policy.succeeded();
-        await _linked(gist);
+        await _linked(id);
       case GistFailed(:final reason):
         final made = switch (reason) {
           GistFailure.ghMissing ||
@@ -323,17 +323,16 @@ class MobileLink extends Notifier<MobileLinkState> {
         };
         final saved = made || await _write(null);
         if (ref.mounted) state = _view(failure: reason, unsaved: !saved);
-      case GistDone():
+      case GistDone() || GistUnwanted():
         state = _view(failure: GistFailure.unknown);
     }
   }
 
-  Future<void> _linked(OwnGist gist) async {
-    _gist = gist;
+  Future<void> _linked(String gistId) async {
     _halted = false;
     final saved = await _save(
       phase: LinkPhase.linked,
-      gistId: gist.id,
+      gistId: gistId,
       uploads: _policy.record,
     );
     if (!ref.mounted) return;
@@ -365,11 +364,10 @@ class MobileLink extends Notifier<MobileLinkState> {
     state = _view(busy: true);
     final client = ref.read(gistClientProvider);
     final id = record.gistId;
-    // Always looked at again right before.
-    var r = id == null
-        ? await client.find(record.marker)
-        : await client.verify(id, record.marker);
-    if (r case GistOwn(:final gist)) r = await client.delete(gist);
+    GistResult r = id == null ? await client.find(record.marker) : GistOwn(id);
+    if (r case GistOwn(:final id)) {
+      r = await client.delete(id, marker: record.marker);
+    }
     if (!ref.mounted) return;
     var failure = r is GistFailed ? r.reason : null;
     if (failure == GistFailure.gone && await _reallyGone(id)) failure = null;
@@ -440,10 +438,7 @@ class MobileLink extends Notifier<MobileLinkState> {
   /// Keeps [record] here and on disk; false when the disk refused.
   Future<bool> _write(MobileLinkRecord? record) async {
     _record = record;
-    if (record == null) {
-      _gist = null;
-      _halted = false;
-    }
+    if (record == null) _halted = false;
     if (!ref.read(mobileLinkSavedProvider)) return true;
     final prefs = ref.read(sharedPrefsProvider);
     bool ok;
