@@ -44,7 +44,7 @@
             android:layout_weight="1"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingVertical="2dp">
+            android:paddingVertical="1dp">
 
             <FrameLayout
                 android:layout_width="24dp"
@@ -104,7 +104,7 @@
             android:layout_weight="1"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingVertical="2dp">
+            android:paddingVertical="1dp">
 
             <FrameLayout
                 android:layout_width="24dp"
@@ -164,7 +164,7 @@
             android:layout_weight="1"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingVertical="2dp">
+            android:paddingVertical="1dp">
 
             <FrameLayout
                 android:layout_width="24dp"
