@@ -33,6 +33,7 @@ class WidgetContentTest {
         val five = v.view(Period.FIVE_HOUR)
         assertEquals("5시간", five.label)
         assertEquals(listOf("Claude Code", "Codex", "Gemini", "OpenCode"), five.rings.map { it.name })
+        assertEquals(listOf("Claude", "Codex", "Gemini", "OpenCode"), five.rings.map { it.short })
         assertEquals("42%", five.rings[0].text)
         assertEquals(42.0, five.rings[0].used!!, 0.0)
         assertEquals("low", five.rings[0].level)
@@ -100,6 +101,16 @@ class WidgetContentTest {
         assertEquals(42.5, v.resets.single().used, 0.0)
         val said = mapOf("generation" to 4_000_000_000L, "message" to mapOf("title" to "a", "detail" to "b"))
         assertEquals(WidgetContent.Message("a", "b"), of(link, said))
+    }
+
+    @Test
+    fun theShortNameOrTheWholeInAnOlderModel() {
+        fun read(ring: Map<*, *>) =
+            of(link, model + ("periods" to mapOf("fiveHour" to (five + ("rings" to listOf(ring))), "weekly" to week)))
+        fun short(ring: Map<*, *>) = (read(ring) as WidgetContent.Values).view(null).rings.single().short
+        assertEquals("Claude", short(ring + ("short" to "Claude")))
+        assertEquals("Claude Code", short(ring))
+        for (odd in listOf(null, 5)) assertEquals(WidgetContent.Unavailable, read(ring + ("short" to odd)))
     }
 
     @Test

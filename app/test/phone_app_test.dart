@@ -329,7 +329,7 @@ void main() {
       await open(t);
       await t.tap(find.byTooltip('설정'));
       await t.pumpAndSettle();
-      await t.ensureVisible(find.text('연결 해제'));
+      await t.scrollUntilVisible(find.text('연결 해제'), 200);
       await t.pumpAndSettle();
       await t.tap(find.text('연결 해제'));
       await t.pumpAndSettle();
