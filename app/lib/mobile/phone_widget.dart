@@ -50,7 +50,7 @@ Map<String, Object> _shown(
   }
   final rings = <Map<String, Object>>[];
   final resets = <Map<String, Object>>[];
-  // What Mori's mood goes by, as on the PC's widget: all limits of the period.
+  // What Mori's mood goes by: all limits of the period with current values.
   final mood = <Map<String, Object>>[];
   for (final MapEntry(key: id, value: entry) in payload.providers.entries) {
     final snap = periodView(
@@ -69,10 +69,8 @@ Map<String, Object> _shown(
         'resetAt': ?w!.resetAt?.millisecondsSinceEpoch,
       },
     });
-    final readable =
-        snap.status == SnapshotStatus.ok || snap.status == SnapshotStatus.stale;
     for (final w in snap.windows) {
-      if (readable) {
+      if (snap.status == SnapshotStatus.ok) {
         mood.add({
           'used': w.usedPercent,
           'resetAt': ?w.resetAt?.millisecondsSinceEpoch,

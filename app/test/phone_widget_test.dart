@@ -108,13 +108,13 @@ void main() {
     final week = model(c, period: WidgetPeriod.weekly);
     expect(week['period'], '주간');
     expect(week['resets'], isNot(five['resets']));
-    // Mori's mood: every readable limit of the period, used (not left).
+    // Mori's mood: the period's limits that are current, used (not left).
     List<Object?> used(Map<String, Object> m) => [
       for (final w in m['mood']! as List) (w as Map)['used'],
     ];
-    expect(used(five), [42.0, 87.0]);
+    expect(used(five), [42.0]);
     expect(used(model(c, showRemaining: true)), used(five));
-    expect(used(week), [55.0, 5.0, 31.0]);
+    expect(used(week), [55.0, 5.0]);
     expect((week['mood']! as List)[1], isNot(contains('resetAt')));
   });
 

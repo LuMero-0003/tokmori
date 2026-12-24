@@ -29,6 +29,9 @@ enum PhoneMoriState {
     'PC가 켜져 있는지 봐 줄래요?',
     '이전 값만 들고 있어요. 새 소식 기다려요',
   ]),
+
+  /// The PC is there, but got no new values itself.
+  stale(['PC도 새 값을 못 받았어요. 이전 값만 있어요', 'PC가 새 값을 받으면 알려 줄게요']),
   waiting(['리셋 시각이 지났어요. PC 소식을 기다려요', 'PC가 갱신하면 새 값이 보여요']),
   empty(['PC에서 받은 사용량이 아직 없어요']),
   current([]);
@@ -56,18 +59,24 @@ PhoneMoriState phoneMoriState(PhoneLinkState s, DateTime now) {
   final payload = s.payload;
   if (payload == null) return PhoneMoriState.loading;
   if (phoneIsOld(payload.uploadedAt, now)) return PhoneMoriState.old;
+  final snaps = _snapshots(payload).values;
   final windows = [
-    for (final s in _snapshots(payload).values)
-      if (_readable(s)) ...s.windows,
+    for (final s in snaps)
+      if (_current(s)) ...s.windows,
   ];
-  if (windows.isEmpty) return PhoneMoriState.empty;
+  if (windows.isEmpty) {
+    return snaps.any((s) => _readable(s) && s.windows.isNotEmpty)
+        ? PhoneMoriState.stale
+        : PhoneMoriState.empty;
+  }
   return windows.any((w) => _passed(w, now))
       ? PhoneMoriState.waiting
       : PhoneMoriState.current;
 }
 
 /// The PC's rule (`moriStageFor`) for what still holds at [now]: nothing of
-/// old values, and no limit whose reset has passed. Nothing left: calm.
+/// old values (the upload's, or a service's that the PC got no new ones
+/// of), and no limit whose reset has passed. Nothing left: calm.
 /// The home-screen widget follows it too (`WidgetRules.mood`).
 MoriStage phoneMoriStage(
   Iterable<ProviderSnapshot> snaps,
@@ -75,10 +84,14 @@ MoriStage phoneMoriStage(
   required DateTime uploadedAt,
 }) => phoneIsOld(uploadedAt, now)
     ? MoriStage.calm
-    : moriStageFor([for (final s in snaps) _ahead(s, now)]);
+    : moriStageFor([
+        for (final s in snaps)
+          if (_current(s)) _ahead(s, now),
+      ]);
 
 /// What Mori says when a card is tapped: as on the PC, of the limits whose
-/// reset is still ahead.
+/// reset is still ahead. An old value is told as on the card, and named so
+/// ("이전 값").
 String phoneCardLine(
   ProviderSnapshot snap,
   DateTime now, {
@@ -106,6 +119,9 @@ String phoneCardLine(
 
 bool _readable(ProviderSnapshot s) =>
     s.status == SnapshotStatus.ok || s.status == SnapshotStatus.stale;
+
+/// Its values are the PC's latest.
+bool _current(ProviderSnapshot s) => s.status == SnapshotStatus.ok;
 
 bool _passed(UsageWindow w, DateTime now) =>
     formatCountdown(w.resetAt, now) == resetPassedText;
@@ -152,6 +168,10 @@ class PhoneMoriRow extends ConsumerState<PhoneMori> {
   int _sayIds = 0;
   Timer? _idle;
 
+  /// At the next reset: until the clock's next tick Mori would still quote
+  /// a limit that has just passed.
+  Timer? _reset;
+
   @override
   void initState() {
     super.initState();
@@ -165,6 +185,7 @@ class PhoneMoriRow extends ConsumerState<PhoneMori> {
   @override
   void dispose() {
     _idle?.cancel();
+    _reset?.cancel();
     super.dispose();
   }
 
@@ -229,6 +250,23 @@ class PhoneMoriRow extends ConsumerState<PhoneMori> {
     });
   }
 
+  void _syncReset(Iterable<ProviderSnapshot> snaps, DateTime now) {
+    _reset?.cancel();
+    final soon = now.add(NowTicker.period);
+    final next = [
+      for (final s in snaps)
+        for (final w in s.windows)
+          if (w.resetAt case final at?
+              when at.isAfter(now) && !at.isAfter(soon))
+            at,
+    ];
+    if (next.isEmpty) return;
+    final at = next.reduce((a, b) => a.isBefore(b) ? a : b);
+    _reset = Timer(at.difference(now), () {
+      if (mounted) setState(() {});
+    });
+  }
+
   void say(String line) => setState(() => _say = MoriSay(++_sayIds, line));
 
   String _idleLine() {
@@ -258,9 +296,11 @@ class PhoneMoriRow extends ConsumerState<PhoneMori> {
     ref.listen(phoneLinkProvider, _onLink);
     _syncIdle(ref.watch(appVisibleProvider));
     final link = ref.watch(phoneLinkProvider);
-    final now = ref.watch(nowProvider).toUtc();
+    ref.watch(nowProvider);
+    final now = ref.read(clockProvider)().toUtc();
     final payload = link.payload;
     final snaps = _snapshots(payload);
+    _syncReset(snaps.values, now);
     final state = phoneMoriState(link, now);
     final showRemaining = ref.watch(
       phoneSettingsProvider.select((s) => s.showRemaining),
@@ -276,7 +316,14 @@ class PhoneMoriRow extends ConsumerState<PhoneMori> {
             ? phoneMoriStage(snaps.values, now, uploadedAt: payload.uploadedAt)
             : MoriStage.calm,
         summary: state == PhoneMoriState.current
-            ? moriSummary(snaps, now, showRemaining: showRemaining)
+            ? moriSummary(
+                {
+                  for (final e in snaps.entries)
+                    if (_current(e.value)) e.key: e.value,
+                },
+                now,
+                showRemaining: showRemaining,
+              )
             : state.lines.first,
         height: _height,
         bubbleRoom: true,

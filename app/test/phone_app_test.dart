@@ -1025,6 +1025,37 @@ void main() {
       }
     });
 
+    testWidgets("a service the PC got nothing new of: neither Mori's words nor "
+        'its face go by it', (t) async {
+      final stale = codexSnap().copyWith(status: SnapshotStatus.stale);
+      final snaps = [claudeSnap(fiveHour: 10, week: 5), stale];
+      await linked(payload(snaps: snaps));
+      github.text(payload(snaps: snaps));
+      await open(t);
+      expect(mori(t).stage, MoriStage.calm);
+      expect(mori(t).summary, startsWith('Claude '));
+      await t.pumpWidget(const SizedBox());
+      await linked(payload(snaps: [stale]));
+      github.text(payload(snaps: [stale]), etag: '"2"');
+      await open(t);
+      expect(mori(t).stage, MoriStage.calm);
+      expect(mori(t).summary, PhoneMoriState.stale.lines.first);
+    });
+
+    testWidgets('a limit is not quoted a moment longer than its reset', (
+      t,
+    ) async {
+      // Codex: 35 minutes from fixedNow.
+      github.text(payload(ago: const Duration(minutes: -20)));
+      await linked(payload(ago: const Duration(minutes: -20)));
+      now = fixedNow.add(const Duration(minutes: 34, seconds: 50));
+      await open(t);
+      expect(mori(t).summary, contains('87%'));
+      now = fixedNow.add(const Duration(minutes: 35));
+      await t.pump(const Duration(seconds: 10));
+      expect(mori(t).summary, PhoneMoriState.waiting.lines.first);
+    });
+
     testWidgets('new values: reacts as on the PC, not to old ones', (t) async {
       await linked(payload(snaps: [claudeSnap(fiveHour: 20, week: 10)]));
       github.text(payload(snaps: [claudeSnap(fiveHour: 85, week: 10)]));
@@ -1239,6 +1270,14 @@ void main() {
       expect(
         of(p(snaps: [codexSnap().copyWith(status: SnapshotStatus.needsLogin)])),
         PhoneMoriState.empty,
+      );
+      final stale = codexSnap().copyWith(status: SnapshotStatus.stale);
+      expect(of(p(snaps: [stale])), PhoneMoriState.stale);
+      expect(of(p(snaps: [stale, claudeSnap()])), PhoneMoriState.current);
+      // Codex's reset has passed; its old values are not waited for.
+      expect(
+        of(p(ago: 0, snaps: [stale, claudeSnap()]), null, 30),
+        PhoneMoriState.current,
       );
       for (final problem in PhoneProblem.values) {
         if (problem == PhoneProblem.unsaved) {
