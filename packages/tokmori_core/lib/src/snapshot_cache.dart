@@ -2,39 +2,26 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'models.dart';
-import 'plan_rules.dart';
-import 'stats/privacy.dart';
+import 'safe_values.dart';
 
 /// A cache file larger than this is not read.
 const snapshotCacheMaxBytes = 64 * 1024;
 
 const _version = 1;
-const _maxWindows = 16;
-const _maxText = 64;
 
 /// The last good snapshot of each provider, kept across restarts so the
 /// app has something to show before the first answer (review A2). Only a
 /// snapshot with status ok and limits is kept, and of it only the plan,
 /// the windows and `fetchedAt`: no message, failure, balance (DeepSeek's
 /// money is never written) or anything from the provider's answer beyond
-/// those values. No text from the provider is written either: window ids
-/// and labels are made by [safeWindow] (a model or group name it does not
-/// know becomes "기타 한도" under a hashed id), and only a known plan
-/// ([planDisplayName]) is kept. What is written passes the reader's
-/// limits.
+/// those values. No text from the provider is written either (see
+/// [safeValuesJson]). What is written passes the reader's limits.
 String encodeSnapshotCache(Iterable<ProviderSnapshot> snaps) {
   final providers = <String, Object>{};
   for (final s in snaps) {
     if (s.status != SnapshotStatus.ok || s.windows.isEmpty) continue;
     if (s.balances.isNotEmpty || s.provider == ProviderId.deepseek) continue;
-    final plan = s.plan;
-    providers[s.provider.name] = {
-      if (plan != null && planDisplayName(plan) != null) 'plan': plan,
-      'fetchedAt': s.fetchedAt.toIso8601String(),
-      'windows': [
-        for (final w in s.windows.take(_maxWindows)) _safe(w).toJson(),
-      ],
-    };
+    providers[s.provider.name] = safeValuesJson(s);
   }
   final text = jsonEncode({'version': _version, 'providers': providers});
   // Cannot happen with the limits above; never write what is not read.
@@ -42,17 +29,6 @@ String encodeSnapshotCache(Iterable<ProviderSnapshot> snaps) {
     return jsonEncode({'version': _version, 'providers': const {}});
   }
   return text;
-}
-
-UsageWindow _safe(UsageWindow w) {
-  final safe = safeWindow(w.id);
-  return UsageWindow(
-    id: safe.id,
-    label: safe.label,
-    duration: w.duration,
-    usedPercent: w.usedPercent,
-    resetAt: w.resetAt,
-  );
 }
 
 /// The snapshots in [text] (see [encodeSnapshotCache]), each with status
@@ -83,28 +59,13 @@ Map<ProviderId, ProviderSnapshot> decodeSnapshotCache(String text) {
 }
 
 ProviderSnapshot? _entry(ProviderId id, Map<String, dynamic> json) {
-  final windows = json['windows'];
-  final fetchedAt = DateTime.tryParse('${json['fetchedAt']}');
-  final plan = json['plan'];
-  if (windows is! List || windows.isEmpty || fetchedAt == null) return null;
-  final read = <UsageWindow>[];
-  try {
-    for (final w in windows.take(_maxWindows)) {
-      if (w is! Map<String, dynamic>) return null;
-      final window = UsageWindow.fromJson(w);
-      if (window.id.length > _maxText || window.label.length > _maxText) {
-        return null;
-      }
-      read.add(window);
-    }
-  } on FormatException {
-    return null;
-  }
+  final values = readSafeValues(json);
+  if (values == null || values.windows.isEmpty) return null;
   return ProviderSnapshot(
     provider: id,
-    plan: plan is String && plan.length <= _maxText ? plan : null,
-    windows: read,
-    fetchedAt: fetchedAt,
+    plan: values.plan,
+    windows: values.windows,
+    fetchedAt: values.fetchedAt,
     status: SnapshotStatus.stale,
     cached: true,
   );
