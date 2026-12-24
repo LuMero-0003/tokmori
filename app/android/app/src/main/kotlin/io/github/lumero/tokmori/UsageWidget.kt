@@ -219,7 +219,8 @@ class UsageWidget : HomeWidgetProvider() {
         val uploadedAt = content.uploadedAt
         val old = WidgetRules.isOld(uploadedAt, now)
         views.setTextViewText(R.id.period, view.label)
-        views.setTextViewText(R.id.updated, WidgetRules.updated(uploadedAt, now))
+        val updated = WidgetRules.updated(uploadedAt, now)
+        views.setTextViewText(R.id.updated, WidgetRules.updatedFor(size.width, updated))
         views.setTextViewText(R.id.reset, WidgetRules.nextText(view.resets, now))
 
         val rings = view.rings
@@ -249,13 +250,13 @@ class UsageWidget : HomeWidgetProvider() {
             val passed = ring.resetAt != null && WidgetRules.passed(ring.resetAt, now)
             val waits = if (passed) " · ${WidgetRules.RESET_PASSED}" else ""
             views.setViewVisibility(slot.root, View.VISIBLE)
-            views.setTextViewText(slot.label, ring.initial + waits)
+            views.setTextViewText(slot.label, ring.name)
             views.setContentDescription(
                 slot.root,
                 "${ring.name} ${ring.text ?: "값 없음"}$waits",
             )
-            views.setImageViewBitmap(slot.day, draw(context, ring, DAY, old))
-            views.setImageViewBitmap(slot.night, draw(context, ring, NIGHT, old))
+            views.setImageViewBitmap(slot.day, draw(context, ring, DAY, old, passed))
+            views.setImageViewBitmap(slot.night, draw(context, ring, NIGHT, old, passed))
         }
         return views
     }
@@ -283,13 +284,24 @@ class UsageWidget : HomeWidgetProvider() {
 
     private class Colors(val text: Int, val muted: Int, val track: Int)
 
-    private fun draw(context: Context, ring: WidgetContent.Ring, colors: Colors, old: Boolean): Bitmap {
+    /**
+     * Dim when [old] or when its reset has passed ([waits]), which it also
+     * says below the number: beside the name there is no room for it.
+     */
+    private fun draw(
+        context: Context,
+        ring: WidgetContent.Ring,
+        colors: Colors,
+        old: Boolean,
+        waits: Boolean,
+    ): Bitmap {
         val size = (RING_DP * context.resources.displayMetrics.density).toInt()
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        if (old) canvas.saveLayerAlpha(null, OLD_ALPHA)
-        val stroke = size * 0.1f
-        val box = RectF(stroke / 2, stroke / 2, size - stroke / 2, size - stroke / 2)
+        if (old || waits) canvas.saveLayerAlpha(null, OLD_ALPHA)
+        val stroke = size * RING_SHARE * 0.1f
+        val edge = (size * (1 - RING_SHARE) + stroke) / 2
+        val box = RectF(edge, edge, size - edge, size - edge)
         val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = stroke
@@ -322,8 +334,14 @@ class UsageWidget : HomeWidgetProvider() {
             textSize = size * 0.25f
         }
         val middle = (size - number.ascent() - number.descent()) / 2
-        canvas.drawText(ring.text ?: "—", size / 2f, middle, number)
-        if (old) canvas.restore()
+        val up = if (waits) size * 0.05f else 0f
+        canvas.drawText(ring.text ?: "—", size / 2f, middle - up, number)
+        if (waits) {
+            number.color = colors.muted
+            number.textSize = size * 0.14f
+            canvas.drawText(WidgetRules.RESET_PASSED_SHORT, size / 2f, size * 0.7f, number)
+        }
+        if (old || waits) canvas.restore()
         return bitmap
     }
 
@@ -334,6 +352,9 @@ class UsageWidget : HomeWidgetProvider() {
         const val EXTRA_PERIOD = "period"
         const val REDRAW_MS = 5 * 60_000L
         const val RING_DP = 72
+
+        /** How much of its place a ring takes. */
+        const val RING_SHARE = 0.9f
 
         /** res/xml/usage_widget_info.xml; until the launcher tells more. */
         val SMALLEST = Size(250, 110)

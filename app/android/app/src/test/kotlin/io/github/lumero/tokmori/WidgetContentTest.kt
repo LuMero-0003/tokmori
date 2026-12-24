@@ -10,12 +10,12 @@ class WidgetContentTest {
     private val now = 1_800_000_000_000L
     private val link = mapOf("id" to "a", "generation" to 4_000_000_000L)
     private val ring = mapOf(
-        "initial" to "C", "name" to "Claude", "text" to "42%",
+        "name" to "Claude Code", "text" to "42%",
         "share" to 42, "level" to "low", "resetAt" to now,
     )
     private val five = mapOf(
         "period" to "5시간",
-        "rings" to listOf(ring, mapOf("initial" to "X", "name" to "Codex")),
+        "rings" to listOf(ring, mapOf("name" to "Codex")),
         "resets" to listOf(mapOf("name" to "Claude", "at" to now, "used" to 42.5)),
         "mood" to listOf(mapOf("used" to 42.5, "resetAt" to now), mapOf("used" to 0)),
     )

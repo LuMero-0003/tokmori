@@ -105,7 +105,7 @@ void main() {
     final five = view(both, WidgetPeriod.fiveHour);
     expect(five['period'], '5시간');
     final rings = five['rings']! as List<Map<String, Object>>;
-    expect(rings.map((r) => r['initial']), ['C', 'X', 'G']);
+    expect(rings.map((r) => r['name']), ['Claude Code', 'Codex', 'Gemini']);
     expect(rings[0]['text'], '42%');
     expect(rings[0]['share'], 42.0);
     expect(rings[0]['level'], 'low');

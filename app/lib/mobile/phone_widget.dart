@@ -77,8 +77,8 @@ Map<String, Object> _view(
     final w = selectRings(snap.windows).outer;
     final used = w?.usedPercent;
     rings.add({
-      'initial': providerInitial(id),
-      'name': providerName(id),
+      // "Codex" and "Gemini" are known by their short names.
+      'name': id == ProviderId.claude ? providerFullName(id) : providerName(id),
       if (used != null) ...{
         'text': percentText(used, showRemaining: showRemaining),
         'share': showRemaining ? 100 - used : used,

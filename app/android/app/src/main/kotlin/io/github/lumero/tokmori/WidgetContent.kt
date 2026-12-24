@@ -28,7 +28,6 @@ sealed interface WidgetContent {
 
     /** [text], [share] and [level] are null without a value. */
     data class Ring(
-        val initial: String,
         val name: String,
         val text: String?,
         val share: Double,
@@ -120,13 +119,11 @@ sealed interface WidgetContent {
         )
 
         private fun ring(json: Map<*, *>): Ring? {
-            val initial = json["initial"].text() ?: return null
             val name = json["name"].text() ?: return null
-            if ("text" !in json) return Ring(initial, name, null, 0.0, null, null)
+            if ("text" !in json) return Ring(name, null, 0.0, null, null)
             val resetAt = json["resetAt"].time()
             if (resetAt == null && "resetAt" in json) return null
             return Ring(
-                initial,
                 name,
                 json["text"].text() ?: return null,
                 json["share"].percent() ?: return null,

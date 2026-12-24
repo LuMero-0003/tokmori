@@ -49,6 +49,14 @@ class WidgetRulesTest {
     }
 
     @Test
+    fun theUpdateTimeIsNeverCutShort() {
+        assertEquals("53분 전 갱신", WidgetRules.updatedFor(361, "53분 전 갱신"))
+        assertEquals("53분 전", WidgetRules.updatedFor(320, "53분 전 갱신"))
+        assertEquals("방금", WidgetRules.updatedFor(320, "방금 갱신"))
+        assertEquals("", WidgetRules.updatedFor(250, "53분 전 갱신"))
+    }
+
+    @Test
     fun moriTakesOnlyTheRoomTheRingsLeave() {
         // A Pixel's 4x2: large; the smallest 4x2: 24 dp; whole pixels.
         assertEquals(4, WidgetRules.moriScale(361, 225, 3, 2.625f))

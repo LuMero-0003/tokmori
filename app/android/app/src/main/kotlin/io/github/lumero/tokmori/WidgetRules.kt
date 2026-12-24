@@ -17,6 +17,9 @@ object WidgetRules {
 
     const val RESET_PASSED = "PC 갱신 대기"
 
+    /** The same where there is no room for it. */
+    const val RESET_PASSED_SHORT = "대기"
+
     /** Mori's face (`MoriStage`) and its still sprite in assets/mori. */
     enum class Mood(val file: String) {
         CALM("calm_idle_0.png"),
@@ -105,6 +108,13 @@ object WidgetRules {
             ago < DAY -> "${ago / HOUR}시간 전 갱신"
             else -> "${ago / DAY}일 전 갱신"
         }
+    }
+
+    /** [updated] as it fits beside the period and the reset, [width] dp wide. */
+    fun updatedFor(width: Int, updated: String): String = when {
+        width >= 345 -> updated
+        width >= 300 -> updated.removeSuffix(" 갱신")
+        else -> ""
     }
 
     fun isOld(uploadedAt: Long, now: Long): Boolean {
