@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- As in lib/shared/theme.dart (TokPalette); values-night has the dark ones. -->
+<resources>
+    <color name="icon_background">#FFF0C5</color>
+    <color name="background">#FFF8EC</color>
+</resources>
