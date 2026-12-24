@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokmori_core/tokmori_core.dart';
 
@@ -11,6 +12,10 @@ import '../settings.dart' show readStringPref;
 const phoneLinkKey = 'phone.link';
 const phonePayloadKey = 'phone.payload';
 const phoneRequestsKey = 'phone.requests';
+
+/// Until when GitHub wants no request: apart from [phoneRequestsKey], so
+/// that noting a request never takes it away.
+const phoneBlockedKey = 'phone.blocked';
 const phoneSettingsKey = 'phone.settings';
 
 /// Why the latest refresh brought nothing.
@@ -24,6 +29,9 @@ enum PhoneProblem {
   /// Written by a newer PC app than this app can read.
   newer,
   unreadable,
+
+  /// The phone could not store what was read or changed.
+  unsaved,
 }
 
 /// The linked Gist. [generation] is another one for each linking, so an
@@ -49,14 +57,17 @@ class PhoneContent {
 }
 
 /// Reads the linked Gist and keeps the answer. The app and the background
-/// job each have one; what they share (the link, the answer with its etag,
-/// the requests made) is on disk and read again before every use.
+/// job each have one, in Flutter engines of their own; what they share (the
+/// link, the answer with its etag, the requests made) is on disk, read
+/// again right before every change and merged with it.
+///
+/// There is no lock between the two. What can still go wrong when both act
+/// within the same few milliseconds: one of two requests is not counted
+/// ([requestsPerHour] leaves room for that), or an answer to the link
+/// before takes the place of the new link's, which then counts as nothing
+/// read ([content]) until the next refresh.
 class PhoneSync {
-  const PhoneSync({
-    required this.prefs,
-    required this.reader,
-    required this.clock,
-  });
+  PhoneSync({required this.prefs, required this.reader, required this.clock});
 
   final SharedPreferences prefs;
   final GistReader reader;
@@ -71,6 +82,22 @@ class PhoneSync {
 
   /// No saved wait is longer: the reader caps it, a clock change may not.
   static const _maxWait = Duration(hours: 1);
+
+  /// What this engine does with the requests goes one after the other.
+  Future<void> _turn = Future.value();
+
+  Future<T> _inTurn<T>(Future<T> Function() step) {
+    final done = _turn.then((_) => step());
+    // The caller gets an error; the next step does not wait for one.
+    _turn = done.then((_) {}, onError: (_) {});
+    return done;
+  }
+
+  Future<bool> _write(String key, String value) async {
+    final ok = await prefs.setString(key, value);
+    if (!ok) debugPrint('phone: $key could not be saved');
+    return ok;
+  }
 
   Map<String, dynamic>? _json(String key) {
     try {
@@ -91,7 +118,9 @@ class PhoneSync {
   /// Empty when what is kept is another link's or cannot be read.
   PhoneContent content(PhoneLinkRecord link) {
     final json = _json(phonePayloadKey);
-    if (json == null || json['generation'] != link.generation) {
+    if (json == null ||
+        json['id'] != link.gistId ||
+        json['generation'] != link.generation) {
       return const PhoneContent();
     }
     final text = json['payload'];
@@ -120,18 +149,26 @@ class PhoneSync {
     return at == null || at.isAfter(clock()) ? null : at;
   }
 
-  /// Notes one more request to GitHub; false when none may be made now.
-  /// Everything that asks api.github.com goes through here.
-  Future<bool> reserveRequest({bool refresh = false}) async {
+  /// Until when GitHub wants no request, when that is still to come.
+  DateTime? _blockedUntil(DateTime now) {
+    final t = readTime(readStringPref(prefs, phoneBlockedKey));
+    return t != null && t.isAfter(now) && !t.isAfter(now.add(_maxWait))
+        ? t
+        : null;
+  }
+
+  /// Notes one more request to GitHub; false when none may be made now, or
+  /// when it could not be noted. Everything that asks api.github.com goes
+  /// through here.
+  Future<bool> reserveRequest() async =>
+      await _inTurn(() => _reserve(refresh: false)) == null;
+
+  /// Null when the request may go out.
+  Future<PhoneProblem?> _reserve({required bool refresh}) async {
     await prefs.reload();
     final now = clock().toUtc();
+    if (_blockedUntil(now) != null) return PhoneProblem.rateLimited;
     final json = _json(phoneRequestsKey) ?? const {};
-    final blocked = readTime(json['blockedUntil']);
-    if (blocked != null &&
-        blocked.isAfter(now) &&
-        !blocked.isAfter(now.add(_maxWait))) {
-      return false;
-    }
     final asked = json['asked'];
     final recent = [
       if (asked is List)
@@ -141,33 +178,34 @@ class PhoneSync {
               now.difference(t) < const Duration(hours: 1))
             t.toIso8601String(),
     ];
-    if (recent.length >= requestsPerHour) return false;
-    await prefs.setString(
+    if (recent.length >= requestsPerHour) return PhoneProblem.rateLimited;
+    final noted = await _write(
       phoneRequestsKey,
       jsonEncode({
         'asked': [...recent, now.toIso8601String()],
         'refreshedAt': ?refresh ? now.toIso8601String() : json['refreshedAt'],
       }),
     );
-    return true;
+    return noted ? null : PhoneProblem.unsaved;
   }
 
-  Future<void> _block(Duration? wait) => prefs.setString(
-    phoneRequestsKey,
-    jsonEncode({
-      ...?_json(phoneRequestsKey),
-      'blockedUntil': clock()
-          .toUtc()
-          .add(wait ?? _rateLimitWait)
-          .toIso8601String(),
-    }),
-  );
+  /// GitHub wants no request for [wait]; never shortens a longer one.
+  Future<void> block(Duration? wait) => _inTurn(() async {
+    await prefs.reload();
+    final now = clock().toUtc();
+    final until = now.add(wait ?? _rateLimitWait);
+    final before = _blockedUntil(now);
+    if (before != null && !until.isAfter(before)) return;
+    // Not saved: the next request is told the same again.
+    await _write(phoneBlockedKey, until.toIso8601String());
+  });
 
   /// Links to [id] when its Gist can be read; otherwise nothing changes
   /// and the reason is given. [wanted] is asked once GitHub has answered:
   /// false drops the answer.
   Future<PhoneProblem?> linkTo(String id, {bool Function()? wanted}) async {
-    if (!await reserveRequest(refresh: true)) return PhoneProblem.rateLimited;
+    final refused = await _inTurn(() => _reserve(refresh: true));
+    if (refused != null) return refused;
     final (content, problem) = await _take(
       await reader.read(id),
       const PhoneContent(),
@@ -176,32 +214,48 @@ class PhoneSync {
     if (!(wanted?.call() ?? true)) return null;
     final link = PhoneLinkRecord(id, Random.secure().nextInt(1 << 32));
     // The content first: without its link it counts for nothing.
-    await _keep(link, content);
-    await prefs.setString(
-      phoneLinkKey,
-      jsonEncode({'id': id, 'generation': link.generation}),
-    );
-    return null;
+    final saved =
+        await _keep(link, content) &&
+        await _write(
+          phoneLinkKey,
+          jsonEncode({'id': id, 'generation': link.generation}),
+        );
+    // A reload under way meanwhile may have brought back what was before.
+    await prefs.reload();
+    return saved ? null : PhoneProblem.unsaved;
   }
 
-  Future<void> unlink() async {
-    await prefs.remove(phoneLinkKey);
-    await prefs.remove(phonePayloadKey);
+  /// False when the link could not be taken off the disk.
+  Future<bool> unlink() async {
+    final done = await prefs.remove(phoneLinkKey);
+    // Without its link it counts for nothing.
+    if (done && !await prefs.remove(phonePayloadKey)) {
+      debugPrint('phone: $phonePayloadKey could not be removed');
+    }
+    await prefs.reload();
+    return done;
   }
+
+  bool _isLink(PhoneLinkRecord l) => switch (link) {
+    final now? => now.gistId == l.gistId && now.generation == l.generation,
+    null => false,
+  };
 
   /// Asks for [link]'s Gist: what is known now, and what is wrong at the
   /// moment. Null when it is not the link any more.
   Future<(PhoneContent, PhoneProblem?)?> refresh(PhoneLinkRecord link) async {
-    final allowed = await reserveRequest(refresh: true);
-    if (this.link?.generation != link.generation) return null;
+    final refused = await _inTurn(() => _reserve(refresh: true));
+    if (!_isLink(link)) return null;
     final before = content(link);
-    if (!allowed) return (before, PhoneProblem.rateLimited);
+    if (refused != null) return (before, refused);
     final answer = await reader.read(link.gistId, etag: before.etag);
-    await prefs.reload();
     final taken = await _take(answer, before);
-    if (this.link?.generation != link.generation) return null;
-    if (!identical(taken.$1, before)) await _keep(link, taken.$1);
-    return taken;
+    await prefs.reload();
+    if (!_isLink(link)) return null;
+    if (identical(taken.$1, before) || await _keep(link, taken.$1)) {
+      return taken;
+    }
+    return (taken.$1, taken.$2 ?? PhoneProblem.unsaved);
   }
 
   /// What [r] makes of [before].
@@ -233,7 +287,7 @@ class PhoneSync {
           PhoneProblem.gone,
         );
       case GistReadFailed(reason: GistFailure.rateLimited, :final retryAfter):
-        await _block(retryAfter);
+        await block(retryAfter);
         return (before, PhoneProblem.rateLimited);
       case GistReadFailed(reason: GistFailure.network):
         return (before, PhoneProblem.offline);
@@ -243,9 +297,11 @@ class PhoneSync {
     }
   }
 
-  Future<void> _keep(PhoneLinkRecord link, PhoneContent c) => prefs.setString(
+  /// In one piece with the link it is of: another link never shows it.
+  Future<bool> _keep(PhoneLinkRecord link, PhoneContent c) => _write(
     phonePayloadKey,
     jsonEncode({
+      'id': link.gistId,
       'generation': link.generation,
       'payload': ?c.payload?.encode(),
       'problem': ?c.problem?.name,

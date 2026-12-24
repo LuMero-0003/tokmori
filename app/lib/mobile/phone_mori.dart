@@ -50,7 +50,8 @@ PhoneMoriState phoneMoriState(PhoneLinkState s, DateTime now) {
       return PhoneMoriState.newer;
     case PhoneProblem.unreadable:
       return PhoneMoriState.unreadable;
-    case null:
+    // The values are there all the same.
+    case PhoneProblem.unsaved || null:
   }
   final payload = s.payload;
   if (payload == null) return PhoneMoriState.loading;

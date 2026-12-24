@@ -163,8 +163,15 @@ class PhoneLink extends Notifier<PhoneLinkState> {
     _attempt++;
     _running = null;
     // The disk first: the widget reads it as soon as the state changes.
-    await _sync.unlink();
-    if (ref.mounted) state = const PhoneLinkState();
+    final done = await _sync.unlink();
+    if (!ref.mounted) return;
+    state = done
+        ? const PhoneLinkState()
+        : PhoneLinkState(
+            link: state.link,
+            payload: state.payload,
+            problem: PhoneProblem.unsaved,
+          );
   }
 
   /// Takes up what the background job stored, then asks when the last
@@ -179,7 +186,10 @@ class PhoneLink extends Notifier<PhoneLinkState> {
     // What is wrong only at the moment stays until the next request.
     state = PhoneLinkState(
       link: saved.link,
-      payload: saved.payload,
+      // What the phone could not store is still known here.
+      payload:
+          saved.payload ??
+          (saved.link?.generation == now.link?.generation ? now.payload : null),
       problem: saved.problem ?? now.problem,
     );
     final asked = _sync.refreshedAt;

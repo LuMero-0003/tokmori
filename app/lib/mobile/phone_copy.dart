@@ -96,6 +96,11 @@ StatusCopy phoneProblemCopy(PhoneProblem p) => switch (p) {
     '잠시 후 다시 시도해 주세요',
     Icons.error_outline_rounded,
   ),
+  PhoneProblem.unsaved => const StatusCopy(
+    '이 폰에 저장하지 못했어요',
+    '저장 공간을 확인하고 다시 시도해 주세요',
+    Icons.save_outlined,
+  ),
 };
 
 /// Why a code could not be linked.
@@ -105,4 +110,5 @@ String phoneLinkError(PhoneProblem p) => switch (p) {
   PhoneProblem.offline => '인터넷에 연결할 수 없어요. 연결을 확인하고 다시 시도해 주세요.',
   PhoneProblem.rateLimited => 'GitHub 요청이 잠시 제한됐어요. 조금 뒤 다시 시도해 주세요.',
   PhoneProblem.newer => phoneProblemCopy(p).title,
+  PhoneProblem.unsaved => '이 폰에 저장하지 못했어요. 저장 공간을 확인하고 다시 시도해 주세요.',
 };

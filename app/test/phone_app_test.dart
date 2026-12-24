@@ -95,6 +95,37 @@ class FakeScanner implements QrScanner {
   Future<String?> scan(BuildContext context) async => result;
 }
 
+/// [disk] with [beforeWrite] run between the decision to write and the
+/// write, as another engine may; [full] (or [fullFor] a key) refuses it.
+class _SlowPrefs extends Fake implements SharedPreferences {
+  _SlowPrefs(this.disk);
+  final SharedPreferences disk;
+  Future<void> Function() beforeWrite = () async {};
+  bool full = false;
+  Set<String>? fullFor;
+
+  bool _refuses(String key) => fullFor?.contains(key) ?? full;
+
+  @override
+  Future<void> reload() => disk.reload();
+  @override
+  bool containsKey(String key) => disk.containsKey(key);
+  @override
+  Object? get(String key) => disk.get(key);
+  @override
+  String? getString(String key) => disk.getString(key);
+  @override
+  Future<bool> setString(String key, String value) async {
+    final run = beforeWrite;
+    await run();
+    return _refuses(key) ? false : disk.setString(key, value);
+  }
+
+  @override
+  Future<bool> remove(String key) async =>
+      _refuses(key) ? false : disk.remove(key);
+}
+
 String payload({
   Iterable<ProviderSnapshot>? snaps,
   Duration ago = const Duration(minutes: 3),
@@ -162,7 +193,7 @@ void main() {
     } else {
       await prefs.setString(
         phonePayloadKey,
-        jsonEncode({'generation': 7, 'payload': content}),
+        jsonEncode({'id': gistId, 'generation': 7, 'payload': content}),
       );
     }
   }
@@ -519,7 +550,12 @@ void main() {
         await linked();
         await prefs.setString(
           phonePayloadKey,
-          jsonEncode({'generation': 7, 'etag': '"1"', ...content}),
+          jsonEncode({
+            'id': gistId,
+            'generation': 7,
+            'etag': '"1"',
+            ...content,
+          }),
         );
         github.text('{"version":2}');
         await sync().refresh(sync().link!);
@@ -531,6 +567,152 @@ void main() {
       expect(await asked({}), isNull);
       expect(await asked({'payload': '{{{'}), isNull);
       expect(await asked({'payload': payload(), 'generation': 8}), isNull);
+      expect(await asked({'payload': payload(), 'id': 'f' * 32}), isNull);
+    });
+
+    test('one engine: two at once do not both get the last request', () async {
+      await linked(payload());
+      for (var i = 1; i < PhoneSync.requestsPerHour; i++) {
+        expect(await sync().reserveRequest(), isTrue);
+      }
+      final s = sync();
+      expect(
+        await Future.wait([s.reserveRequest(), s.reserveRequest()]),
+        unorderedEquals([true, false]),
+      );
+    });
+
+    group('the app and the background job, each an engine of its own', () {
+      late SharedPreferences jobPrefs;
+      late PhoneSync job;
+
+      /// Another instance with a cache of its own, on the same disk.
+      Future<void> startJob() async {
+        SharedPreferences.resetStatic();
+        jobPrefs = await SharedPreferences.getInstance();
+        expect(identical(jobPrefs, prefs), isFalse);
+        job = PhoneSync(
+          prefs: jobPrefs,
+          reader: GistReader(client: github.client, clock: () => now),
+          clock: () => now,
+        );
+      }
+
+      test('requests and waits of both count', () async {
+        await linked(payload());
+        await startJob();
+        for (var i = 0; i < PhoneSync.requestsPerHour; i++) {
+          expect(await (i.isEven ? job : sync()).reserveRequest(), isTrue);
+        }
+        expect(await job.reserveRequest(), isFalse);
+        expect(await sync().reserveRequest(), isFalse);
+        now = now.add(const Duration(hours: 1));
+        await job.block(const Duration(minutes: 20));
+        await sync().block(const Duration(minutes: 5));
+        now = now.add(const Duration(minutes: 19));
+        expect(await sync().reserveRequest(), isFalse, reason: 'the longer');
+        now = now.add(const Duration(minutes: 1));
+        expect(await sync().reserveRequest(), isTrue);
+      });
+
+      test('noting a request takes no wait away', () async {
+        await linked(payload());
+        await startJob();
+        final slow = _SlowPrefs(prefs);
+        final app = PhoneSync(
+          prefs: slow,
+          reader: GistReader(client: github.client, clock: () => now),
+          clock: () => now,
+        );
+        // The app has looked, and writes only after the job was told to wait.
+        slow.beforeWrite = () => job.block(const Duration(minutes: 20));
+        expect(await app.reserveRequest(), isTrue);
+        expect(await app.reserveRequest(), isFalse);
+      });
+
+      for (final (name, act) in <(String, Future<void> Function())>[
+        ('unlinking', () => sync().unlink()),
+        (
+          'linking anew',
+          () async {
+            github.text(payload(ago: Duration.zero), etag: '"2"');
+            expect(await sync().linkTo(gistId), isNull);
+          },
+        ),
+      ]) {
+        test('$name while the job waits for an answer drops it', () async {
+          await linked(payload(ago: const Duration(minutes: 9)));
+          await startJob();
+          final asked = Completer<void>();
+          final answer = Completer<http.Response>();
+          github.answer = (_) {
+            asked.complete();
+            return answer.future;
+          };
+          final reading = job.refresh(job.link!);
+          await asked.future;
+          await act();
+          final before = prefs.getString(phonePayloadKey);
+          answer.complete(
+            http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'files': {
+                    syncFileName: {'content': payload()},
+                  },
+                }),
+              ),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            ),
+          );
+          expect(await reading, isNull);
+          await prefs.reload();
+          expect(prefs.getString(phonePayloadKey), before);
+        });
+      }
+
+      test('an answer written too late counts for nothing', () async {
+        await linked(payload(ago: const Duration(minutes: 9)));
+        await startJob();
+        github.text(payload());
+        final slow = _SlowPrefs(jobPrefs);
+        final late = PhoneSync(
+          prefs: slow,
+          reader: GistReader(client: github.client, clock: () => now),
+          clock: () => now,
+        );
+        // The first write notes the request, the second is the answer.
+        var writes = 0;
+        slow.beforeWrite = () async {
+          if (++writes == 2) await sync().linkTo('f' * 32);
+        };
+        await late.refresh(late.link!);
+        await prefs.reload();
+        expect(sync().link!.gistId, 'f' * 32);
+        expect(savedPayload(), isNull);
+      });
+    });
+
+    test('a phone that stores nothing: said, and no request unnoted', () async {
+      await linked(payload(ago: const Duration(minutes: 9)));
+      github.text(payload());
+      final slow = _SlowPrefs(prefs)..full = true;
+      final s = PhoneSync(
+        prefs: slow,
+        reader: GistReader(client: github.client, clock: () => now),
+        clock: () => now,
+      );
+      expect((await s.refresh(s.link!))!.$2, PhoneProblem.unsaved);
+      expect(github.asked, isEmpty);
+      expect(await s.unlink(), isFalse);
+      expect(s.link, isNotNull);
+      slow.fullFor = {phonePayloadKey};
+      final r = await s.refresh(s.link!);
+      expect(r!.$1.payload!.encode(), payload());
+      expect(r.$2, PhoneProblem.unsaved);
+      expect(await s.linkTo(gistId), PhoneProblem.unsaved);
+      expect(s.link!.generation, 7);
     });
   });
 
@@ -1044,6 +1226,10 @@ void main() {
         PhoneMoriState.empty,
       );
       for (final problem in PhoneProblem.values) {
+        if (problem == PhoneProblem.unsaved) {
+          expect(of(p(), problem), PhoneMoriState.current);
+          continue;
+        }
         expect(of(p(), problem).name, problem.name);
         expect(of(null, problem).name, problem.name);
       }
