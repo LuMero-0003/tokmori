@@ -370,6 +370,43 @@ void main() {
       },
     );
 
+    test('the phone app in a release is never taken for the update', () async {
+      const apk = 'tokenmori-$version-android.apk';
+      http.Response release(List<String> names) => http.Response(
+        jsonEncode({
+          'tag_name': 'v$version',
+          'assets': [
+            for (final n in names)
+              {
+                'name': n,
+                'browser_download_url': '$assetBase$version/$n',
+                'size': 200,
+              },
+          ],
+        }),
+        200,
+      );
+      Future<ReleaseInfo?> check(List<String> names) =>
+          updater(MockClient((_) async => release(names))).check();
+
+      final r = await check([apk, windowsZipName(version), 'SHA256SUMS.txt']);
+      expect(assetNamed(r!, windowsZipName(version))!.name, endsWith('.zip'));
+      // The APK alone is no Windows release (yet).
+      await expectLater(
+        check([apk, 'SHA256SUMS.txt']),
+        throwsA(
+          isA<ReleaseCheckException>().having(
+            (e) => e.kind,
+            'kind',
+            ReleaseCheckFailure.incomplete,
+          ),
+        ),
+      );
+      // Its line in the checksums changes nothing about the zip's.
+      final sums = '${'a' * 64}  $apk\n${'b' * 64}  ${windowsZipName(version)}';
+      expect(sha256For(sums, windowsZipName(version)), 'b' * 64);
+    });
+
     test('verified download is staged and the script started', () async {
       final launched = <(String, Map<String, String>)>[];
       final u = updater(serving(newZip), launched: launched);

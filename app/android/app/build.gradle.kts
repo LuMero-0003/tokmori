@@ -1,7 +1,25 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// The release key: storeFile, storePassword, keyAlias and keyPassword, in a
+// file that git ignores.
+val keyFile = rootProject.file("key.properties")
+val key = Properties().apply {
+    if (keyFile.exists()) keyFile.inputStream().use { load(it) }
+}
+
+// Never signed with another key instead: a phone takes no update signed
+// differently from the app it has.
+gradle.taskGraph.whenReady {
+    val release = allTasks.any { it.project == project && it.name in setOf("assembleRelease", "bundleRelease") }
+    if (release && !keyFile.exists()) {
+        throw GradleException("A release build needs the signing key: android/key.properties is missing.")
+    }
 }
 
 android {
@@ -15,7 +33,6 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "io.github.lumero.tokmori"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
@@ -29,11 +46,20 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (keyFile.exists()) {
+            create("release") {
+                storeFile = file(key.getProperty("storeFile"))
+                storePassword = key.getProperty("storePassword")
+                keyAlias = key.getProperty("keyAlias")
+                keyPassword = key.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 }
