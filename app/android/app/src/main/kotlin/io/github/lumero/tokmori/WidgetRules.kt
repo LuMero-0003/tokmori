@@ -1,5 +1,7 @@
 package io.github.lumero.tokmori
 
+import kotlin.math.ceil
+
 /**
  * What the widget says that depends on the time, in milliseconds since the
  * epoch. The same rules as the app's (display_rules.dart, widget_reset.dart,
@@ -14,6 +16,73 @@ object WidgetRules {
     private const val OLD_AFTER = 30 * MINUTE
 
     const val RESET_PASSED = "PC 갱신 대기"
+
+    /** Mori's face (`MoriStage`) and its still sprite in assets/mori. */
+    enum class Mood(val file: String) {
+        CALM("calm_idle_0.png"),
+        PUFFED("puffed_idle_0.png"),
+        BURSTING("bursting_idle_0.png"),
+        ASLEEP("asleep_sleep_0.png"),
+    }
+
+    class Limit(val used: Double, val resetAt: Long?)
+
+    /**
+     * `phoneMoriStage`: by the fullest limit whose reset is still ahead;
+     * calm when none is, or the values are old.
+     */
+    fun mood(limits: List<Limit>, uploadedAt: Long, now: Long): Mood {
+        if (isOld(uploadedAt, now)) return Mood.CALM
+        val max = limits
+            .filter { it.resetAt == null || !passed(it.resetAt, now) }
+            .maxOfOrNull { it.used } ?: 0.0
+        return when {
+            max < 50 -> Mood.CALM
+            max < 80 -> Mood.PUFFED
+            max < 100 -> Mood.BURSTING
+            else -> Mood.ASLEEP
+        }
+    }
+
+    /**
+     * Pixels per art pixel of a Mori above [rings] rings in a widget of
+     * [width] x [height] dp: as large as fits without making the rings
+     * smaller, up to [MORI_MAX_DP]; but at least [MORI_CLEAR_DP], to be made
+     * out, while the rings keep [RING_MIN_DP]. Always whole, so the pixel art
+     * stays sharp.
+     */
+    fun moriScale(width: Int, height: Int, rings: Int, density: Float): Int {
+        val ring = (width - 2 * PADDING_X_DP) / rings.coerceAtLeast(1) - RING_GAP_DP
+        val both = height - 2 * PADDING_Y_DP - LABEL_DP
+        val fits = scaleFor((both - ring).coerceIn(HEADER_DP, MORI_MAX_DP), density)
+        val clear = ceil(MORI_CLEAR_DP * density / MORI_ART).toInt()
+        val roomForClear = both - clear * MORI_ART / density >= RING_MIN_DP
+        return maxOf(fits, if (roomForClear) clear else 1)
+    }
+
+    /** The same above a message; 0 when there is no room for a Mori to make out. */
+    fun messageMoriScale(height: Int, density: Float): Int {
+        val spare = height - 2 * PADDING_Y_DP - MESSAGE_DP
+        val scale = scaleFor(spare.coerceIn(0, MORI_MAX_DP), density)
+        return if (scale * MORI_ART / density < MESSAGE_MORI_MIN_DP) 0 else scale
+    }
+
+    private fun scaleFor(dp: Int, density: Float) = (dp * density / MORI_ART).toInt()
+
+    /** Mori is drawn on 32x32 art pixels. */
+    const val MORI_ART = 32
+    private const val MORI_CLEAR_DP = 20
+    private const val RING_MIN_DP = 48
+    private const val HEADER_DP = 25
+    private const val MORI_MAX_DP = 49
+
+    // usage_widget.xml
+    private const val PADDING_X_DP = 14
+    private const val PADDING_Y_DP = 10
+    private const val RING_GAP_DP = 10
+    private const val LABEL_DP = 18
+    private const val MESSAGE_DP = 62
+    private const val MESSAGE_MORI_MIN_DP = 16
 
     class Reset(val name: String, val at: Long, val used: Double)
 

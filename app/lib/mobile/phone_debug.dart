@@ -20,6 +20,10 @@ const _answers = {
   '3': 'gone',
   '4': 'a newer format',
   '5': 'a rate limit',
+  '6': 'as 1, little used',
+  '7': 'as 1, a limit used up',
+  '8': 'as 1, half used',
+  '9': 'as 1, one reset passed since',
 };
 
 class _FakeGitHub extends http.BaseClient {
@@ -53,16 +57,22 @@ class _FakeGitHub extends http.BaseClient {
     return answer(200, {
       'files': {
         syncFileName: {
-          'content': kind == '4'
-              ? '{"version":99}'
-              : _payload(old: kind == '2').encode(),
+          'content': kind == '4' ? '{"version":99}' : _payload(kind).encode(),
         },
       },
     });
   }
 
-  static SyncPayload _payload({required bool old}) {
-    final at = DateTime.now().toUtc().subtract(Duration(minutes: old ? 50 : 3));
+  static SyncPayload _payload(String kind) {
+    final at = DateTime.now().toUtc().subtract(
+      Duration(minutes: kind == '2' ? 50 : 3),
+    );
+    final (claude, codex) = switch (kind) {
+      '6' => (18.0, 31.0),
+      '7' => (42.0, 100.0),
+      '8' => (42.0, 74.0),
+      _ => (42.0, 87.0),
+    };
     ProviderSnapshot snap(
       ProviderId id,
       double five,
@@ -92,8 +102,14 @@ class _FakeGitHub extends http.BaseClient {
       ],
     );
     return SyncPayload.of([
-      snap(ProviderId.claude, 42, 61, resetIn: 130, plan: 'max'),
-      snap(ProviderId.codex, 87, 35, resetIn: 38, plan: 'plus'),
+      snap(ProviderId.claude, claude, claude + 19, resetIn: 130, plan: 'max'),
+      snap(
+        ProviderId.codex,
+        codex,
+        35,
+        resetIn: kind == '9' ? 2 : 38,
+        plan: 'plus',
+      ),
       snap(ProviderId.antigravity, 20, 12, resetIn: 200),
     ], uploadedAt: at);
   }

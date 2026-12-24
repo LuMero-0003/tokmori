@@ -4,9 +4,11 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tokmori/mobile/phone_copy.dart';
+import 'package:tokmori/mobile/phone_mori.dart';
 import 'package:tokmori/mobile/phone_state.dart';
 import 'package:tokmori/mobile/phone_widget.dart';
 import 'package:tokmori/settings.dart' show WidgetPeriod;
+import 'package:tokmori/shared/mori_sprites.dart';
 import 'package:tokmori/shared/provider_meta.dart';
 import 'package:tokmori/shared/widget_reset.dart';
 import 'package:tokmori_core/tokmori_core.dart';
@@ -78,6 +80,25 @@ void main() {
     final week = model(c, period: WidgetPeriod.weekly);
     expect(week['period'], '주간');
     expect(week['resets'], isNot(five['resets']));
+    // Mori's mood: every readable limit of the period, used (not left).
+    List<Object?> used(Map<String, Object> m) => [
+      for (final w in m['mood']! as List) (w as Map)['used'],
+    ];
+    expect(used(five), [42.0, 87.0]);
+    expect(used(model(c, showRemaining: true)), used(five));
+    expect(used(week), [55.0, 5.0, 31.0]);
+    expect((week['mood']! as List)[1], isNot(contains('resetAt')));
+  });
+
+  test('the sprites UsageWidget.kt draws', () {
+    final kt = File(
+      'android/app/src/main/kotlin/io/github/lumero/tokmori/WidgetRules.kt',
+    ).readAsStringSync();
+    for (final s in MoriStage.values) {
+      final file = MoriSprites.idle(s).split('/').last;
+      expect(kt, contains('"$file"'));
+      expect(File('assets/mori/$file').existsSync(), isTrue);
+    }
   });
 
   test('widget_rules.tsv is what the rules here say', () {
@@ -182,6 +203,58 @@ void main() {
                   '${s.windows.single.usedPercent}',
           ].join(' '),
           text,
+        ].join('\t'),
+      );
+    }
+    // Mori's mood: (used, minutes to the reset), uploaded so long ago.
+    for (final (ago, limits) in <(Duration, List<(double, int?)>)>[
+      (Duration.zero, []),
+      (Duration.zero, [(0, 60)]),
+      (Duration.zero, [(49.9, 60)]),
+      (Duration.zero, [(50, 60)]),
+      (Duration.zero, [(79.9, null)]),
+      (Duration.zero, [(80, 60)]),
+      (Duration.zero, [(99.9, 60)]),
+      (Duration.zero, [(100, 60)]),
+      (Duration.zero, [(12, 60), (87, 35), (61, null)]),
+      (minute * 20, [(100, 0), (61, 1)]),
+      (minute * 20, [(100, -5)]),
+      (minute * 30, [(87, 60)]),
+      (minute * 30 + second, [(87, 60)]),
+      (-minute * 6, [(100, 60)]),
+    ]) {
+      final at = now.subtract(ago);
+      final windows = [
+        for (final (i, (used, minutes)) in limits.indexed)
+          UsageWindow(
+            id: '$i',
+            label: '',
+            usedPercent: used,
+            resetAt: minutes == null ? null : now.add(minute * minutes),
+          ),
+      ];
+      final stage = phoneMoriStage(
+        [
+          ProviderSnapshot(
+            provider: ProviderId.claude,
+            fetchedAt: at,
+            status: SnapshotStatus.ok,
+            windows: windows,
+          ),
+        ],
+        now,
+        uploadedAt: at,
+      );
+      lines.add(
+        [
+          'mood',
+          ms(at),
+          ms(now),
+          [
+            for (final w in windows)
+              '${w.usedPercent},${w.resetAt == null ? '' : ms(w.resetAt!)}',
+          ].join(' '),
+          stage.name,
         ].join('\t'),
       );
     }

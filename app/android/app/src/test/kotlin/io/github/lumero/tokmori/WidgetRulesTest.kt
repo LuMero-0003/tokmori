@@ -27,9 +27,32 @@ class WidgetRulesTest {
                     }
                     assertEquals(line, f[3], WidgetRules.nextText(resets, f[1].toLong()))
                 }
+                "mood" -> {
+                    val limits = f[3].split(' ').filter { it.isNotEmpty() }.map {
+                        val (used, at) = it.split(',')
+                        WidgetRules.Limit(used.toDouble(), at.toLongOrNull())
+                    }
+                    val mood = WidgetRules.mood(limits, f[1].toLong(), f[2].toLong())
+                    assertEquals(line, f[4].uppercase(), mood.name)
+                }
                 else -> throw AssertionError(line)
             }
         }
-        assertTrue("$kinds", kinds.size == 3 && kinds.values.all { it >= 8 })
+        assertTrue("$kinds", kinds.size == 4 && kinds.values.all { it >= 8 })
+    }
+
+    @Test
+    fun moriTakesOnlyTheRoomTheRingsLeave() {
+        // A Pixel's 4x2: large; the smallest 4x2: 24 dp; whole pixels.
+        assertEquals(4, WidgetRules.moriScale(361, 225, 3, 2.625f))
+        assertEquals(2, WidgetRules.moriScale(250, 110, 3, 2.625f))
+        assertEquals(2, WidgetRules.moriScale(250, 110, 3, 3f))
+        assertEquals(1, WidgetRules.moriScale(180, 90, 4, 1f))
+        // 320 dpi: 32 dp where the rings can spare 9 dp, else 16 dp.
+        assertEquals(2, WidgetRules.moriScale(320, 148, 3, 2f))
+        assertEquals(1, WidgetRules.moriScale(250, 110, 3, 2f))
+        assertEquals(4, WidgetRules.messageMoriScale(225, 2.625f))
+        assertEquals(2, WidgetRules.messageMoriScale(110, 2.625f))
+        assertEquals(0, WidgetRules.messageMoriScale(90, 2.625f))
     }
 }

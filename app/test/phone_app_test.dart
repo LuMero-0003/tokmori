@@ -762,6 +762,10 @@ void main() {
       await linked(payload());
       github.text(payload());
       await open(t);
+      expect(
+        t.getSemantics(find.bySemanticsLabel('모리')),
+        isSemantics(label: '모리', isButton: true, hasTapAction: true),
+      );
       expect(mori(t).petLine, isNull);
       expect(mori(t).petSound, isNull);
       final sprite = find.descendant(

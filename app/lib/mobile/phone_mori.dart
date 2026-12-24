@@ -270,22 +270,26 @@ class PhoneMoriRow extends ConsumerState<PhoneMori> {
       opacity: old ? 0.6 : 1,
       child: SizedBox(
         height: _height,
-        child: Mori(
-          stage: shown
-              ? phoneMoriStage(
-                  snaps.values,
-                  now,
-                  uploadedAt: payload.uploadedAt,
-                )
-              : MoriStage.calm,
-          summary: state == PhoneMoriState.current
-              ? moriSummary(snaps, now, showRemaining: showRemaining)
-              : state.lines.first,
-          height: _height,
-          lookUpKey: latestFetch(snaps.values),
-          reaction: _reaction,
-          say: _say,
-          pokeLine: _chatter.pokeLine,
+        child: Semantics(
+          button: true,
+          label: '모리',
+          child: Mori(
+            stage: shown
+                ? phoneMoriStage(
+                    snaps.values,
+                    now,
+                    uploadedAt: payload.uploadedAt,
+                  )
+                : MoriStage.calm,
+            summary: state == PhoneMoriState.current
+                ? moriSummary(snaps, now, showRemaining: showRemaining)
+                : state.lines.first,
+            height: _height,
+            lookUpKey: latestFetch(snaps.values),
+            reaction: _reaction,
+            say: _say,
+            pokeLine: _chatter.pokeLine,
+          ),
         ),
       ),
     );

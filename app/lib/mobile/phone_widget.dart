@@ -38,6 +38,8 @@ Map<String, Object> homeWidgetModel(
   }
   final rings = <Map<String, Object>>[];
   final resets = <Map<String, Object>>[];
+  // What Mori's mood goes by, as on the PC's widget: all limits of the period.
+  final mood = <Map<String, Object>>[];
   for (final MapEntry(key: id, value: entry) in payload.providers.entries) {
     final snap = periodView(
       phoneSnapshot(id, entry, uploadedAt: payload.uploadedAt),
@@ -55,7 +57,15 @@ Map<String, Object> homeWidgetModel(
         'resetAt': ?w!.resetAt?.millisecondsSinceEpoch,
       },
     });
+    final readable =
+        snap.status == SnapshotStatus.ok || snap.status == SnapshotStatus.stale;
     for (final w in snap.windows) {
+      if (readable) {
+        mood.add({
+          'used': w.usedPercent,
+          'resetAt': ?w.resetAt?.millisecondsSinceEpoch,
+        });
+      }
       if (w.resetAt case final at?) {
         resets.add({
           'name': providerName(id),
@@ -70,5 +80,6 @@ Map<String, Object> homeWidgetModel(
     'uploadedAt': payload.uploadedAt.millisecondsSinceEpoch,
     'rings': rings,
     'resets': resets,
+    'mood': mood,
   };
 }

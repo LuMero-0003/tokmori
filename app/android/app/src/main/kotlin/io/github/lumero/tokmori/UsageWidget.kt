@@ -8,13 +8,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
+import android.util.Size
 import android.view.View
 import android.widget.RemoteViews
 import es.antonborri.home_widget.HomeWidgetLaunchIntent
@@ -35,15 +39,30 @@ class UsageWidget : HomeWidgetProvider() {
         widgetData: SharedPreferences,
     ) {
         if (appWidgetIds.isEmpty()) return
-        val views = try {
-            val model = widgetData.getString("model", null)?.let(::JSONObject)
-            build(context, model, System.currentTimeMillis())
-        } catch (e: JSONException) {
-            Log.w("tokenmori", "widget: unreadable model")
-            build(context, null, 0)
+        val now = System.currentTimeMillis()
+        val saved = widgetData.getString("model", null)
+        for (id in appWidgetIds) {
+            val options = appWidgetManager.getAppWidgetOptions(id)
+            val views = try {
+                build(context, saved?.let(::JSONObject), now, options)
+            } catch (e: JSONException) {
+                Log.w("tokenmori", "widget: unreadable model")
+                build(context, null, now, options)
+            }
+            appWidgetManager.updateAppWidget(id, views)
         }
-        for (id in appWidgetIds) appWidgetManager.updateAppWidget(id, views)
         drawAgainLater(context)
+    }
+
+    /** Resized: another size of Mori may fit. */
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+        onUpdate(context, appWidgetManager, intArrayOf(appWidgetId))
     }
 
     override fun onDisabled(context: Context) {
@@ -77,7 +96,33 @@ class UsageWidget : HomeWidgetProvider() {
         )
     }
 
-    private fun build(context: Context, model: JSONObject?, now: Long): RemoteViews {
+    /** One for the phone held either way, as the widget's size differs. */
+    private fun build(
+        context: Context,
+        model: JSONObject?,
+        now: Long,
+        options: Bundle,
+    ): RemoteViews {
+        fun size(width: String, height: String) = Size(
+            options.getInt(width).takeIf { it > 0 } ?: SMALLEST.width,
+            options.getInt(height).takeIf { it > 0 } ?: SMALLEST.height,
+        )
+        val landscape = size(
+            AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH,
+            AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,
+        )
+        val portrait = size(
+            AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,
+            AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,
+        )
+        return RemoteViews(
+            build(context, model, now, landscape),
+            build(context, model, now, portrait),
+        )
+    }
+
+    private fun build(context: Context, model: JSONObject?, now: Long, size: Size): RemoteViews {
+        val density = context.resources.displayMetrics.density
         val views = RemoteViews(context.packageName, R.layout.usage_widget)
         views.setOnClickPendingIntent(
             R.id.widget,
@@ -95,6 +140,12 @@ class UsageWidget : HomeWidgetProvider() {
                 R.id.message_detail,
                 message?.getString("detail") ?: context.getString(R.string.widget_not_linked_detail),
             )
+            val scale = WidgetRules.messageMoriScale(size.height, density)
+            views.setViewVisibility(R.id.message_mori, if (scale > 0) View.VISIBLE else View.GONE)
+            if (scale > 0) {
+                val mori = mori(context, WidgetRules.Mood.CALM, scale, old = false)
+                views.setImageViewBitmap(R.id.message_mori, mori)
+            }
             return views
         }
 
@@ -113,6 +164,18 @@ class UsageWidget : HomeWidgetProvider() {
         views.setTextViewText(R.id.reset, WidgetRules.nextText(resets, now))
 
         val rings = model.getJSONArray("rings")
+        val limits = model.getJSONArray("mood").let { a ->
+            List(a.length()) {
+                val l = a.getJSONObject(it)
+                WidgetRules.Limit(
+                    l.getDouble("used"),
+                    if (l.has("resetAt")) l.getLong("resetAt") else null,
+                )
+            }
+        }
+        val scale = WidgetRules.moriScale(size.width, size.height, rings.length(), density)
+        val mood = WidgetRules.mood(limits, uploadedAt, now)
+        views.setImageViewBitmap(R.id.mori, mori(context, mood, scale, old))
         for ((i, slot) in SLOTS.withIndex()) {
             if (i >= rings.length()) {
                 views.setViewVisibility(slot.root, View.GONE)
@@ -131,6 +194,25 @@ class UsageWidget : HomeWidgetProvider() {
             views.setImageViewBitmap(slot.night, draw(context, ring, NIGHT, old))
         }
         return views
+    }
+
+    /**
+     * The app's own sprite, [scale] pixels per art pixel: the files hold
+     * each art pixel 8 x 8 times, and both steps take whole pixels only.
+     */
+    private fun mori(context: Context, mood: WidgetRules.Mood, scale: Int, old: Boolean): Bitmap {
+        val art = context.assets.open("flutter_assets/assets/mori/${mood.file}").use {
+            val eighth = BitmapFactory.Options().apply { inSampleSize = 8 }
+            checkNotNull(BitmapFactory.decodeStream(it, null, eighth))
+        }
+        val size = WidgetRules.MORI_ART * scale
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val paint = Paint().apply {
+            isFilterBitmap = false
+            if (old) alpha = OLD_ALPHA
+        }
+        Canvas(bitmap).drawBitmap(art, null, Rect(0, 0, size, size), paint)
+        return bitmap
     }
 
     private class Slot(val root: Int, val day: Int, val night: Int, val label: Int)
@@ -186,6 +268,9 @@ class UsageWidget : HomeWidgetProvider() {
     private companion object {
         const val REDRAW_MS = 5 * 60_000L
         const val RING_DP = 72
+
+        /** res/xml/usage_widget_info.xml; until the launcher tells more. */
+        val SMALLEST = Size(250, 110)
         const val OLD_ALPHA = 153 // 0.6, as the cards in the app
 
         // lib/shared/theme.dart
