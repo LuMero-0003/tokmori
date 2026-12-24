@@ -58,6 +58,10 @@ enum GistFailure {
   /// written nor deleted.
   notOurs,
 
+  /// Whether a creation without an answer made a Gist, and which, cannot
+  /// be told ([GistClient.find] only).
+  unconfirmed,
+
   /// No connection, no answer in time or trouble at GitHub (5xx).
   network,
   unknown,
@@ -86,8 +90,11 @@ sealed class GistResult {
 /// this allows nothing: [GistClient.update] and [GistClient.delete] look
 /// again.
 class GistOwn extends GistResult {
-  const GistOwn(this.id);
+  const GistOwn(this.id, this.content);
   final String id;
+
+  /// The text of [syncFileName].
+  final String content;
 }
 
 /// Written or deleted.
@@ -156,8 +163,7 @@ class GistClient {
       },
     );
     if (failure != null) return GistFailed(failure);
-    final id = _ownId(out!, marker);
-    return id == null ? const GistFailed(GistFailure.unknown) : GistOwn(id);
+    return _own(out!, marker) ?? const GistFailed(GistFailure.unknown);
   }
 
   /// Asks GitHub whether [id] is the Gist created with [marker].
@@ -168,14 +174,18 @@ class GistClient {
       jq: _gistFields,
     );
     if (failure != null) return GistFailed(failure);
-    return _ownId(out!, marker) == id
-        ? GistOwn(id)
-        : const GistFailed(GistFailure.notOurs);
+    final own = _own(out!, marker);
+    return own?.id == id ? own! : const GistFailed(GistFailure.notOurs);
   }
 
-  /// Looks for the Gist created with [marker] among the account's;
-  /// [GistFailure.gone] when there is none.
+  /// Looks for the Gist created with [marker] among all of the account's.
+  /// It counts as found only when it is the one with that marker and
+  /// nothing was left unread. Anything else, also none at all, is
+  /// [GistFailure.unconfirmed]: `gh` may be signed in with another account
+  /// by now, and GitHub's list may lag behind.
   Future<GistResult> find(String marker) async {
+    const unconfirmed = GistFailed(GistFailure.unconfirmed);
+    final found = <String, GistOwn>{};
     for (var page = 1; page <= _maxPages; page++) {
       final (out, failure) = await _call(
         'GET',
@@ -187,25 +197,48 @@ class GistClient {
       final json = _json(out!);
       final n = json?['n'];
       final gists = json?['gists'];
-      if (n is! int || gists is! List) {
-        return const GistFailed(GistFailure.unknown);
-      }
+      if (n is! int || gists is! List) return unconfirmed;
       for (final g in gists) {
-        if (g case [final String id, false, gistDescription, [syncFileName]]
-            when isGistId(id)) {
-          final r = await verify(id, marker);
-          // Another PC's link, or gone since the list was made.
-          if (r case GistFailed(
-            reason: GistFailure.notOurs || GistFailure.gone,
-          )) {
-            continue;
-          }
-          return r;
+        if (g is! List) return unconfirmed;
+        switch (g) {
+          case [final String id, false, gistDescription, [syncFileName]]
+              when isGistId(id):
+            final (out, failure) = await _call(
+              'GET',
+              'gists/$id',
+              jq: _gistFields,
+            );
+            // Gone since the list was made.
+            if (failure == GistFailure.gone) continue;
+            if (failure != null) return GistFailed(failure);
+            if (_own(out!, marker) case final own? when own.id == id) {
+              found[id] = own;
+            } else if (!_isAnotherLinks(out, marker)) {
+              return unconfirmed;
+            }
+          case [String(), bool(), String() || null, List()]:
+            continue; // Some other Gist of the user's.
+          default:
+            return unconfirmed;
         }
       }
-      if (n < _pageSize) return const GistFailed(GistFailure.gone);
+      if (n < _pageSize) {
+        return found.length == 1 ? found.values.single : unconfirmed;
+      }
     }
-    return const GistFailed(GistFailure.gone);
+    return unconfirmed;
+  }
+
+  /// Whether [out] is read well enough to say that the Gist is that of a
+  /// link with a marker other than [marker] (another PC's, or an old one).
+  static bool _isAnotherLinks(String out, String marker) {
+    if (_json(out) case {
+      'files': [{'truncated': false, 'content': final String content}],
+    }) {
+      final other = _json(content)?['marker'];
+      return other is String && isGistMarker(other) && other != marker;
+    }
+    return false;
   }
 
   /// Writes [payload] into the Gist [id] created with [marker]. [wanted]
@@ -240,8 +273,8 @@ class GistClient {
     },
   };
 
-  /// The id in a Gist printed with [_gistFields] when it is the app's own.
-  static String? _ownId(String out, String marker) {
+  /// A Gist printed with [_gistFields] when it is the app's own.
+  static GistOwn? _own(String out, String marker) {
     if (_json(out)
         case {
           'id': final String id,
@@ -256,7 +289,7 @@ class GistClient {
           ],
         }
         when isGistId(id) && isGistMarker(marker)) {
-      return _json(content)?['marker'] == marker ? id : null;
+      return _json(content)?['marker'] == marker ? GistOwn(id, content) : null;
     }
     return null;
   }

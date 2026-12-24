@@ -295,24 +295,112 @@ void main() {
       expect(gh.methods.where((m) => m == 'POST'), hasLength(1));
     });
 
-    testWidgets('a creation that never reached GitHub is done on retry; '
-        'cancelling one leaves nothing', (t) async {
+    testWidgets('a creation that nothing is found of is never made again '
+        'unasked', (t) async {
       final c = await container(t);
       gh.fail('error connecting to api.github.com');
       await link(c).link();
       expect(state(c).phase, LinkPhase.creating);
       gh.work();
       await link(c).retry();
-      expect(gh.methods, ['POST', 'GET', 'POST']);
-      expect(state(c).phase, LinkPhase.linked);
-      expect(await link(c).unlink(), isTrue);
+      expect(gh.methods, ['POST', 'GET']);
+      expect(state(c).phase, LinkPhase.creating);
+      expect(state(c).failure, GistFailure.unconfirmed);
+      final pending = onDisk()!;
+      expect(pending.phase, LinkPhase.creating);
+      // The next start neither.
+      c.dispose();
+      final next = await container(t);
+      link(next).resume();
+      await t.pump(const Duration(hours: 5));
+      expect(gh.methods, ['POST', 'GET', 'GET']);
+      expect(onDisk()!.marker, pending.marker);
+      // Only when the user says so, as another link.
+      await link(next).startOver();
+      expect(gh.methods, ['POST', 'GET', 'GET', 'POST']);
+      expect(state(next).phase, LinkPhase.linked);
+      expect(onDisk()!.marker, isNot(pending.marker));
+    });
 
+    testWidgets('starting over keeps the earlier try when the new one cannot '
+        'be saved', (t) async {
+      await gh.linked(prefs, phase: LinkPhase.creating, withId: false);
+      prefs = _FullDisk(prefs);
+      final c = await container(t);
+      await link(c).startOver();
+      expect(gh.methods, isEmpty);
+      expect(state(c).phase, LinkPhase.creating);
+      expect(state(c).unsaved, isTrue);
+      expect(onDisk()!.marker, marker);
+    });
+
+    testWidgets('cancelling a creation: deleted when it is found, else not '
+        'said to be gone', (t) async {
+      final c = await container(t);
+      gh.loseAnswers = true;
+      await link(c).link();
+      gh.loseAnswers = false;
+      expect(await link(c).unlink(), isTrue);
+      expect(gh.gist, isNull);
+      expect(onDisk(), isNull);
+
+      gh.methods.clear();
       gh.fail('error connecting to api.github.com');
       await link(c).link();
       gh.work();
-      expect(await link(c).unlink(), isTrue);
+      expect(await link(c).unlink(), isFalse);
+      expect(state(c).phase, LinkPhase.unlinking);
+      expect(state(c).failure, GistFailure.unconfirmed);
+      expect(onDisk()!.phase, LinkPhase.unlinking);
+      await t.pump(const Duration(hours: 5));
+      expect(gh.methods, ['POST', 'GET'], reason: 'asked again by the user');
+      await link(c).dropHere();
       expect(onDisk(), isNull);
-      expect(gh.gist, isNull);
+    });
+
+    testWidgets('a creation found again goes on from what it holds', (t) async {
+      gh.loseAnswers = true;
+      final c = await container(t);
+      await link(c).link();
+      expect(gh.payload.providers.keys, [ProviderId.claude]);
+      c.dispose();
+      gh.loseAnswers = false;
+      // Turned off before it is found.
+      await writeSettings(prefs, const Settings(enabled: {}));
+      final next = await container(t, snaps: const {});
+      link(next).resume();
+      await t.pump();
+      expect(state(next).phase, LinkPhase.linked);
+      expect(state(next).uploadedAt, fixedNow);
+      expect(onDisk()!.uploads.payload!.providers.keys, [ProviderId.claude]);
+      expect(onDisk()!.uploads.triedAt, fixedNow);
+      await t.pump(UploadPolicy.minGap);
+      expect(gh.methods.last, 'PATCH');
+      expect(gh.payload.providers, isEmpty);
+    });
+
+    testWidgets('a Gist found again whose values cannot be read is not taken '
+        'over', (t) async {
+      await gh.linked(prefs, phase: LinkPhase.creating, withId: false);
+      gh.gist!['files'][0]['content'] = jsonEncode({'marker': marker});
+      final c = await container(t);
+      link(c).resume();
+      await t.pump();
+      expect(state(c).failure, GistFailure.unconfirmed);
+      expect(onDisk()!.phase, LinkPhase.creating);
+    });
+
+    testWidgets('an upload is on disk as tried before it begins', (t) async {
+      await gh.linked(prefs);
+      final c = await container(t);
+      DateTime? tried;
+      gh.answer = (_) {
+        tried ??= onDisk()!.uploads.triedAt;
+        return null;
+      };
+      link(c).onSnapshots({ProviderId.claude: claudeSnap()});
+      await t.pump(UploadPolicy.settle);
+      expect(tried, fixedNow);
     });
 
     testWidgets('a disk that refuses: no Gist is made, and it is said', (
@@ -962,9 +1050,37 @@ void main() {
       expect(find.textContaining('연결을 마치지 못했어요'), findsOneWidget);
       expect(find.text('연결 취소'), findsOneWidget);
       gh.work();
-      await t.tap(find.text('다시 시도'));
+      await t.tap(find.text('다시 확인'));
+      await t.pumpAndSettle();
+      expect(find.text('이전 연결 시도를 확인하지 못했어요'), findsOneWidget);
+      expect(find.byType(QrImageView), findsNothing);
+      await t.tap(find.text('새로 연결'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('Gist가 GitHub에 남아 있을 수'), findsOneWidget);
+      expect(find.textContaining('gist.github.com'), findsWidgets);
+      await t.tap(find.text('취소'));
+      await t.pumpAndSettle();
+      expect(gh.methods, ['POST', 'GET']);
+      await t.tap(find.text('새로 연결'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('새로 연결').last);
       await t.pumpAndSettle();
       expect(find.byType(QrImageView), findsOneWidget);
+    });
+
+    testWidgets('a cancelled creation nobody can find is not called gone', (
+      t,
+    ) async {
+      gh.fail('error connecting to api.github.com');
+      await open(t);
+      await t.tap(find.text('연결'));
+      await t.pumpAndSettle();
+      gh.work();
+      await t.tap(find.text('연결 취소'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('있는지 확인하지 못했어요'), findsOneWidget);
+      expect(find.text('다시 확인'), findsOneWidget);
+      expect(find.text('이 PC에서만 연결 끊기'), findsOneWidget);
     });
 
     testWidgets('a link that cannot be saved says so', (t) async {

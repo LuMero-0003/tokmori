@@ -304,20 +304,100 @@ void main() {
         'gists/$id': gist(),
       }).find(marker);
       expect((found as GistOwn).id, id);
+      expect(found.content, payload(marker));
       expect(calls.every((c) => c.args.contains('GET')), isTrue);
 
-      expect(
-        await asked({'gistspage=1': page([])}).find(marker),
-        isA<GistFailed>().having((f) => f.reason, 'reason', GistFailure.gone),
-      );
-      expect(
-        await asked({'gistspage=1': 'nope'}).find(marker),
-        isA<GistFailed>().having(
-          (f) => f.reason,
-          'reason',
-          GistFailure.unknown,
+      final file = {
+        'filename': 'tokenmori.json',
+        'truncated': false,
+        'content': payload(marker),
+      };
+      for (final (why, answers) in <(String, Map<String, String>)>[
+        ('none', {'gistspage=1': page([])}),
+        (
+          "only another link's",
+          {
+            'gistspage=1': page([row(other)]),
+            'gists/$other': gist(gid: other, mark: 'e' * 32),
+          },
         ),
-      );
+        (
+          'two with the marker',
+          {
+            'gistspage=1': page([row(id), row(other)]),
+            'gists/$id': gist(),
+            'gists/$other': gist(gid: other),
+          },
+        ),
+        (
+          'the second on a later page',
+          {
+            'gistspage=1': page([row(id)], n: 100),
+            'gistspage=2': page([row(other)], n: 1),
+            'gists/$id': gist(),
+            'gists/$other': gist(gid: other),
+          },
+        ),
+        (
+          'one next to it is cut off',
+          {
+            'gistspage=1': page([row(id), row(other)]),
+            'gists/$id': gist(),
+            'gists/$other': gist(
+              gid: other,
+              files: [
+                {...file, 'truncated': true},
+              ],
+            ),
+          },
+        ),
+        (
+          'one next to it has no marker',
+          {
+            'gistspage=1': page([row(id), row(other)]),
+            'gists/$id': gist(),
+            'gists/$other': gist(
+              gid: other,
+              files: [
+                {...file, 'content': '{}'},
+              ],
+            ),
+          },
+        ),
+        (
+          'the answer about one says nothing',
+          {
+            'gistspage=1': page([row(id), row(other)]),
+            'gists/$id': gist(),
+            'gists/$other': '',
+          },
+        ),
+        (
+          'more pages than are read',
+          {
+            for (var i = 1; i <= 10; i++)
+              'gistspage=$i': page([if (i == 1) row(id)], n: 100),
+            'gists/$id': gist(),
+          },
+        ),
+        ('a list that cannot be read', {'gistspage=1': 'nope'}),
+        (
+          'a row that cannot be read',
+          {
+            'gistspage=1': page([
+              row(id),
+              [5, false, gistDescription, <String>[]],
+            ]),
+            'gists/$id': gist(),
+          },
+        ),
+      ]) {
+        expect(
+          await asked(answers).find(marker),
+          const GistFailed(GistFailure.unconfirmed),
+          reason: why,
+        );
+      }
     });
 
     test('an id that is not one is never put on a command line', () async {

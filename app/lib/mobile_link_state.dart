@@ -197,7 +197,7 @@ class MobileLink extends Notifier<MobileLinkState> {
     _observe();
     switch (_record?.phase) {
       case LinkPhase.creating:
-        _step(() => _create(find: true));
+        _step(_findCreated);
       case LinkPhase.unlinking:
         _step(_delete);
       case LinkPhase.linked || null:
@@ -240,18 +240,23 @@ class MobileLink extends Notifier<MobileLinkState> {
     if (record == null || record.phase != LinkPhase.linked) return;
     if (_stopped) return;
     bool same() => ref.mounted && _record?.marker == record.marker;
+    // Unlinked, dropped or quitting by now.
+    bool wanted() =>
+        same() &&
+        !_stopped &&
+        _record?.phase == LinkPhase.linked &&
+        _record?.gistId == record.gistId;
+    final payload = _policy.start(_now());
+    // On disk first: a crash must not make the next start come too soon.
+    await _save(uploads: _policy.record);
+    if (!wanted()) return;
     final r = await ref
         .read(gistClientProvider)
         .update(
           record.gistId!,
           marker: record.marker,
-          payload: _policy.start(_now()).encode(marker: record.marker),
-          // Unlinked, dropped or quitting since the Gist was looked at.
-          wanted: () =>
-              same() &&
-              !_stopped &&
-              _record?.phase == LinkPhase.linked &&
-              _record?.gistId == record.gistId,
+          payload: payload.encode(marker: record.marker),
+          wanted: wanted,
         );
     if (r is GistUnwanted || !same()) return;
     final failure = r is GistFailed ? r.reason : null;
@@ -269,7 +274,18 @@ class MobileLink extends Notifier<MobileLinkState> {
 
   /// Creates the Gist with the current values.
   Future<void> link() async {
-    if (_record != null || state.busy || _stopped) return;
+    if (_record == null) await _begin();
+  }
+
+  /// Links anew although an earlier creation could not be confirmed: its
+  /// Gist, if there is one, stays at GitHub (the user has been told).
+  Future<void> startOver() async {
+    if (_record?.phase == LinkPhase.creating) await _begin();
+  }
+
+  Future<void> _begin() async {
+    if (state.busy || _stopped) return;
+    final before = _record;
     _snaps = ref.read(snapshotsProvider).value ?? _snaps;
     state = const MobileLinkState(busy: true);
     // On disk first: an answer that gets lost can then be looked up.
@@ -278,35 +294,55 @@ class MobileLink extends Notifier<MobileLinkState> {
     );
     if (!ref.mounted) return;
     if (!saved) {
-      _record = null;
+      _record = before;
       state = _view();
       return;
     }
-    await _step(() => _create(find: false));
+    await _step(_create);
   }
 
-  /// With [find] an earlier try may have created it.
-  Future<void> _create({required bool find}) async {
+  /// Looks for what a creation without an answer made. Only a sure find
+  /// links; nothing is ever created here.
+  Future<void> _findCreated() async {
     final record = _record;
     if (record == null || record.phase != LinkPhase.creating || _stopped) {
       return;
     }
     state = _view(busy: true);
-    final client = ref.read(gistClientProvider);
+    final found = await ref.read(gistClientProvider).find(record.marker);
+    if (!ref.mounted) return;
+    var failure = GistFailure.unconfirmed;
+    switch (found) {
+      case GistOwn(:final id, :final content):
+        if (decodeSyncPayload(content, now: _now()) case SyncPayloadRead(
+          :final payload,
+        )) {
+          // Goes on from what is up there: a service turned off since is
+          // taken out.
+          _policy = _newPolicy(
+            UploadRecord(payload: payload, triedAt: payload.uploadedAt),
+          );
+          return _linked(id);
+        }
+      case GistFailed(:final reason):
+        failure = reason;
+      case GistDone() || GistUnwanted():
+    }
+    state = _view(failure: failure);
+  }
+
+  Future<void> _create() async {
+    final record = _record;
+    if (record == null || record.phase != LinkPhase.creating || _stopped) {
+      return;
+    }
+    state = _view(busy: true);
     _policy = _newPolicy(const UploadRecord())
       ..onSnapshots(_snaps, enabled: ref.read(settingsProvider).enabled);
-    if (find) {
-      final found = await client.find(record.marker);
-      if (!ref.mounted) return;
-      if (found case GistOwn(:final id)) return _linked(id);
-      final reason = found is GistFailed ? found.reason : GistFailure.unknown;
-      if (reason != GistFailure.gone) {
-        state = _view(failure: reason);
-        return;
-      }
-    }
     final text = _policy.start(_now()).encode(marker: record.marker);
-    final r = await client.create(text, marker: record.marker);
+    final r = await ref
+        .read(gistClientProvider)
+        .create(text, marker: record.marker);
     if (!ref.mounted) return;
     switch (r) {
       case GistOwn(:final id):
@@ -364,14 +400,18 @@ class MobileLink extends Notifier<MobileLinkState> {
     _timer?.cancel();
     state = _view(busy: true);
     final client = ref.read(gistClientProvider);
-    final id = record.gistId;
-    GistResult r = id == null ? await client.find(record.marker) : GistOwn(id);
-    if (r case GistOwn(:final id)) {
-      r = await client.delete(id, marker: record.marker);
+    var id = record.gistId;
+    GistResult? r;
+    if (id == null) {
+      r = await client.find(record.marker);
+      if (r case GistOwn(id: final found)) id = found;
     }
+    if (id != null) r = await client.delete(id, marker: record.marker);
     if (!ref.mounted) return;
     var failure = r is GistFailed ? r.reason : null;
-    if (failure == GistFailure.gone && await _reallyGone(id)) failure = null;
+    if (failure == GistFailure.gone && id != null && await _reallyGone(id)) {
+      failure = null;
+    }
     if (!ref.mounted) return;
     if (failure == null) {
       await _write(null);
@@ -382,7 +422,10 @@ class MobileLink extends Notifier<MobileLinkState> {
     if (_unsaved) await _write(_record);
     if (!ref.mounted) return;
     state = _view(failure: failure);
-    if (_stopped || failure == GistFailure.notOurs && !_unsaved) return;
+    // Trying again would find the same: left to the user.
+    final settled =
+        failure == GistFailure.notOurs || failure == GistFailure.unconfirmed;
+    if (_stopped || settled && !_unsaved) return;
     _timer = Timer(
       backoffDelay(UploadPolicy.minGap, _deleteFailures),
       () => _step(_delete),
@@ -391,8 +434,7 @@ class MobileLink extends Notifier<MobileLinkState> {
 
   /// GitHub also says "not found" about another account's Gist (gh was
   /// switched): it is gone only when the phone cannot read it either.
-  Future<bool> _reallyGone(String? id) async {
-    if (id == null) return true;
+  Future<bool> _reallyGone(String id) async {
     final read = await GistReader(client: ref.read(httpClientProvider))
         .read(id);
     return read is GistReadFailed && read.reason == GistFailure.gone;
@@ -420,7 +462,7 @@ class MobileLink extends Notifier<MobileLinkState> {
     if (state.busy || _stopped) return;
     switch (_record?.phase) {
       case LinkPhase.creating:
-        await _step(() => _create(find: true));
+        await _step(_findCreated);
       case LinkPhase.unlinking:
         await _step(_delete);
       case LinkPhase.linked:
@@ -527,6 +569,13 @@ GistFailureCopy gistFailureCopy(GistFailure f) => switch (f) {
     detail:
         'GitHub의 Gist가 토큰모리가 만든 것과 달라서 올리거나 지우지 않았어요. '
         '이 PC에서만 연결을 끊고 새로 연결해 주세요',
+    command: null,
+  ),
+  GistFailure.unconfirmed => (
+    title: '이전 연결 시도를 확인하지 못했어요',
+    detail:
+        'Gist가 만들어졌는지 알 수 없어요. gh의 GitHub 계정이 연결할 때와 같은지 보고 '
+        '다시 확인해 주세요. gist.github.com에서 직접 볼 수도 있어요',
     command: null,
   ),
   GistFailure.rateLimited => (

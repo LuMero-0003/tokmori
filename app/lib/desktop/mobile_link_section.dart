@@ -68,7 +68,12 @@ class _MobileLinkSectionState extends ConsumerState<MobileLinkSection> {
     final retry = button(
       OutlinedButton(
         onPressed: link.busy ? null : notifier.retry,
-        child: const Text('다시 시도'),
+        // Looks for a Gist that may have been made.
+        child: Text(
+          link.phase != LinkPhase.linked && link.gistId == null
+              ? '다시 확인'
+              : '다시 시도',
+        ),
       ),
     );
     final dropHere = button(
@@ -102,6 +107,12 @@ class _MobileLinkSectionState extends ConsumerState<MobileLinkSection> {
         retry,
         button(
           OutlinedButton(
+            onPressed: () => confirmStartOverMobile(context, ref),
+            child: const Text('새로 연결'),
+          ),
+        ),
+        button(
+          OutlinedButton(
             onPressed: notifier.unlink,
             child: const Text('연결 취소'),
           ),
@@ -127,11 +138,12 @@ class _MobileLinkSectionState extends ConsumerState<MobileLinkSection> {
           ),
       ],
       LinkPhase.unlinking => [
-        text(
-          link.busy
-              ? '연결을 해제하는 중이에요. 사용량은 더 이상 올리지 않아요.'
-              : '사용량은 더 이상 올리지 않지만, GitHub의 Gist를 아직 지우지 못했어요.',
-        ),
+        text(switch (link) {
+          MobileLinkState(busy: true) => '연결을 해제하는 중이에요. 사용량은 더 이상 올리지 않아요.',
+          MobileLinkState(gistId: null) =>
+            '사용량은 올리지 않지만, 연결하다 만 Gist가 GitHub에 있는지 확인하지 못했어요.',
+          _ => '사용량은 더 이상 올리지 않지만, GitHub의 Gist를 아직 지우지 못했어요.',
+        }),
         ...notes,
         if (!link.busy) ...[retry, dropHere],
       ],
@@ -286,6 +298,22 @@ Future<void> confirmUnlinkMobile(BuildContext context, WidgetRef ref) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (await ref.read(mobileLinkProvider.notifier).unlink()) {
     messenger?.showSnackBar(const SnackBar(content: Text('모바일 연결을 해제했어요')));
+  }
+}
+
+/// Asks, then links anew and leaves alone what an earlier try may have
+/// made.
+Future<void> confirmStartOverMobile(BuildContext context, WidgetRef ref) async {
+  final ok = await _confirm(
+    context,
+    title: '새로 연결할까요?',
+    detail:
+        '이전 연결 시도로 만들어진 Gist가 GitHub에 남아 있을 수 있어요. '
+        'gist.github.com에서 "$gistDescription"를 찾아 직접 지워 주세요.',
+    action: '새로 연결',
+  );
+  if (ok && context.mounted) {
+    await ref.read(mobileLinkProvider.notifier).startOver();
   }
 }
 
