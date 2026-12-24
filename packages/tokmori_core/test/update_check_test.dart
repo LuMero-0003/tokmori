@@ -479,6 +479,8 @@ void main() {
       MockClient client, {
       int maxBytes = 100,
       int? expectedBytes,
+      Duration idleTimeout = const Duration(seconds: 60),
+      Duration deadline = const Duration(minutes: 30),
     }) async {
       final got = <int>[];
       final hash = await downloadHashed(
@@ -487,6 +489,8 @@ void main() {
         got.addAll,
         maxBytes: maxBytes,
         expectedBytes: expectedBytes,
+        idleTimeout: idleTimeout,
+        deadline: deadline,
       );
       return (hash, got);
     }
@@ -599,6 +603,106 @@ void main() {
         throwsA(isA<DownloadException>()),
       );
     });
+
+    Matcher fails(DownloadFailure kind) =>
+        throwsA(isA<DownloadException>().having((e) => e.kind, 'kind', kind));
+
+    /// A body that goes on until it is cancelled ([ended]).
+    http.StreamedResponse endless(
+      int code, {
+      required void Function() ended,
+      Map<String, String> headers = const {},
+      int? contentLength,
+      Duration? every,
+    }) {
+      Timer? timer;
+      final body = StreamController<List<int>>(
+        onCancel: () {
+          timer?.cancel();
+          ended();
+        },
+      );
+      if (every != null) timer = Timer.periodic(every, (_) => body.add([1]));
+      return http.StreamedResponse(
+        body.stream,
+        code,
+        headers: headers,
+        contentLength: contentLength,
+      );
+    }
+
+    test(
+      'review 0.4.1 #5: the body of a redirect or an error is not waited for',
+      () async {
+        var ended = 0;
+        await expectLater(
+          run(
+            MockClient.streaming(
+              (_, _) async => endless(404, ended: () => ended++),
+            ),
+          ),
+          fails(DownloadFailure.status),
+        );
+        expect(ended, 1);
+        final (hash, _) = await run(
+          MockClient.streaming(
+            (r, _) async => r.url == asset
+                ? endless(
+                    302,
+                    ended: () => ended++,
+                    headers: {
+                      'location': 'https://objects.githubusercontent.com/1',
+                    },
+                  )
+                : http.StreamedResponse(Stream.value(utf8.encode('abc')), 200),
+          ),
+        );
+        expect(hash, abc);
+        expect(ended, 2);
+        await expectLater(
+          run(
+            MockClient.streaming(
+              (_, _) async =>
+                  endless(200, ended: () => ended++, contentLength: 101),
+            ),
+          ),
+          fails(DownloadFailure.tooLarge),
+        );
+        expect(ended, 3);
+      },
+      timeout: const Timeout(Duration(seconds: 10)),
+    );
+
+    test(
+      'review 0.4.1 #5: stalled, trickling and too long bodies end',
+      () async {
+        var ended = 0;
+        MockClient client(Duration? every) => MockClient.streaming(
+          (_, _) async => endless(200, ended: () => ended++, every: every),
+        );
+        await expectLater(
+          run(client(null), idleTimeout: const Duration(milliseconds: 30)),
+          fails(DownloadFailure.timeout),
+        );
+        expect(ended, 1);
+        await expectLater(
+          run(
+            client(const Duration(milliseconds: 1)),
+            maxBytes: 1 << 30,
+            deadline: const Duration(milliseconds: 50),
+          ),
+          fails(DownloadFailure.timeout),
+        );
+        expect(ended, 2);
+        // Not only at its end, which never comes.
+        await expectLater(
+          run(client(const Duration(milliseconds: 1)), expectedBytes: 3),
+          fails(DownloadFailure.size),
+        );
+        expect(ended, 3);
+      },
+      timeout: const Timeout(Duration(seconds: 10)),
+    );
 
     test('non-200 and network errors', () async {
       await expectLater(

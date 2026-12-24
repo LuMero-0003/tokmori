@@ -384,8 +384,9 @@ Future<String> sha256OfStream(Stream<List<int>> data) async {
 ///
 /// Redirects are followed by hand, at most [maxRedirects], and only to
 /// [isAllowedRedirectUrl] targets. More than [maxBytes], or a length other
-/// than [expectedBytes] when given, fails. [idleTimeout] applies to the
-/// response and to each chunk.
+/// than [expectedBytes] when given, fails as soon as it shows. [idleTimeout]
+/// applies to the response and to each chunk; [deadline] to all of it, seen
+/// at the next of those. The body of any other answer is not read.
 Future<String> downloadHashed(
   http.Client client,
   Uri url,
@@ -394,6 +395,39 @@ Future<String> downloadHashed(
   int? expectedBytes,
   int maxRedirects = 5,
   Duration idleTimeout = const Duration(seconds: 60),
+  Duration deadline = const Duration(minutes: 30),
+}) async {
+  var late = false;
+  final timer = Timer(deadline, () => late = true);
+  try {
+    return await _downloadHashed(
+      client,
+      url,
+      onChunk,
+      maxBytes: maxBytes,
+      expectedBytes: expectedBytes,
+      maxRedirects: maxRedirects,
+      idleTimeout: idleTimeout,
+      late: () => late,
+    );
+  } finally {
+    timer.cancel();
+  }
+}
+
+/// Lets go of a body that nobody wants; the connection is closed with it.
+void _discard(http.StreamedResponse r) =>
+    r.stream.listen(null, onError: (Object _) {}).cancel().ignore();
+
+Future<String> _downloadHashed(
+  http.Client client,
+  Uri url,
+  FutureOr<void> Function(Uint8List chunk) onChunk, {
+  required int maxBytes,
+  required int? expectedBytes,
+  required int maxRedirects,
+  required Duration idleTimeout,
+  required bool Function() late,
 }) async {
   if (expectedBytes != null && expectedBytes > maxBytes) {
     throw const DownloadException(DownloadFailure.tooLarge);
@@ -412,8 +446,12 @@ Future<String> downloadHashed(
       throw const DownloadException(DownloadFailure.timeout);
     }
     final code = res.statusCode;
+    if (late()) {
+      _discard(res);
+      throw const DownloadException(DownloadFailure.timeout);
+    }
     if (const {301, 302, 303, 307, 308}.contains(code)) {
-      await res.stream.drain<void>();
+      _discard(res);
       final location = res.headers['location'];
       final next = location == null ? null : Uri.tryParse(location);
       if (next == null || hop >= maxRedirects) {
@@ -426,11 +464,12 @@ Future<String> downloadHashed(
       continue;
     }
     if (code != 200) {
-      await res.stream.drain<void>();
+      _discard(res);
       throw DownloadException(DownloadFailure.status, code);
     }
     final declared = res.contentLength;
     if (declared != null && declared > maxBytes) {
+      _discard(res);
       throw const DownloadException(DownloadFailure.tooLarge);
     }
     final digest = _DigestSink();
@@ -442,6 +481,10 @@ Future<String> downloadHashed(
         if (received > maxBytes) {
           throw const DownloadException(DownloadFailure.tooLarge);
         }
+        if (expectedBytes != null && received > expectedBytes) {
+          throw const DownloadException(DownloadFailure.size);
+        }
+        if (late()) throw const DownloadException(DownloadFailure.timeout);
         hasher.add(chunk);
         await onChunk(chunk is Uint8List ? chunk : Uint8List.fromList(chunk));
       }

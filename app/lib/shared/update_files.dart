@@ -71,6 +71,7 @@ Future<String> downloadVerified(
     sums.add,
     maxBytes: maxChecksumBytes,
     expectedBytes: sumsAsset.size,
+    deadline: const Duration(minutes: 2),
   );
   final expected = sha256For(utf8.decode(sums.takeBytes()), asset.name);
   if (expected == null) {
