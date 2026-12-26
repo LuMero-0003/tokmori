@@ -108,7 +108,7 @@ class PhoneSettingsPage extends ConsumerWidget {
                   Text(
                     '위젯의 "5시간"이나 "주간"을 누르면 그 위젯만 바뀌고, '
                     '그 뒤로는 이 설정을 따르지 않아요. "토큰모리 잠금화면" '
-                    '위젯은 언제나 이 설정을 따라요.',
+                    '위젯은 아무 곳이나 누르면 바뀌고, 앱은 열지 않아요.',
                     style: noteStyle,
                   ),
                 ],

@@ -62,7 +62,6 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/usage_widget_small_info"/>
         </receiver>
-        <!-- Android's word on an update (UpdateInstaller.kt), addressed to it. -->
         <!-- One UI's lock screen: it lists only widgets with the second
              meta-data and its own category (samsung_widget_attrs.xml). -->
         <!-- The two for One UI's lock screen are open to its host, as in every app
@@ -95,6 +94,11 @@
                 android:name="samsung.appwidget.monotone.info"
                 android:resource="@xml/lock_ring_widget_samsung_info"/>
         </receiver>
+        <!-- A tap on one of these two (LockUsageWidget.kt); only from this app. -->
+        <receiver
+            android:name=".LockTapReceiver"
+            android:exported="false"/>
+        <!-- Android's word on an update (UpdateInstaller.kt), addressed to it. -->
         <receiver
             android:name=".UpdateResultReceiver"
             android:exported="false"/>

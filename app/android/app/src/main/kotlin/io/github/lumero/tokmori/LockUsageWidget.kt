@@ -1,5 +1,6 @@
 package io.github.lumero.tokmori
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -15,7 +16,6 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.Size
 import android.widget.RemoteViews
-import es.antonborri.home_widget.HomeWidgetLaunchIntent
 import kotlin.math.ceil
 
 /**
@@ -33,7 +33,7 @@ open class LockUsageWidget : UsageWidget() {
     /** How many services there is room for. */
     protected open val count = 3
 
-    /** Open to other apps (the manifest): no period is taken from a broadcast. */
+    /** Open to other apps (the manifest): the period is only taken by [LockTapReceiver]. */
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == ACTION_OTHER_PERIOD) return
         super.onReceive(context, intent)
@@ -47,10 +47,6 @@ open class LockUsageWidget : UsageWidget() {
         size: Size,
     ): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.lock_widget)
-        views.setOnClickPendingIntent(
-            R.id.widget,
-            HomeWidgetLaunchIntent.getActivity(context, MainActivity::class.java),
-        )
         val density = context.resources.displayMetrics.density
         // Pictures go through a limited pipe, whatever the host says.
         val width = size.width.coerceIn(40, 400)
@@ -62,17 +58,32 @@ open class LockUsageWidget : UsageWidget() {
         )
         val canvas = Canvas(picture)
         canvas.scale(density, density)
-        val view = (content as? WidgetContent.Values)?.view(null)
+        val values = content as? WidgetContent.Values
+        val period = widget.chosen ?: values?.first
+        val view = values?.view(period)
         val shown = view?.let { LockRules.shown(it, count, now) }.orEmpty()
-        val said = if (view == null || shown.isEmpty()) {
-            message(context, canvas, content, width.toFloat(), height.toFloat())
+        if (values == null || view == null || period == null || shown.isEmpty()) {
+            views.setContentDescription(
+                R.id.widget,
+                message(context, canvas, content, width.toFloat(), height.toFloat()),
+            )
+            // Nothing to switch between; the host may still have the tap of before.
+            views.setOnClickPendingIntent(R.id.widget, null)
         } else {
-            val old = WidgetRules.isOld(content.uploadedAt, now)
-            rings(canvas, shown, old, width.toFloat(), height.toFloat())
-            "${view.label}, " + shown.joinToString { spoken(it.ring, it.waits) }
+            val old = WidgetRules.isOld(values.uploadedAt, now)
+            val labels = Period.entries.map { values.view(it).label }
+            rings(canvas, shown, old, width.toFloat(), height.toFloat(), view.label, labels)
+            views.setContentDescription(
+                R.id.widget,
+                "${view.label}, " + shown.joinToString { spoken(it.ring, it.waits) } +
+                    ", 누르면 ${values.view(period.other).label} 보기",
+            )
+            views.setOnClickPendingIntent(
+                R.id.widget,
+                otherPeriod(context, widget.id, period.other, LockTapReceiver::class.java),
+            )
         }
         views.setImageViewBitmap(R.id.picture, picture)
-        views.setContentDescription(R.id.widget, said)
         return views
     }
 
@@ -82,14 +93,16 @@ open class LockUsageWidget : UsageWidget() {
         old: Boolean,
         width: Float,
         height: Float,
+        period: String,
+        periods: List<String>,
     ) {
         val names = shown.map { it.ring.short }.takeIf { count > 1 }
-        val look = LockRules.look(width, height, shown.map { it.text }, names, measure)
+        val look = LockRules.look(width, height, shown.map { it.text }, names, periods, measure)
         val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.DEFAULT_BOLD
             textAlign = Paint.Align.CENTER
         }
-        val top = (height - look.ring - look.name * LockRules.LINE) / 2
+        val top = look.top
         for ((i, one) in shown.withIndex()) {
             val middle = LockRules.paddingX(shown.size) + look.place * (i + 0.5f)
             if (old || one.waits) canvas.saveLayerAlpha(null, OLD_ALPHA)
@@ -103,11 +116,15 @@ open class LockUsageWidget : UsageWidget() {
             if (look.name > 0) {
                 text.color = WHITE.text
                 text.textSize = look.name
-                val foot = top + look.ring - text.ascent() + 1
+                val foot = top + look.ring - text.ascent()
                 edged(text) { canvas.drawText(one.ring.short, middle, foot, text) }
             }
             if (old || one.waits) canvas.restore()
         }
+        text.color = WHITE.text
+        text.textSize = look.period.size
+        val base = look.period.y - (text.ascent() + text.descent()) / 2
+        edged(text) { canvas.drawText(period, look.period.x, base, text) }
     }
 
     /** The track, then the arc with its edge, so that its end is seen on the track. */
@@ -232,4 +249,14 @@ open class LockUsageWidget : UsageWidget() {
 class LockRingWidget : LockUsageWidget() {
     override val smallest get() = Size(56, 56)
     override val count = 1
+}
+
+/**
+ * A tap on one of the two: the other period, for that widget alone. Closed to
+ * other apps, unlike the widgets themselves.
+ */
+class LockTapReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        for (widget in listOf(LockUsageWidget(), LockRingWidget())) widget.switchPeriod(context, intent)
+    }
 }

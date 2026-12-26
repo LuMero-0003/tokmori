@@ -10,6 +10,8 @@ class LockRulesTest {
         size * text.sumOf { if (it > '\u1100') 0.92 else 0.6 }.toFloat()
     }
 
+    private val periods = listOf("5시간", "주간")
+
     private fun ring(name: String, used: Double?, resetAt: Long? = now + 1) =
         WidgetContent.Ring(name, name.take(6), used?.let { "${it.toInt()}%" }, used ?: 0.0, used, "low", resetAt)
 
@@ -47,7 +49,7 @@ class LockRulesTest {
         for (width in 100..200 step 4) for (height in 48..80 step 4) for (count in 1..3) {
             for (names in listOf(listOf("Claude", "Codex", "Gemini"), listOf("Claude", "Codex", "OpenCode"), null)) {
                 val look = LockRules.look(
-                    width.toFloat(), height.toFloat(), texts.take(count), names?.take(count), measure,
+                    width.toFloat(), height.toFloat(), texts.take(count), names?.take(count), periods, measure,
                 )
                 val at = "$width x $height, $count of $names: $look"
                 assertTrue(at, look.ring * count <= width && look.ring >= 24)
@@ -61,7 +63,60 @@ class LockRulesTest {
             }
         }
         // The usual pill has the names; a longer one leaves them all out.
-        assertTrue(LockRules.look(124f, 56f, texts, listOf("Claude", "Codex", "Gemini"), measure).name >= 8)
-        assertEquals(0f, LockRules.look(124f, 56f, texts, listOf("Claude", "Codex", "Antigravity"), measure).name)
+        assertTrue(LockRules.look(124f, 56f, texts, listOf("Claude", "Codex", "Gemini"), periods, measure).name >= 8)
+        assertEquals(0f, LockRules.look(124f, 56f, texts, listOf("Claude", "Codex", "Antigravity"), periods, measure).name)
+    }
+
+    /** The period costs the rings of 0.4.2 nothing where the pill is the usual one. */
+    @Test
+    fun theSizesStayWithThePeriod() {
+        val texts = listOf("42%", "87%", "20%")
+        val pill = LockRules.look(124f, 56f, texts, listOf("Claude", "Codex", "Gemini"), periods, measure)
+        assertEquals(112f / 3 - 4, pill.ring, 0.01f)
+        assertTrue("$pill", pill.name >= 9.5f && pill.period.size >= 8)
+        for (count in 1..2) {
+            val names = listOf("Claude", "Codex").take(count)
+            val few = LockRules.look(124f, 56f, texts.take(count), names, periods, measure)
+            assertEquals(56f - 6 - few.name * LockRules.LINE, few.ring, 0.01f)
+        }
+        val circle = LockRules.look(56f, 56f, listOf("87%"), null, periods, measure)
+        assertEquals(50f, circle.ring, 0f)
+        assertEquals(16f, circle.text, 0f)
+        assertEquals(8f, circle.period.size, 0.01f)
+    }
+
+    @Test
+    fun thePeriodTouchesNothing() {
+        for (width in 100..220 step 3) for (height in 48..90 step 3) for (count in 1..3) {
+            val names = listOf("Claude", "Codex", "Gemini").take(count)
+            val look = LockRules.look(
+                width.toFloat(), height.toFloat(), List(count) { "100%" }, names, periods, measure,
+            )
+            val at = "$width x $height, $count: $look"
+            val mark = look.period
+            assertTrue(at, mark.size >= 7.99f)
+            val half = periods.maxOf { measure(it, mark.size) } / 2
+            val top = mark.y - mark.size / 2
+            val foot = mark.y + mark.size / 2
+            assertTrue(at, top >= 0 && mark.x - half >= 0 && mark.x + half <= width)
+            assertTrue(at, look.top >= 0 && look.top + look.ring + look.name * LockRules.LINE <= height)
+            for (i in 0 until count) {
+                val x = LockRules.paddingX(count) + look.place * (i + 0.5f)
+                val y = look.top + look.ring / 2
+                // The mark's point nearest to the ring's middle.
+                val dx = maxOf(kotlin.math.abs(mark.x - x) - half, 0f)
+                val dy = maxOf(top - y, y - foot, 0f)
+                assertTrue("$at, ring $i", kotlin.math.hypot(dx, dy) >= look.ring / 2 + LockRules.EDGE_DP)
+            }
+        }
+        // In the circle: within the ring, below the number.
+        for (side in 48..100 step 4) {
+            val look = LockRules.look(side.toFloat(), side.toFloat(), listOf("대기"), null, periods, measure)
+            val mark = look.period
+            val half = periods.maxOf { measure(it, mark.size) } / 2
+            val foot = mark.y + mark.size * 0.43f - side / 2f
+            assertTrue("$side: $look", kotlin.math.hypot(half, foot) <= look.ring / 2 - look.stroke)
+            assertTrue("$side: $look", mark.y - mark.size * 0.43f >= side / 2f + look.text * 0.43f)
+        }
     }
 }

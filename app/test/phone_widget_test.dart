@@ -221,6 +221,17 @@ void main() {
         contains('<samsung-appwidget-info '),
       );
     }
+    // Their taps go where no other app reaches; they themselves take none.
+    expect(
+      manifest,
+      contains(
+        '<receiver android:name=".LockTapReceiver" android:exported="false"/>',
+      ),
+    );
+    final kt = read(
+      'android/app/src/main/kotlin/io/github/lumero/tokmori/LockUsageWidget.kt',
+    );
+    expect(kt, contains('if (intent.action == ACTION_OTHER_PERIOD) return'));
     // By this word, on the image itself, One UI leaves a picture's colours.
     for (final (layout, tagged) in [
       ('lock_widget', 1),

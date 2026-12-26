@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -81,6 +82,12 @@ open class UsageWidget : HomeWidgetProvider() {
     /** Its label was tapped: the other period, for this widget alone. */
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION_OTHER_PERIOD) return super.onReceive(context, intent)
+        switchPeriod(context, intent)
+    }
+
+    /** By [otherPeriod]'s intent, if it is for a widget of this kind. */
+    internal fun switchPeriod(context: Context, intent: Intent) {
+        if (intent.action != ACTION_OTHER_PERIOD) return
         val period = Period.of(intent.getStringExtra(EXTRA_PERIOD)) ?: return
         val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 0)
         val manager = AppWidgetManager.getInstance(context)
@@ -104,8 +111,13 @@ open class UsageWidget : HomeWidgetProvider() {
     private fun periods(context: Context) =
         WidgetPeriods(context.getSharedPreferences("widget_periods", Context.MODE_PRIVATE))
 
-    private fun otherPeriod(context: Context, id: Int, period: Period): PendingIntent {
-        val intent = Intent(context, javaClass)
+    protected fun otherPeriod(
+        context: Context,
+        id: Int,
+        period: Period,
+        receiver: Class<out BroadcastReceiver> = javaClass,
+    ): PendingIntent {
+        val intent = Intent(context, receiver)
             .setAction(ACTION_OTHER_PERIOD)
             .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
             .putExtra(EXTRA_PERIOD, period.key)
